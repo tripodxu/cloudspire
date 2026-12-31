@@ -10,6 +10,7 @@ import {
 } from '../../src/lib/desktopHost/serverProfileConfiguration'
 import { ELECTRON_IPC_CHANNELS, type ElectronIpcChannel } from './channels'
 import { isResearchDatasetPath, isResearchDirectoryPath, isResearchFilePath, isResearchTablePath } from './researchPaths'
+import { isResourceRequest } from '../../src/lib/desktopHost/researchResources'
 
 type Validator = (payload: unknown) => boolean
 
@@ -461,6 +462,7 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.filesInspectResearchDataset]: isResearchDatasetPath,
   [ELECTRON_IPC_CHANNELS.filesListResearchPapers]: isResearchDirectoryPath,
   [ELECTRON_IPC_CHANNELS.filesListResearchData]: isResearchDirectoryPath,
+  [ELECTRON_IPC_CHANNELS.filesListResearchResources]: isResourceRequest,
   [ELECTRON_IPC_CHANNELS.powerSetPreventSleepWhileRunning]: booleanPayload,
   [ELECTRON_IPC_CHANNELS.powerGetIdleActionState]: noPayload,
   [ELECTRON_IPC_CHANNELS.powerConfigureIdleAction]: isIdlePowerSettings,

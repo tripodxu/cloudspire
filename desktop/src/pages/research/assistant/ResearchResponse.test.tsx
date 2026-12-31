@@ -98,6 +98,34 @@ it.each([true, false])('shows the focused inventory field and the limits of a lo
   expect(execute).toHaveBeenCalledTimes(1)
 })
 
+it('shows discovery coverage, relative names, matching terms and a truncated selection without opening code', () => {
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true, progress: {
+      stage: 'ready', runs: [], folder: {
+        more: true, coverage: { directories: 4, candidates: 9, scanned: 22, skipped: 6, truncated: true },
+        resources: [
+          { name: 'src/rain.py', kind: 'code', size: 45, title: 'Compare stations', matched: ['rain'] },
+          { name: 'failed/results.md', kind: 'analysis', size: 33, title: 'Null finding', matched: [] },
+          { name: 'east/obs.csv', kind: 'table', size: 102, matched: [] },
+          { name: 'west/obs.csv', kind: 'table', size: 94, matched: [] },
+        ],
+        entries: ['east/obs.csv', 'west/obs.csv'].map(name => ({ name, kind: 'table', fields: ['time', 'rain'] })),
+      },
+    },
+  } })
+  const { container } = render(<ResearchResponse sessionId="chat" />)
+  expect(screen.getByRole('heading', { name: 'Folder resources' })).toBeVisible()
+  expect(screen.getByText(/4 folders.*22 entries checked/)).toBeVisible()
+  expect(screen.getByText(/Partial list/)).toBeVisible()
+  expect(screen.getByText(/Matched rain/)).toBeVisible()
+  expect(screen.getByText('src/rain.py')).toBeVisible()
+  expect(screen.getByText('Null finding')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'east/obs.csv' })).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'west/obs.csv' })).toBeVisible()
+  expect(container).not.toHaveTextContent(/first 4 data files|top-level data files/i)
+  expect(screen.queryByRole('button', { name: /run|execute/i })).toBeNull()
+})
+
 it('keeps a limited folder inventory beside paper excerpts and isolates an unreadable file', () => {
   useResearchChannel.setState({ active: {
     sessionId: 'chat', enabled: false, progress: {

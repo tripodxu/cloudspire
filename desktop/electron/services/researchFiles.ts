@@ -4,6 +4,11 @@ import path from 'node:path'
 import type { ResearchDatasetMetadata } from '../../src/lib/desktopHost/researchDataset'
 import { isResearchDatasetPath, isResearchDirectoryPath, isResearchFilePath, isResearchTablePath } from '../ipc/researchPaths'
 import { inspectResearchDatasetHeader } from './researchDataset'
+import { resourceHints } from './researchHints'
+import {
+  isResearchResourceDirectory, isResourceRequest, resourceKind, resourceLimits, resourcePath,
+  type LocalResearchResource, type ResearchResourceListing,
+} from '../../src/lib/desktopHost/researchResources'
 
 const MAX_PDF_BYTES = 32 * 1024 * 1024
 const MAX_TABLE_BYTES = 12 * 1024
@@ -74,6 +79,85 @@ async function readChecked(file: string, headerOnly = false) {
   })
 }
 
+async function resourceFile(file: string, name: string, kind: LocalResearchResource['kind']) {
+  const stat = await fs.lstat(file, { bigint: true })
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size <= 0n || stat.size > Number.MAX_SAFE_INTEGER ||
+    path.relative(file, await fs.realpath(file)) !== '') return null
+  const item = { name, kind, size: Number(stat.size) }
+  if (kind === 'dataset' || kind === 'table') return item
+  return withCheckedFile(file, kind === 'paper' ? MAX_PDF_BYTES : Number.MAX_SAFE_INTEGER, async (source, size) => {
+    if (size !== item.size) return null
+    const hints = await resourceHints(source, item)
+    return hints && { ...item, ...hints }
+  })
+}
+
+async function discoverLocal(root: string, local: () => boolean, dataOnly: boolean): Promise<ResearchResourceListing | null> {
+  const resources: LocalResearchResource[] = []
+  const coverage = { directories: 0, scanned: 0, candidates: 0, skipped: 0, truncated: false }
+  const queue = [{ directory: root, prefix: '', depth: 0 }]
+  const inspected = new Map<string, BigIntStats>()
+  const stable = async (directory: string, before: BigIntStats) => {
+    if (!local() || !await localDirectory(directory)) return false
+    const after = await fs.lstat(directory, { bigint: true })
+    return after.isDirectory() && after.dev === before.dev && after.ino === before.ino &&
+      after.ctimeNs === before.ctimeNs && after.mtimeNs === before.mtimeNs
+  }
+  // Breadth first, no recursive readdir and no unbounded array of children.
+  directories: for (const { directory, prefix, depth } of queue) {
+    if (!local() || !await localDirectory(directory)) return null
+    const before = await fs.lstat(directory, { bigint: true })
+    if (!before.isDirectory()) return null
+    if (depth && before.dev !== inspected.get(root)!.dev) {
+      coverage.skipped++
+      continue
+    }
+    const handle = await fs.opendir(directory)
+    if (!await stable(directory, before).catch(() => false)) {
+      await handle.close()
+      return null
+    }
+    inspected.set(directory, before)
+    coverage.directories++
+    for await (const entry of handle) {
+      if (!local()) return null
+      if (coverage.scanned >= resourceLimits.scanned) {
+        coverage.truncated = true
+        break directories
+      }
+      coverage.scanned++
+      const name = prefix + entry.name
+      const file = path.join(directory, entry.name)
+      if (entry.isDirectory() && !entry.isSymbolicLink() && isResearchResourceDirectory(file)) {
+        if (depth >= resourceLimits.depth || queue.length >= resourceLimits.directories) {
+          coverage.truncated = true
+          coverage.skipped++
+        } else {
+          queue.push({ directory: file, prefix: name + '/', depth: depth + 1 })
+        }
+        continue
+      }
+      const kind = entry.isFile() && !entry.isSymbolicLink() && resourceKind(name)
+      if (!kind || dataOnly && kind !== 'dataset' && kind !== 'table' || !resourcePath(root, name)) {
+        coverage.skipped++
+        continue
+      }
+      if (resources.length >= resourceLimits.candidates) {
+        coverage.truncated = true
+        break directories
+      }
+      const item = await resourceFile(file, name, kind).catch(() => null)
+      if (item) resources.push(item)
+      else coverage.skipped++
+    }
+  }
+  // A parent could have been replaced while an already queued child was
+  // being read. Discard the whole selection instead of mixing identities.
+  for (const [directory, before] of inspected) if (!await stable(directory, before)) return null
+  coverage.candidates = resources.length
+  return { resources, coverage }
+}
+
 export function createResearchFiles(local: () => boolean) {
   // Keep at most one PDF buffer in this process. Neither a profile switch
   // during a read nor a queued request can deliver local data to a remote host.
@@ -140,6 +224,13 @@ export function createResearchFiles(local: () => boolean) {
         // A profile lookup can itself fail during shutdown.
       }
       throw new Error('Research dataset unavailable')
+    },
+    listResearchResources(input: unknown) {
+      return submit(async () => {
+        if (!isResourceRequest(input)) return null
+        const directory = typeof input === 'string' ? input : input.directory
+        return discoverLocal(path.normalize(directory), local, typeof input !== 'string')
+      })
     },
     listResearchPapers(absoluteDirectory: unknown) {
       return submit(async () => {

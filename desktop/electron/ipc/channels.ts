@@ -30,6 +30,7 @@ export const ELECTRON_IPC_CHANNELS = {
   filesInspectResearchDataset: 'desktop:files:inspect-research-dataset',
   filesListResearchPapers: 'desktop:files:list-research-papers',
   filesListResearchData: 'desktop:files:list-research-data',
+  filesListResearchResources: 'desktop:files:list-research-resources',
   powerSetPreventSleepWhileRunning: 'desktop:power:set-prevent-sleep-while-running',
   powerGetIdleActionState: 'desktop:power:get-idle-action-state',
   powerConfigureIdleAction: 'desktop:power:configure-idle-action',

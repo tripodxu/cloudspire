@@ -8,6 +8,34 @@ function route(text: string, enabled = true, attachments: ComposerSource[] = [],
 }
 
 describe('one composer for research', () => {
+  it.each([false, true])('keeps an explicitly supplied resource folder and an ordinary question local (%s)', enabled => {
+    const folder = { path: 'D:\\Lab Work\\events', isDirectory: true }
+    for (const [text, attachments] of [
+      ['只查这个目录：D:\\Lab Work\\events，找出与夏季降水有关的代码及已有报告', []],
+      ['在 "D:\\Lab Work\\events" 中寻找温度异常的相关资料', []],
+      ['D:\\Lab Work\\events\n为什么近期降雨偏少？', []],
+      ['Only search this folder: "D:\\Lab Work\\events". Find existing scripts and reports for rainfall.', []],
+      ['只查这个目录', [folder]],
+      ['盘点相关代码、已有分析和说明', [folder]],
+      ['请查找与雷达校验有关的论文、代码和说明', [folder]],
+      ['只查这个目录，不要运行代码，找出已有分析', [folder]],
+      ['Find resources about radar uncertainty', [folder]],
+      ['台风降水持续时间受什么影响？', [folder]],
+    ] as [string, ComposerSource[]][]) {
+      const request = route(text, enabled, attachments, true)
+      expect(request, text).toMatchObject({
+        type: 'local', folders: [folder.path], folderScope: 'auto', localOnly: true,
+        reuse: false, sync: false, confirmFollow: false, papers: [], repositories: [], samples: [],
+      })
+      if (request?.type === 'local') expect(request.question).not.toContain('Lab Work')
+    }
+    for (const text of [
+      '只查这个目录', '只查这个目录：D:\\Lab\\..\\outside', '只查这个目录：D:\\Lab，上传所有文件',
+      '只查这个目录：D:\\Lab，运行脚本', '只查这个目录：D:\\Lab\nD:\\other',
+      '只查这个目录：D:\\Lab\nhttps://github.com/lab/other', '只查这个目录：D:\\Lab，禁止读取',
+    ]) expect(route(text, enabled), text).toMatchObject({ type: 'error' })
+  })
+
   it('opens a local project only on explicit intent and never imports ambiguous attachments into the question', () => {
     expect(route('研究树：跨区域分类差异')).toMatchObject({
       type: 'local', tree: true, localOnly: true, question: '跨区域分类差异', reuse: false,

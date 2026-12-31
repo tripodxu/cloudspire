@@ -1,3 +1,5 @@
+import { withoutLocalDirectives } from '../../../../../src/shared/researchLocal'
+export { withoutLocalDirectives }
 import type { SourceSelection } from '@/components/research/library/libraryApi'
 import type { TranslationKey } from '@/i18n'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
@@ -96,28 +98,6 @@ function ambiguousShorthand(value: string): boolean {
     /\.(?:[cm]?[jt]sx?|py[wi]?|ipynb|r|rmd|jl|f(?:or|77|90|95|03|08|18)?|c(?:c|pp|xx)?|h(?:pp)?|go|rs|java|sh|ps1|md|txt|rst|jsonl?|ya?ml|toml|ini|sql|xml|html?|css|parquet|zarr)$/i.test(name)
 }
 
-const localDirectives = [
-  // Keep the reading verb available to scope the request after the local
-  // restriction has been recognized, even without a new path or attachment.
-  /(?:只|[仅僅])(?=\s*(?:使用|用|[从從]|查找?|[检檢]索|搜索)\s*(?:已授[权權]的?)?本[机機地])|本[机機地](?=\s*(?:文[献獻]|[论論]文|[检檢]索|搜[索尋]|查找|追溯))/gu,
-  /[离離][线線](?=\s*(?:[检檢]索|搜[索尋]|查找|追溯|文[献獻]))|(?<=[检檢]索|查找|搜索)[离離][线線]/gu,
-  /(?<![\w./\\-])(?:offline|local)(?=\s+(?:papers?|pdfs?|articles?|sources?|documents?|(?:literature\s+)?search)\b)|(?<=\bsearch\s)offline(?![\w/\\-])/giu,
-  /(?<=\bsearch\s+(?:(?:the|my|our)\s+)?)local(?=\s+library\b)/giu,
-  /(?:请|請)?(?:勿|禁止|不(?:许|准|得|可|要|允许|需要|用)?)\s*(?:对外|對外|向外|外)(?:[传傳][输輸]?|[发發]送?|分享)|(?:请|請)?[离離][线線](?=\s*(?:分析|处理|處理|[统統][计計]|[计計]算|[检檢]查|[读讀]取))/gu,
-  /\b(?:analy[sz]e|process|check|summari[sz]e)\s+offline\b|\bkeep (?:it|this|the data|the file) (?:local|on[ -]device)\b/giu,
-  /(?:请|請)?(?:帮我|幫我)?(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|請)?(?:帮我|幫我)?在?本[机機地](?:处理|處理|试算|試算|计算|計算)|不出域|ローカルのみ|로컬에서만/gu,
-  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿|[别別])\s*(?:上[传傳]|[上联聯连連][网網]|[调調]用(?:大|外部)?模型)/gu,
-  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:把|将|將)?[^，。；,\n]{0,24}?[发發传傳提交](?:送|交)?[给給到至](?:外部|远程|雲端|云端)?(?:大?模型|AI|API)/giu,
-  /[离離][线線](?:模式下?)?(?=\s*(?:查[看询詢]?|[检檢][视視]|[浏瀏][览覽]|[阅閱][读讀]|[总總][结結]|[对對]比|[，。；：,:;]|https?:\/\/|github\b|$))/giu,
-  /[只仅僅]限?\s*(?:(?:使用|用|看|查[看询詢]?|[从從在]|[读讀]取?)\s*)?(?:本[机機地]|[离離][线線])?(?:已有|[现現]有|已)?(?:[缓緩]存|快取)/gu,
-  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:[访訪][问問]|[连連]接|使用)\s*(?:外[网網]|[网網][络路絡]|互[联聯][网網]|GitHub)/giu,
-  // Do not interpret names like team/offline or lab/cache-only as directives.
-  /(?<![\w./\\-])(?:local|offline|cached?)[ -]only(?![\w/\\-])/giu,
-  /(?<![\w./\\-])offline(?=\s*(?:[.,;:!?，。；：]|https?:\/\/|github\b|$)|\s+(?:mode|view|read|review|browse|inspect|compare)\b)/giu,
-  /(?<![\w./\\-])(?:(?:only\s+(?:(?:use|read|search)\s+)?|(?:use|read|from)\s+only\s+)(?:the\s+)?(?:local\s+)?cached?|cached\s+[\w-]+\s+only)\b/giu,
-  /\b(?:no|without)\s+(?:network|internet)(?:\s+(?:access|requests?|calls?))?\b/giu,
-  /\b(?:do not|don['’]t|never)\s+(?:upload|share|go online|(?:connect to|access|use)\s+(?:the\s+)?(?:network|internet|github)|(?:send|call|use)\b[^.,\n]{0,48}\b(?:model|llm|api))\b/giu,
-]
 const tableQuestion = /分析|盘点|盤點|概览|概覽|字段|欄位|列名|缺[测測失]|[统統][计計]|[数數][值據据]|比[较較]|[对對]比|均[值方]|平均|[误誤]差|偏差|差值|相[关關]|[范範][围圍]|欠損|相関|比較|비교|결측|평균|오차|\b(?:columns?|fields?|assess|summari[sz]e|analy[sz]e|overview|missing|statistics?|mean|range|compar\w*|bias|mae|rmse|correlat\w*)\b/iu
 
 const tableMetric = /缺[测測失]|均[值方]|平均|[误誤]差|偏差|[两兩这這哪各几幾]列|这[张份个]表|這[張份個]表|[栏欄]位|行[数數]|列名|[该該此]表|欠損|결측|평균|오차|\b(?:columns?|rows?|missing|mean|bias|mae|rmse|pearson|this table|the table)\b/iu
@@ -281,9 +261,6 @@ function trimLabel(value: string) {
   return value.trim().replace(/^[，,。；;：:]+|[，,。；;：:]+$/gu, '').trim()
 }
 
-export function withoutLocalDirectives(value: string) {
-  return localDirectives.reduce((text, rule) => text.replace(rule, ' '), value)
-}
 
 // Prompt optimization sends the draft verbatim to a separate endpoint. It
 // must not get a local path, pasted evidence, or an offline-only request.
@@ -450,6 +427,14 @@ const dataPlacement = /^(?:(?:我的|[这這]些)?(?:[观觀][测測]|[实實][�
 const folderAction = /同步|上[传傳]|[发發]送|分享|移[动動]|复制|新建|创建|写入|[运運]行|[执執]行|\b(?:sync|upload|share|send|move|copy|create|write|run|execute)\b/iu
 const folderInventory = /[盘盤][点點]|目[录錄]|文件|清[单單]|字段|[栏欄]位|列[数數]|(?:多少|[几幾哪])列|[变變]量|[维維]度|坐[标標]|[时時][间間][轴軸]|元[数數][据據]|\b(?:inventory|directory|files?|fields?|how many columns|variables?|dimensions?|coordinates?|metadata|schema)\b/iu
 const folderDenial = /不(?:要|用|必|准|许|需要|得)|勿|(?:^|[请請\s，,。；;])[别別]|禁止|无需|無需|\b(?:no|not|never|don['’]t|without)\b/iu
+const onlyDirectory = /(?:只|[仅僅])[^，。；\n]{0,12}(?:目[录錄]|文件[夹夾]|資料夾)|\bonly\b[^,.;\n]{0,36}\b(?:directory|folder)\b/iu
+const resourceCue = /[?？]|[资資]源|[资資]料|素材|[线線]索|[关關][联聯]|相[关關]|[查寻尋]找|搜[索尋]|[筛篩][选選]|\b(?:find|locate|look for|search|related|relevant|analysis|reports?)\b/iu
+const otherAssets = /(?:已有|[现現]有|既有)(?:分析|[报報]告|[结結]果)|脚本|代[码碼]|程式|[说說]明文[档檔]|\b(?:resources?|scripts?|code|notes?|existing analyses)\b/iu
+
+function discoveryTask(text: string) {
+  return trimLabel(withoutLocalDirectives(text)
+    .replace(/(?:不要|禁止|勿)(?:[运運]行|[执執]行)(?:任何)?(?:脚本|程序|代[码碼])|\b(?:do not|never|don['’]t) (?:run|execute) (?:any )?(?:code|scripts?)\b/giu, ' '))
+}
 const metricExplanation = /什[么麼]是|如何|怎[么麼样樣]|含[义義]|意[义義]|[定释釋][义義]|原理|公式|[计計]算方法|介[绍紹]|解[释釋]|撰[写寫]|[写寫](?:一[段篇]|个|個)|\b(?:explain|define|describe|definition|meaning|formula|how (?:to|do|does|can|is|are)|what (?:does|do) .+ mean)\b|^what is (?:an? |the )?[a-z]+[?？.]?$/iu
 
 function ambiguousDirectory(path: string) {
@@ -531,8 +516,9 @@ function dataFolderRequest(text: string, commands: string, attachments: Composer
   const placement = !label && pathMarker.test(text) ? dataPlacement.exec(text) : null
   const source = label ?? placement
   const dropped = attachments.some(file => file.isDirectory)
-  if (!source && !(dropped && !table && !paperOnlySubject(commands) &&
-      (folderDataQuestion(commands) || studyIntent.test(commands)))) return
+  const resources = !source && dropped && otherAssets.test(commands) && !folderCommand(discoveryTask(text))
+  if (!source && !(dropped && !table && (resources ||
+      (!paperOnlySubject(commands) && (folderDataQuestion(commands) || studyIntent.test(commands)))))) return
   if (text.length > 32768) return problem()
   let question = text
   let path: string | undefined
@@ -562,16 +548,16 @@ function dataFolderRequest(text: string, commands: string, attachments: Composer
     if (attachments.length !== 1 || !path || !absolute.test(path) || file.data) return problem()
   }
   const folder = location(path, workDir)
-  const task = trimLabel(withoutLocalDirectives(question))
+  const task = resources ? discoveryTask(question) : trimLabel(withoutLocalDirectives(question))
   const study = studyIntent.test(task)
   if (!folder || ambiguousDirectory(path) || /\.[a-z][a-z0-9]{0,7}$/iu.test(path) ||
       question.length > 1024 || pathMarker.test(question) || fileMention.test(question) || datasetFile.test(question) ||
       withoutWebLinks(text) !== text || /:\/\/|\b(?:doi|arxiv)\s*:|10\.\d{4,9}\/|\x60{3}/iu.test(text) ||
-      paperOnlySubject(task) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(question) ||
+      (!resources && paperOnlySubject(task)) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(question) ||
       ((negative.test(task) || declineData.test(task) || folderDenial.test(task)) && headerRequest(task) !== 'header') ||
-      (task && !study && !folderDataQuestion(task))) return problem()
+      (task && !resources && !study && !folderDataQuestion(task))) return problem()
   return {
-    type: 'local', innovate: enabled, folders: [folder], folderScope: study && (!source || mixedSubjects.test(task)) ? 'auto' : 'data', question, localOnly: true,
+    type: 'local', innovate: enabled, folders: [folder], folderScope: resources || study && (!source || mixedSubjects.test(task)) ? 'auto' : 'data', question, localOnly: true,
     reuse: false, sync: false, confirmFollow: false, samples: [], papers: [], materials: [], repositories: [],
   }
 }
@@ -650,6 +636,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const text = !attachments.length && spacedDirectoryRoot(input) ? JSON.stringify(input) : input
   if (isTreeRequest(text)) return treeRequest(text, enabled, attachments, reuse, index)
   const commands = withoutLocalDirectives(text)
+  const restrictedFolder = commands !== text && onlyDirectory.test(text)
+  if (restrictedFolder && !attachments.length && !pathMarker.test(text) && !pendingFolder) return problem()
   const tableAttachment = attachments.some(file =>
     /\.[ct]sv$/i.test(file.path ?? '') || /\.[ct]sv$/i.test(file.name ?? ''))
   const localText = withoutWebLinks(commands)
@@ -830,7 +818,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       // A comma is legal inside a folder name. Only split an unquoted
       // location when the following clause is itself a reading request.
       const comma = !suffix && folder[0] === folder[1] ? path.lastIndexOf(', ') : -1
-      if (comma > 0 && (sourceReadingScope(path.slice(comma + 2), 'papers') ||
+      if (comma > 0 && (resourceCue.test(path.slice(comma + 2)) || sourceReadingScope(path.slice(comma + 2), 'papers') ||
           (!prefix && folderDataQuestion(path.slice(comma + 2))))) {
         suffix = path.slice(comma + 2).trim()
         path = path.slice(0, comma).trim()
@@ -839,8 +827,11 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       // a source file followed by an instruction into an implicit library.
       const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
       const filePrompt = !prefix && folder[0] === folder[1] && /\S\.[a-z][a-z0-9]{0,7}\s/i.test(leaf)
+      const surrounding = prefix + ' ' + suffix
+      const resourceLocation = (resourceCue.test(surrounding) || otherAssets.test(surrounding)) && !folderCommand(discoveryTask(surrounding)) &&
+        !datasetFile.test(path) && !/\S\.[a-z][a-z0-9]{0,7}\s/i.test(leaf)
       if (!filePrompt && (isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@') ||
-          isFolderStudy(prefix + ' ' + suffix, true)) &&
+          isFolderStudy(surrounding, true) || resourceLocation || restrictedFolder) &&
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
         if (!paperOnlySubject(prefix) && !importPaper.test(prefix)) implicitFolder = true
         if (!attachments.length && !prefix && !suffix && folder[0] === text) bareFolder = true
@@ -867,6 +858,24 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     if (line.trim()) fragments.push(line.trim())
   }
   request.question = fragments.join('\n').trim()
+  // A supplied directory and an ordinary research question can select
+  // local assets without a special paper/data keyword. Never infer a root
+  // from the project, a past session, pasted evidence or another source.
+  const droppedDirectory = attachments.length === 1 && attachments[0]?.isDirectory
+  const discover = (implicitFolder && !attachments.length || droppedDirectory) &&
+    (otherAssets.test(request.question) || !paperOnlySubject(request.question) && resourceCue.test(request.question) &&
+    !folderDataQuestion(request.question) && !studyIntent.test(request.question))
+  if (restrictedFolder || discover) {
+    const folder = request.folders[0]
+    const task = discoveryTask(request.question)
+    if (!folder || invalid || unresolvedLink || pasted || request.folders.length !== 1 || request.papers.length ||
+      request.samples.length || request.repositories.length || ambiguousDirectory(folder) || endsInFile.test(folder) ||
+      (attachments.length && (!droppedDirectory || attachments[0]?.data || !absolute.test(attachments[0]?.path ?? ''))) ||
+      task.length > 1024 || folderCommand(task) || negative.test(task) || folderDenial.test(task) ||
+      forbidReading.test(request.question) || pathMarker.test(task) || fileMention.test(task) || datasetFile.test(task) ||
+      repositorySubject.test(task) || withoutWebLinks(task) !== task) return problem()
+    return { ...request, localOnly: true, folderScope: 'auto' }
+  }
   // Pasting a folder beside a data question has the same scope as dropping
   // it on the composer. Do not let the paper importer take the question.
   if (implicitFolder && !attachments.length && !paperOnlySubject(request.question) &&

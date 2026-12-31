@@ -7,6 +7,7 @@ import {
 } from '@/pages/research/brainstorm/client'
 import { AssistantSourceError, openAssistantGitHub, openAssistantPapers } from './sources'
 import { folderPaperName, headerVersion, listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
+import { discoverFolder } from './folderDiscovery'
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
 import { openTableStudy, paperSearch, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
@@ -276,25 +277,33 @@ export class ResearchSession {
           request.inventoryFollowUp || request.tableFollowUp || request.samples.length || request.papers.length ||
           request.repositories.length || request.materials.length || (request.folderScope === 'data' && !request.localOnly)) changed()
       update('reading')
-      const { paths, more, tablesOnly } = await listFolderData(request.folders[0]!, signal)
-      const papers = request.folderScope === 'auto' ? await resolvePapers(request, signal, !!paths.length) : []
+      const root = request.folders[0]!
+      const found = await discoverFolder(root, request.question, signal, request.folderScope)
+      const { paths, more, tablesOnly } = found ?? await listFolderData(root, signal)
+      const papers = found?.papers ?? (request.folderScope === 'auto' ? await resolvePapers(request, signal, !!paths.length) : [])
       signal.throwIfAborted()
-      if (!paths.length && !papers.length) throw new AssistantSourceError('research.assistant.emptyDataFolder')
+      if (!found && !paths.length && !papers.length) throw new AssistantSourceError('research.assistant.emptyDataFolder')
       if (requestsPoint(request.question) && (!tablesOnly || paths.length !== 1 || more || papers.length ||
           !requestsFolderRows(request.question))) throw new AssistantSourceError('research.assistant.pointIssue')
-      this.localOnly ||= !!paths.length
-      const root = request.folders[0]!
+      this.localOnly ||= !!paths.length || !!found
+      if (found) {
+        folder = { entries: [], more, resources: found.resources, coverage: found.coverage }
+        // A resource lookup never grants a full-file read. Preserve the
+        // existing document workflow for a bare, complete PDF-only folder.
+        if (!paths.length && (!papers.length || request.question || request.localOnly ||
+          found.coverage.truncated || found.resources.some(item => item.kind !== 'paper'))) return update('ready')
+      }
       request = { ...request, papers, folders: [], folderScope: undefined, localOnly: this.localOnly }
       // A directory is an inventory, not permission to load every table.
       // A calculation needs an explicit request and the entire selection.
-      const rows = tablesOnly && requestsFolderRows(request.question)
+      const rows = tablesOnly && requestsFolderRows(request.question) && !(found && more)
       if (rows && !papers.length) {
         if (more) throw new AssistantSourceError('research.assistant.limit')
         this.folderSelection = paths
         request.samples = paths
       } else if (paths.length) {
         const paperNames = papers.map(item => 'path' in item ? folderPaperName(root, item.path) : changed())
-        folder = await readFolder(paths, more, signal)
+        folder = { ...folder, ...await readFolder(paths, more, signal, root) }
         signal.throwIfAborted()
         if (paperNames.length) {
           folder.paperNames = paperNames

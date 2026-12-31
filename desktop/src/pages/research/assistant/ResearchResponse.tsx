@@ -1,4 +1,4 @@
-import { BookOpen, Database, X } from 'lucide-react'
+import { BookOpen, Database, FolderSearch, X } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -11,6 +11,7 @@ import type { Progress } from './run'
 import type { LocalTable } from './trials'
 import { OriginalPassages, RepositoryActivity, SourceVersion } from './LocalReading'
 import { DatasetInventory } from './DatasetInventory'
+import { FolderResources } from './FolderResources'
 import { inventoryGroups } from './inventoryScope'
 import { openTableStudy } from './intent'
 import { TableReport } from './TableReport'
@@ -248,15 +249,15 @@ function FieldNames({ fields }: { fields: string[] }) {
   )
 }
 
-function TableHeaderInventory({ name, fields, question, compact }: NonNullable<Progress['tableHeader']> & {
-  question?: string, compact?: boolean
+function TableHeaderInventory({ name, fields, question, compact, relative }: NonNullable<Progress['tableHeader']> & {
+  question?: string, compact?: boolean, relative?: boolean
 }) {
   const t = useTranslation()
   const { shown, rest } = inventoryGroups(fields, compact ? 6 : 16, fields, question)
   return (
     <div className="min-w-0 space-y-2 text-[13px] leading-5">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h3 dir="auto" className="min-w-0 max-w-full text-sm font-semibold">{name.split(/[\\/]/).pop()}</h3>
+        <h3 dir="auto" className="min-w-0 max-w-full text-sm font-semibold">{relative ? name : name.split(/[\\/]/).pop()}</h3>
         <Badge size="sm">{t('research.assistant.tableHeaderCount', { count: fields.length })}</Badge>
       </div>
       <FieldNames fields={shown} />
@@ -273,7 +274,7 @@ function TableHeaderInventory({ name, fields, question, compact }: NonNullable<P
 
 function FolderInventory({ folder, question }: { folder: NonNullable<Progress['folder']>, question?: string }) {
   const t = useTranslation()
-  const { entries, more } = folder
+  const { entries, more, resources, coverage } = folder
   const compact = entries.filter(entry => entry.kind === 'dataset').length > 1
   const matches = compact && question ? entries.filter(entry => {
     if (entry.kind === 'unavailable') return false
@@ -283,17 +284,18 @@ function FolderInventory({ folder, question }: { folder: NonNullable<Progress['f
   }) : []
   return (
     <section className="min-w-0 space-y-2 text-[13px] leading-5">
-      <div className="text-xs text-[var(--color-text-secondary)]">
+      {resources && coverage ? <FolderResources resources={resources} coverage={coverage} more={more} /> : <div className="text-xs text-[var(--color-text-secondary)]">
         <p>{t('research.assistant.folderScope')}</p>
         {more && <p>{t('research.assistant.folderMore')}</p>}
-      </div>
-      {folder.paperNames && <div className="space-y-1">
+      </div>}
+      {!resources && folder.paperNames && <div className="space-y-1">
         <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.mixedPdfNames')}</p>
         <FieldNames fields={folder.paperNames} />
       </div>}
       <div className="divide-y divide-[var(--color-border-separator)]">
         {entries.map((entry, index) => {
-          const name = entry.name.split(/[\\/]/).pop()
+          const relative = !!resources?.some(row => row.name === entry.name)
+          const name = relative ? entry.name : entry.name.split(/[\\/]/).pop()
           if (entry.kind === 'unavailable') return (
             <div key={index} className="flex flex-wrap items-baseline justify-between gap-x-2 py-2">
               <h3 dir="auto" className="text-sm font-semibold">{name}</h3>
@@ -301,7 +303,7 @@ function FolderInventory({ folder, question }: { folder: NonNullable<Progress['f
             </div>
           )
           if (entry.kind === 'table') return <div key={index} className="py-2">
-            <TableHeaderInventory {...entry} question={question} compact />
+            <TableHeaderInventory {...entry} question={question} compact relative={relative} />
           </div>
           const { format, status, variables } = entry.metadata
           const dataset = <DatasetInventory {...entry} question={question} />
@@ -340,7 +342,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const modelMatches = !!target && !!worker?.selection?.model?.label.startsWith(target.provider + ' · ' + target.model + ' · ')
   const heading = progress?.tableHeader
   const folder = progress?.folder
-  const headersOnly = !!heading || folder?.entries.every(entry => entry.kind === 'table')
+  const headersOnly = !!heading || !!folder?.entries.length && folder.entries.every(entry => entry.kind === 'table')
   const lookup = request?.inventoryFollowUp ? request.question : undefined
   const proposed = worker?.folderHypothesis
   const tested = !busy && !progress?.error && progress?.folderStudy?.proposal === proposed ? progress?.folderStudy : undefined
@@ -355,8 +357,9 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
     !!folder || (busy && request?.folderScope === 'data') ||
     progress?.error === 'research.assistant.emptyDataFolder' || progress?.error === 'research.assistant.emptySourceFolder' ||
     progress?.error === 'research.assistant.datasetError'
-  const Icon = isDataset ? Database : BookOpen
+  const Icon = folder?.coverage ? FolderSearch : isDataset ? Database : BookOpen
   const title = request?.tree ? t('research.tree.title')
+    : folder?.coverage ? t('research.assistant.resourceTitle')
     : isDataset ? t('research.assistant.datasetTitle')
     : combined ? t('research.assistant.tablePapers')
     : progress?.paperReading ? t('research.assistant.passages')

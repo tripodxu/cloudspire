@@ -1,0 +1,50 @@
+import { Badge } from '@/components/ui/Badge'
+import { useTranslation } from '@/i18n'
+import { formatBytes } from '@/lib/formatBytes'
+import type { FolderDiscovery, FolderResource } from './folderDiscovery'
+
+type ResourceProps = Pick<FolderDiscovery, 'coverage' | 'resources' | 'more'>
+
+function ResourceRow({ item }: { item: FolderResource }) {
+  const t = useTranslation()
+  return (
+    <li className="flex min-w-0 items-start gap-2 py-2">
+      <Badge size="sm">{t(`research.assistant.resource.${item.kind}`)}</Badge>
+      <div className="min-w-0 flex-1">
+        {item.title && <p className="font-medium" dir="auto">{item.title}</p>}
+        <bdi className={item.title ? 'text-xs text-[var(--color-text-secondary)]' : 'font-medium'}>{item.name}</bdi>
+        {!!item.matched.length && (
+          <p className="text-xs text-[var(--color-text-secondary)]">
+            {t('research.assistant.resourceMatches', { terms: item.matched.join(' · ') })}
+          </p>
+        )}
+      </div>
+      <span className="shrink-0 text-xs tabular-nums text-[var(--color-text-secondary)]">{formatBytes(item.size)}</span>
+    </li>
+  )
+}
+
+export function FolderResources({ coverage, resources, more }: ResourceProps) {
+  const t = useTranslation()
+  const { directories, scanned, skipped, candidates, truncated } = coverage
+  const rows = resources.map(item => <ResourceRow key={item.name} item={item} />)
+  const limit = 4
+  return (
+    <section className="min-w-0 space-y-1">
+      <div className="space-y-1 text-xs leading-5 text-[var(--color-text-secondary)]">
+        <p>{t('research.assistant.resourceCounts', { directories, scanned, skipped })}</p>
+        <p>{rows.length ? t('research.assistant.resourceScope', { shown: rows.length, candidates }) : t('research.assistant.resourceEmpty')}</p>
+        {truncated && <p>{t('research.assistant.resourceLimit')}</p>}
+        {more && resources.some(item => item.kind === 'table' || item.kind === 'dataset') &&
+          <p>{t('research.assistant.resourceDataLimit')}</p>}
+      </div>
+      {!!rows.length && <ul className="divide-y divide-[var(--color-border-separator)]">{rows.slice(0, limit)}</ul>}
+      {rows.length > limit && <details>
+        <summary className="cursor-pointer rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+          {t('research.assistant.resourceExpand', { count: rows.length - limit })}
+        </summary>
+        <ul className="divide-y divide-[var(--color-border-separator)]">{rows.slice(limit)}</ul>
+      </details>}
+    </section>
+  )
+}

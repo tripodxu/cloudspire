@@ -64,6 +64,19 @@ describe('electron desktop host', () => {
       [ELECTRON_IPC_CHANNELS.filesListResearchData, folder]))
   })
 
+  it('passes only an explicit local directory to resource discovery and does not expose IPC errors', async () => {
+    const folder = 'D:/本机/资料'
+    const listing = { resources: [], coverage: { directories: 1, scanned: 0, candidates: 0, skipped: 0, truncated: false } }
+    const invoke = vi.fn().mockResolvedValueOnce(listing).mockRejectedValueOnce(new Error('EACCES ' + folder))
+    const host = createElectronHost({ invoke, subscribe: vi.fn() })
+    await expect(host.files.listResearchResources!(folder)).resolves.toEqual(listing)
+    for (const input of [folder, 'relative', '//remote/share', '/x/../private', '/x/.secrets', 'C:\\Temp\\SOURCE~1']) {
+      await expect(host.files.listResearchResources!(input)).resolves.toBeNull()
+    }
+    expect(invoke.mock.calls).toEqual(Array.from({ length: 2 }, () =>
+      [ELECTRON_IPC_CHANNELS.filesListResearchResources, folder]))
+  })
+
   it('only exposes validated configuration, status and cancellation for idle power actions', async () => {
     const invoke = vi.fn().mockResolvedValue(undefined)
     const subscribe = vi.fn()

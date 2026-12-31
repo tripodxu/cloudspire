@@ -1,5 +1,7 @@
 import { getDesktopHost } from '@/lib/desktopHost'
 import { hasDatasetName, type ResearchDatasetMetadata } from '@/lib/desktopHost/researchDataset'
+import { resourceKind, resourcePath } from '@/lib/desktopHost/researchResources'
+import type { FolderDiscovery } from './folderDiscovery'
 import { AssistantSourceError } from './sources'
 import { tableHeaderFields } from './tableHeader'
 
@@ -10,6 +12,8 @@ export type FolderInventory = {
   entries: (({ kind: 'table' } & Table) | ({ kind: 'dataset' } & Dataset) | { kind: 'unavailable'; name: string })[]
   more: boolean
   paperNames?: string[]
+  resources?: FolderDiscovery['resources']
+  coverage?: FolderDiscovery['coverage']
 }
 
 const tableFile = /\.[ct]sv$/i
@@ -45,11 +49,19 @@ function key(path: string) {
   return /^[a-z]:/i.test(path) ? normalized.toLowerCase() : normalized
 }
 
-export function folderPaperName(folder: string, path: string) {
-  const name = filename(path)
-  if (!/\.pdf$/i.test(name) || key(path.slice(0, -name.length)) !== key(folder)) {
+function relativeName(folder: string, path: string) {
+  const root = folder.replace(/[\\/]$/, '')
+  const name = path.slice(root.length + 1).replace(/\\/g, '/')
+  const full = resourcePath(folder, name)
+  if (!full || key(path) !== key(full) || (!/^[a-z]:/i.test(folder) && path.includes('\\'))) {
     throw new AssistantSourceError('research.assistant.pathError')
   }
+  return name
+}
+
+export function folderPaperName(folder: string, path: string) {
+  const name = relativeName(folder, path)
+  if (resourceKind(name) !== 'paper') throw new AssistantSourceError('research.assistant.pathError')
   return name
 }
 
@@ -74,16 +86,29 @@ export async function listFolderData(folder: string, signal: AbortSignal) {
   return { paths: paths.slice(0, 4), more: paths.length > 4, tablesOnly: paths.length > 0 && paths.every(p => tableFile.test(p)) }
 }
 
-export async function readFolder(paths: string[], more: boolean, signal: AbortSignal): Promise<FolderInventory> {
+export async function readFolder(paths: string[], more: boolean, signal: AbortSignal, root?: string): Promise<FolderInventory> {
+  signal.throwIfAborted()
+  if (paths.length > 4 || new Set(paths.map(key)).size !== paths.length) {
+    throw new AssistantSourceError('research.assistant.pathError')
+  }
+  const names = paths.map(path => {
+    const name = root === undefined ? filename(path) : relativeName(root, path)
+    if (root !== undefined && !['table', 'dataset'].includes(resourceKind(name) ?? '')) {
+      throw new AssistantSourceError('research.assistant.pathError')
+    }
+    return name
+  })
   const entries: FolderInventory['entries'] = []
-  for (const path of paths) {
+  for (const [index, path] of paths.entries()) {
+    const base = filename(path)
+    const name = paths.some(other => other !== path && filename(other).toLowerCase() === base.toLowerCase()) ? names[index]! : base
     try {
       const item = await readInventory(path, tableFile.test(path), signal, true)
-      entries.push('tableHeader' in item ? { kind: 'table', ...item.tableHeader } : { kind: 'dataset', ...item.dataset })
+      entries.push('tableHeader' in item ? { kind: 'table', ...item.tableHeader, name } : { kind: 'dataset', ...item.dataset, name })
     } catch (error) {
       signal.throwIfAborted()
       if (!(error instanceof AssistantSourceError)) throw error
-      entries.push({ kind: 'unavailable', name: filename(path) })
+      entries.push({ kind: 'unavailable', name })
     }
   }
   return { entries, more }

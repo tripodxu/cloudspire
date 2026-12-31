@@ -355,6 +355,97 @@ describe('local research file bridge', () => {
     await expect(files.listResearchData(selected)).resolves.toBeNull()
   })
 
+  it('indexes bounded local metadata without executing code, following aliases or opening data records', async () => {
+    for (const child of ['notes', 'studies', 'failed', '.private', 'node_modules', 'build', 'dist', '__pycache__']) {
+      await fs.mkdir(path.join(directory, child))
+    }
+    for (const child of ['.private', 'node_modules', 'build', 'dist', '__pycache__']) await save(child + '/hidden.md', '# Hidden')
+    const doc = await save('studies/001.pdf', '%PDF-1.7\n<< /Title (Storm dynamics) /Keywords (radar, clouds) >>\n%%EOF')
+    const code = await save('studies/check.py', '# Title: Precipitation checks\n# Keywords: rain, radar\nraise RuntimeError("private note")')
+    await save('notes/README.md', '# Observations\nprivate note')
+    await save('failed/negative_results.md', '# Null finding\nThere is no effect')
+    await save('notes/credentials.txt', 'Title: api_key=private\npassword = private')
+    await save('bad.pdf', 'not a pdf')
+    await save('data.nc', 'private data')
+    await save('notes/stations.csv', 'time,temp\nprivate data')
+    await save('.secret.py', '# Hidden')
+    const linked = await save('notes/hidden.py', '# Hidden')
+    await fs.link(linked, path.join(directory, 'hard.py'))
+    const alias = path.join(directory, 'alias')
+    await fs.symlink(path.join(directory, 'studies'), alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const open = vi.spyOn(fs, 'open')
+    await expect(files.listResearchResources(alias)).resolves.toBeNull()
+    const result = await files.listResearchResources(directory)
+    expect(result?.resources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'studies/001.pdf', kind: 'paper', title: 'Storm dynamics', keywords: ['radar', 'clouds'] }),
+      expect.objectContaining({ name: 'studies/check.py', kind: 'code', title: 'Precipitation checks' }),
+      expect.objectContaining({ name: 'failed/negative_results.md', kind: 'analysis', title: 'Null finding' }),
+      expect.objectContaining({ name: 'notes/README.md', kind: 'note', title: 'Observations' }),
+      expect.objectContaining({ name: 'data.nc', kind: 'dataset' }),
+      expect.objectContaining({ name: 'notes/stations.csv', kind: 'table' }),
+    ]))
+    const exposed = JSON.stringify(result)
+    expect(exposed).not.toMatch(/Hidden|hidden|private|alias|hard\.py|bad\.pdf|api_key|RuntimeError/)
+    expect(exposed).not.toContain(directory)
+    expect(result?.coverage).toMatchObject({ directories: 4, truncated: false })
+    const opened = open.mock.calls.map(call => call[0])
+    expect(opened).toEqual(expect.arrayContaining([doc, code]))
+    expect(opened.some(file => /hidden|\.nc$|\.csv$|\.secret|hard\.py/.test(String(file)))).toBe(false)
+  })
+
+  it('narrows a data-only request at the host before opening a paper, note or code file', async () => {
+    await fs.mkdir(path.join(directory, 'records'))
+    await save('records/a.tsv', 'x\ty')
+    await save('records/code.py', '# Title: private code')
+    await save('README.md', '# Private title')
+    await save('article.pdf', pdf)
+    const open = vi.spyOn(fs, 'open')
+    const invoke = vi.fn().mockImplementation((channel, payload) => {
+      expect(channel).toBe(ELECTRON_IPC_CHANNELS.filesListResearchResources)
+      return files.listResearchResources(payload)
+    })
+    const host = createElectronHost({ invoke, subscribe: vi.fn() })
+    const result = await host.files.listResearchResources!(directory, 'data')
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(ELECTRON_IPC_CHANNELS.filesListResearchResources, { directory, scope: 'data' })
+    expect(result?.resources).toEqual([{ name: 'records/a.tsv', size: 3, kind: 'table' }])
+    expect(open).not.toHaveBeenCalled()
+    await expect(files.listResearchResources({ directory, scope: 'all' })).resolves.toBeNull()
+  })
+
+  it('reports depth truncation explicitly and never follows a newly substituted directory', async () => {
+    const first = path.join(directory, 'level1')
+    const deep = path.join(first, 'level2', 'level3', 'level4', 'level5')
+    await fs.mkdir(deep, { recursive: true })
+    await save('level1/level2/level3/level4/in.md', '# Visible')
+    await save('level1/level2/level3/level4/level5/out.md', '# Too deep')
+    const result = await files.listResearchResources(directory)
+    expect(result?.coverage).toMatchObject({ directories: 5, truncated: true })
+    expect(result?.resources.map(row => row.name)).toEqual(['level1/level2/level3/level4/in.md'])
+    const opendir = fs.opendir
+    const moved = path.join(directory, 'moved')
+    vi.spyOn(fs, 'opendir').mockImplementation(async (...args) => {
+      if (args[0] === first) {
+        await fs.rename(first, moved)
+        await fs.symlink(moved, first, process.platform === 'win32' ? 'junction' : 'dir')
+      }
+      return opendir(...args)
+    })
+    await expect(files.listResearchResources(directory)).resolves.toBeNull()
+  })
+
+  it('drops queued and active discoveries after a local profile switch', async () => {
+    await save('notes.md', '# Local')
+    const opendir = fs.opendir
+    vi.spyOn(fs, 'opendir').mockImplementationOnce(async (...args) => {
+      const result = await opendir(...args)
+      local = false
+      return result
+    })
+    await expect(Promise.all([files.listResearchResources(directory), files.listResearchResources(directory)]))
+      .resolves.toEqual([null, null])
+    expect(fs.opendir).toHaveBeenCalledOnce()
+  })
+
   it('does not release data paths after a profile switch while listing or waiting in the queue', async () => {
     await save('data.csv', 'a,b')
     const opendir = fs.opendir

@@ -13,6 +13,7 @@ const library = vi.fn()
 const repositories = vi.fn()
 const list = vi.fn()
 const listData = vi.fn()
+const discover = vi.fn()
 const read = vi.fn()
 const readHeader = vi.fn()
 const inspect = vi.fn()
@@ -27,6 +28,7 @@ let selection: SelectionView
 vi.mock('@/i18n', () => ({ t: (key: string) => key }))
 vi.mock('@/lib/desktopHost', () => ({
   getDesktopHost: () => ({ files: {
+    listResearchResources: discover.getMockImplementation() ? discover : undefined,
     listResearchPapers: list, listResearchData: listData, readResearchFile: read, readResearchTableHeader: readHeader, inspectResearchDataset: inspect,
   }, shell: { open } }),
 }))
@@ -91,6 +93,47 @@ afterEach(async () => {
   await worker?.close()
   vi.resetAllMocks()
   vi.unstubAllGlobals()
+})
+
+test('a local folder containing only scripts and analyses returns related resources without opening an external workflow', async () => {
+  discover.mockResolvedValue({
+    resources: [
+      { kind: 'code', name: 'src/calc.py', size: 90, title: 'Station bias' },
+      { kind: 'analysis', name: 'failed/results.md', size: 1024, title: 'Bias test failed' },
+    ],
+    coverage: { directories: 3, candidates: 2, scanned: 4, skipped: 0, truncated: false },
+  })
+  expect(startResearch('chat', turn({ question: 'Find station bias resources', folderScope: 'auto',
+    folders: ['D:\\Private Root'], papers: [], localOnly: true }))).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({
+    stage: 'ready', runs: [], folder: { entries: [], more: false, resources: [
+      { name: 'src/calc.py', matched: ['station', 'bias'] }, { name: 'failed/results.md', matched: ['bias'] },
+    ] },
+  })
+  expect(discover).toHaveBeenCalledExactlyOnceWith('D:\\Private Root')
+  expect(active()?.worker?.restricted).toBe(true)
+  expect(active()?.worker?.folderTables).toBeUndefined()
+  expect(JSON.stringify(active()?.progress)).not.toContain('Private Root')
+  for (const fn of [list, listData, read, readHeader, inspect, library, repositories, create, open]) expect(fn).not.toHaveBeenCalled()
+})
+
+test('a truncated data-only scan keeps only bounded headers and does not authorize a calculation', async () => {
+  discover.mockResolvedValue({
+    resources: ['east/obs.csv', 'west/obs.csv'].map(name => ({ kind: 'table', name, size: 240 })),
+    coverage: { directories: 3, candidates: 2, scanned: 7, skipped: 2, truncated: true },
+  })
+  readHeader.mockResolvedValue('time,rain')
+  expect(startResearch('chat', turn({ question: '统计均值', folderScope: 'data',
+    folders: ['/private'], papers: [], localOnly: true }))).toBe(true)
+  await done()
+  expect(active()?.progress).toMatchObject({
+    stage: 'ready', runs: [], folder: { more: true, entries: [{ name: 'east/obs.csv' }, { name: 'west/obs.csv' }] },
+  })
+  expect(discover).toHaveBeenCalledExactlyOnceWith('/private', 'data')
+  expect(readHeader.mock.calls).toEqual([['/private/east/obs.csv'], ['/private/west/obs.csv']])
+  expect(active()?.worker?.folderTables).toBeUndefined()
+  for (const fn of [read, library, create, repositories]) expect(fn).not.toHaveBeenCalled()
 })
 
 test.each([false, true])('inventories a data directory locally and follows up only on the current headers (%s)', async innovate => {

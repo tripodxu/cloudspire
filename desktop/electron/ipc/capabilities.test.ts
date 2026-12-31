@@ -47,7 +47,8 @@ describe('Electron IPC capabilities', () => {
     const read = ELECTRON_IPC_CHANNELS.filesReadResearchFile
     const list = ELECTRON_IPC_CHANNELS.filesListResearchPapers
     const data = ELECTRON_IPC_CHANNELS.filesListResearchData
-    for (const channel of [read, list, data]) {
+    const resources = ELECTRON_IPC_CHANNELS.filesListResearchResources
+    for (const channel of [read, list, data, resources]) {
       expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
       expect(isElectronIpcChannelAllowedForUsageWidgetWindow(channel)).toBe(false)
       for (const path of [
@@ -65,7 +66,11 @@ describe('Electron IPC capabilities', () => {
     for (const path of ['C:\\folder', 'C:\\folder\\', '/data/气象 研究/']) {
       expect(validateElectronIpcPayload(list, path)).toBe(true)
       expect(validateElectronIpcPayload(data, path)).toBe(true)
+      expect(validateElectronIpcPayload(resources, path)).toBe(true)
       expect(validateElectronIpcPayload(read, path)).toBe(false)
+    }
+    for (const path of ['/', 'C:\\', 'C:\\LABORA~1\\data', '/data/.credentials', '/tmp/node_modules/a', '/tmp/build']) {
+      expect(validateElectronIpcPayload(resources, path)).toBe(false)
     }
     for (const path of ['/tmp/a.pdf.exe', '/tmp/notes.txt', '/tmp/.pdf', '/tmp/data.csv/']) {
       expect(validateElectronIpcPayload(read, path)).toBe(false)

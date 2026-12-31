@@ -12,6 +12,7 @@ import {
 } from '../../../electron/ipc/channels'
 import { validateElectronIpcPayload } from '../../../electron/ipc/capabilities'
 import type { ResearchDatasetMetadata } from './researchDataset'
+import type { ResearchResourceListing } from './researchResources'
 
 export type ElectronHostBridge = {
   invoke<T>(channel: ElectronIpcChannel, payload?: unknown): Promise<T>
@@ -163,6 +164,14 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
         }
       },
       listResearchPapers: path => invoke<string[] | null>(ELECTRON_IPC_CHANNELS.filesListResearchPapers, path).catch(() => null),
+      async listResearchResources(directory, scope) {
+        try {
+          return await invoke<ResearchResourceListing | null>(ELECTRON_IPC_CHANNELS.filesListResearchResources,
+            scope ? { directory, scope } : directory)
+        } catch {
+          return null
+        }
+      },
       async listResearchData(directory) {
         try {
           return await invoke<string[] | null>(ELECTRON_IPC_CHANNELS.filesListResearchData, directory)

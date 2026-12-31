@@ -1,5 +1,6 @@
 import type { IdlePowerSettings, IdlePowerState } from '../idlePower'
 import type { ResearchDatasetMetadata } from './researchDataset'
+import type { ResearchResourceListing } from './researchResources'
 import type {
   AppMode as SettingsAppMode,
   AppModeConfig as SettingsAppModeConfig,
@@ -845,6 +846,8 @@ export type DesktopHost = {
     listResearchPapers(absoluteDirectory: string): Promise<string[] | null>
     /** Local top-level candidate paths only. The fifth signals overflow, no file contents are read. */
     listResearchData(absoluteDirectory: string): Promise<string[] | null>
+    /** Local bounded discovery, unavailable in a browser or on an older desktop host. */
+    listResearchResources?(absoluteDirectory: string, scope?: 'data'): Promise<ResearchResourceListing | null>
   }
   events: {
     listen<T>(eventName: string, handler: (payload: T) => void): Promise<DesktopHostUnlisten>
