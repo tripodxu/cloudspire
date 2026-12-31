@@ -63,7 +63,7 @@ test('one anonymous Crossref search returns at most five ranked works with consi
 
 test('a conflicting title disqualifies the whole DOI before matching terms or limiting results', async () => {
   const result = await discoverPapers(query, signal, { transport: async () => rows(
-    record('one', query), ...Array.from({ length: 5 }, (_, i) => record('other' + i, 'Ocean ' + i)),
+    record('one', query), ...Array.from({ length: 5 }, (_, i) => record('other' + i, 'Ocean temperature ' + i)),
     record('ONE', 'Completely unrelated title'),
   ) })
   expect(result.items.map(item => item.doi)).toEqual(
@@ -76,7 +76,7 @@ test('a conflicting title disqualifies the whole DOI before matching terms or li
 test('a journal DOI and an arXiv revision cannot bridge conflicting records into a ranked lead', async () => {
   const result = await discoverPapers(query, signal, { transport: async url => url.includes('crossref') ? rows() : feed(
     atom('2309.12345v1', query),
-    atom('2309.32345v1', 'Ocean circulation'),
+    atom('2309.32345v1', 'Ocean circulation and temperature'),
     atom('2309.12345v2', 'Different title', '<arxiv:doi>10.1234/journal</arxiv:doi>'),
     atom('2309.12345v3', query, '<arxiv:doi>10.1234/journal</arxiv:doi>'),
   ) })
@@ -147,6 +147,73 @@ test('matches Chinese phrases across intervening text and avoids accidental Lati
     transport: async () => rows(record('bad', 'Machine learning training'), record('good', 'Rain over land')),
   })
   expect(english.items.map(item => item.doi)).toEqual(['10.1234/good'])
+})
+
+test('a follow-up angle improves the ordering but cannot replace the actual subject', async () => {
+  for (const angle of ['uncertainty', 'mechanism', 'evaluation']) {
+    const response = await discoverPapers('monsoon ' + angle, signal, { transport: async () => rows(
+      record('noise', 'Clinical ' + angle + ' in surgery'),
+      record('subject', 'Seasonal changes in the Asian monsoon'),
+      record('angle', 'Monsoon onset and its ' + angle),
+      { ...record('lead', 'Assessing ' + angle), abstract: 'We investigate monsoon rainfall using observations.' },
+      { ...record('absent', 'Protein structure'), abstract: 'The ' + angle + ' remains poorly constrained.' },
+    ) })
+    expect(response.items.map(item => item.doi)).toEqual(['10.1234/angle', '10.1234/subject', '10.1234/lead'])
+  }
+  const narrow = await discoverPapers('uncertainty', signal, { transport: async () =>
+    rows(record('single', 'Quantifying uncertainties in an estimate')) })
+  expect(narrow.items[0]?.doi).toBe('10.1234/single')
+})
+
+test('a compound query requires more than one isolated keyword and keeps partial or synonymous matches', async () => {
+  const query = 'radar precipitation nowcasting'
+  const result = await discoverPapers(query, signal, { transport: async url => {
+    expect(new URL(url).searchParams.get('query.title')).toBe(query)
+    return rows(record('antenna', 'Radar radar and radar antennas'), record('chemistry', 'Protein precipitation'),
+      record('finance', 'Inflation nowcasting'), record('partial', 'Radar estimates of rainfall'),
+      { ...record('lead', 'A new radar network'), abstract: 'Regional precipitation maps are evaluated in a field campaign.' },
+      record('all', 'Rainfall nowcasting using weather radar'),
+      { ...record('blocked', 'Radar processing'), abstract: '<script>precipitation nowcasting by radar</script>' },
+    )
+  } })
+  expect(result.items.map(item => item.doi)).toEqual(['10.1234/all', '10.1234/partial', '10.1234/lead'])
+  expect(result.items[2]).toMatchObject({ source: 'crossref', abstract: expect.stringContaining('precipitation') })
+  expect(result.items[2]).not.toHaveProperty('quote')
+})
+
+test('recognized abbreviations and synonyms work in either direction without requiring an exact title phrase', async () => {
+  for (const [query, title] of [
+    ['sea surface temperature evaluation', 'An SST evaluation from observations'],
+    ['SST uncertainty', 'Sea surface temperature trends'],
+    ['tropical cyclone mechanism', 'A mechanism for typhoon intensification'],
+    ['rainfall', 'Precipitation over land'],
+    ['weather prediction', 'An NWP comparison'],
+  ] as const) {
+    const result = await discoverPapers(query, signal, { transport: async url => url.includes('crossref')
+      ? rows(record('noise', 'Mechanism and evaluation for alloys'), record('relevant', title)) : feed() })
+    expect(result.items.map(item => item.doi), query).toEqual(['10.1234/relevant'])
+  }
+})
+
+test('off-topic results do not block a relevant fallback or become bibliographic evidence', async () => {
+  const calls: string[] = []
+  const result = await discoverPapers('drought evaluation', signal, { transport: async url => {
+    calls.push(url)
+    return url.includes('crossref') ? rows(record('noise', 'Evaluation of machine translation'))
+      : feed(atom('2309.55555', 'Evaluation of language models'), atom('2309.44444', 'Droughts and crop yield'))
+  } })
+  expect(calls).toHaveLength(2)
+  expect(result.items.map(item => item.arxiv)).toEqual(['2309.44444'])
+})
+
+test('a single named physical quantity keeps its distinguishing qualifier even through an abbreviation', async () => {
+  const result = await discoverPapers('sea surface temperature evaluation', signal, { transport: async () => rows(
+    record('land', 'Evaluation of land surface temperature'),
+    record('sea', 'Regional SST evaluation'),
+    record('reordered', 'Observations of temperature at the sea surface'),
+    { ...record('other', 'An evaluation'), abstract: 'We measured the land surface temperature at ten locations.' },
+  ) })
+  expect(result.items.map(item => item.doi)).toEqual(['10.1234/sea', '10.1234/reordered'])
 })
 
 test('both providers back off independently, enforce their start intervals and never retry in the background', async () => {

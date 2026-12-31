@@ -116,6 +116,10 @@ const selector = new RegExp([documents.skip, software.skip, documents.only, soft
   .map(rule => rule.source).join('|'), 'giu')
 const literal = /("[^"\n]{1,96}"|“[^”\n]{1,96}”|「[^」\n]{1,96}」|\x60[^\x60\n]{1,96}\x60|(?<!\w)'[^'\n]{1,96}'(?!\w))/gu
 
+export function hasResearchLiteral(question: string) {
+  return question.normalize('NFKC').search(literal) >= 0
+}
+
 export function withoutResearchSourceScope(question: string) {
   return question.normalize('NFKC').split(literal)
     .map((part, i) => i % 2 ? part : part.replace(selector, ' ')).join('')

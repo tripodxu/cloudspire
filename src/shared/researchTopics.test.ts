@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { researchConceptAliases, researchConcepts, researchTopics, withoutResearchSourceScope } from './researchTopics.js'
+import { hasResearchLiteral, researchConceptAliases, researchConcepts, researchTopics, withoutResearchSourceScope } from './researchTopics.js'
 
 test('local concept matching expands only known subjects and keeps the original label first', () => {
   expect(researchConcepts('卫星降水')).toEqual(['precipitation', 'satellite'])
@@ -33,6 +33,8 @@ test('limits discovery to the requested sources and uses narrower questions for 
 })
 
 test('source selection is not a literal term or an unintended negation in the local catalog', () => {
+  expect(hasResearchLiteral('查找“台风”')).toBe(true)
+  expect(hasResearchLiteral("don't use GitHub")).toBe(false)
   expect(withoutResearchSourceScope('Use only papers on wind, do not use GitHub')).not.toMatch(/papers|github|not/i)
   expect(withoutResearchSourceScope('不查 GitHub，检索“no papers”与“强降雨”')).toContain('“no papers”与“强降雨”')
   expect(researchTopics('不查 GitHub，检索“no papers”与“强降雨”')).toMatchObject({ status: 'ready', repository: undefined })

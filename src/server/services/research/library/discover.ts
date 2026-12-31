@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import { normalizeArxiv, normalizeDoi } from '../../../../shared/researchIdentifiers.js'
+import { researchConcepts } from '../../../../shared/researchTopics.js'
 import { candidateGroups } from './discoveryIdentity.js'
 import { atomEntry, crossrefInterval, crossrefRecord, proxyFor, readMetadata, retryDelay } from './enrichment.js'
 import { projectionFor } from './textMatch.js'
@@ -146,25 +147,60 @@ async function parseArxiv(body: string): Promise<DiscoveredPaper[]> {
   return papers
 }
 
-function rank(query: string, papers: DiscoveredPaper[]): Discovery {
-  const terms = (text: string) => projectionFor(text).match(/[\p{L}\p{N}]+/gu) ?? []
-  const keywords = [...new Set(terms(query).flatMap(term => {
+function terms(text: string) {
+  const words = projectionFor(text).match(/[\p{L}\p{N}]+/gu) ?? []
+  return words.flatMap(term => {
     if (/^\p{Script=Han}{3,}$/u.test(term)) {
       const chars = [...term]
       return chars.slice(1).map((next, i) => chars[i]! + next)
     }
-    return /^(?:a|an|and|of|the|in|on|for|to|with)$/u.test(term) ? [] : [term]
-  }))]
+    if (/^(?:a|an|and|of|the|in|on|for|to|with)$/u.test(term)) return []
+    return [term.replace(/^([a-z]{3,})ies$/u, '$1y').replace(/^([a-z]{2,}[^isu])s$/u, '$1')]
+  })
+}
+
+function indexTerms(text: string) {
+  const words = new Set(terms(text))
+  for (const topic of researchConcepts(text)) {
+    words.add(topic)
+    for (const word of terms(topic)) words.add(word)
+  }
+  return words
+}
+
+// A follow-up angle can change ordering, but it cannot qualify unrelated
+// articles by itself. Count distinct concepts, not word frequency. Keep
+// title matches stronger than context from a bounded index abstract.
+function relevance(query: string) {
+  const words = terms(query)
+  const angle = words.length > 1 && /^(?:uncertainty|evaluation|mechanism)$/u.test(words.at(-1)!) ? words.pop() : undefined
+  const subjects = [...new Map(words.map(word => [researchConcepts(word)[0] ?? word, word] as const))]
+  // A single compound heading names one concept. Losing its qualifier can
+  // change the variable entirely. Mixed queries still permit partial hits.
+  const heading = words.join(' ')
+  const minimum = subjects.length > 2 && researchConcepts(heading).includes(heading) ? subjects.length : Math.min(2, subjects.length)
+  return (paper: DiscoveredPaper) => {
+    if (!minimum) return 0
+    const title = indexTerms(paper.title)
+    const missing = subjects.filter(([topic, word]) => !title.has(topic) && !title.has(word))
+    const hits = subjects.length - missing.length
+    const angleHit = angle && title.has(angle)
+    if (!hits && !angleHit) return 0
+    const lead = paper.abstract && (missing.length || (angle && !angleHit)) ? indexTerms(paper.abstract) : undefined
+    const context = lead ? missing.filter(([topic, word]) => lead.has(topic) || lead.has(word)).length : 0
+    if (hits + context < minimum) return 0
+    return 4 * hits + Math.min(2, context) + (angleHit ? 2 : angle && lead?.has(angle) ? 1 : 0)
+  }
+}
+
+function rank(query: string, papers: DiscoveredPaper[]): Discovery {
+  const score = relevance(query)
   const { groups, conflict } = candidateGroups(papers)
   const ranked = groups.map(group => {
     // Keep a real edition carrying both IDs when possible. Copying its DOI
     // onto a different version would manufacture a new citation.
     const paper = group.find(row => row.arxiv && row.doi) ?? group[0]!
-    const words = terms(paper.title)
-    const title = words.join(' ')
-    const hits = keywords.filter(term => /\p{Script=Han}/u.test(term) ? title.includes(term) :
-      words.some(word => word === term || word === term + 's' || word + 's' === term)).length
-    return { paper, hits }
+    return { paper, hits: score(paper) }
   }).sort((a, b) => b.hits - a.hits)
   const items = ranked.filter(item => item.hits > 0).slice(0, 5).map(item => item.paper)
   return { status: items.length ? 'ok' : conflict ? 'unavailable' : 'empty', items }
