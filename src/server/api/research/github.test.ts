@@ -249,6 +249,59 @@ test('commit history preserves real merge edges, keeps handles local and pages t
   await read(f.call('history', localQuery), 404)
 })
 
+test('a poll deadline only pauses its own source in a batch and is recoverable from the watchlist', async () => {
+  const f = fixture()
+  await f.enable()
+  await f.connect()
+  const first = await f.follow()
+  const second = await f.follow({ kind: 'issue', value: example.value, detail: '8' })
+  f.state.override = url => url.pathname.endsWith('/releases')
+    ? Response.json(f.state.releases, { headers: { 'x-poll-interval': '80' } }) : undefined
+  await f.sync(first)
+  f.state.time += 1000
+  await f.sync(second)
+  const started = await read<Job>(f.call('sync', { requestId: uuid() }), 202)
+  const { reports } = await f.host.session(f.scope()).wait(started.id)
+  const nextAt = f.state.time + 79_000
+  expect(reports[0]).toMatchObject({ subscriptionId: first, gaps: ['poll'], nextAt })
+  expect(reports[1]).toMatchObject({ subscriptionId: second, complete: true })
+  expect(await read(f.call('subscriptions'))).toMatchObject({
+    subscriptions: [{ id: first, gaps: ['poll'], nextAt }, { id: second, gaps: [] }],
+  })
+  expect(f.state.credentials).toBe(0)
+})
+
+test('history propagates a sanitized deadline, local reads continue, and expiration permits an explicit retry', async () => {
+  const f = fixture()
+  await f.enable()
+  await f.connect()
+  const subscriptionId = await f.follow({ kind: 'repository', value: example.value })
+  await f.sync(subscriptionId)
+  const { subscriptions } = await read<{ subscriptions: Subscription[] }>(f.call('subscriptions'))
+  const query = { subscriptionId, generation: subscriptions[0]!.generation, page: 1, online: true }
+  const retryAt = f.state.time + 95_000
+  f.state.override = () => Response.json({ message: 'sensitive remote body' }, { status: 429, headers: { 'retry-after': '95' } })
+  const before = f.state.requests.length
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const error = await read(f.call('history', query), 429)
+    expect(error).toMatchObject({ error: 'RATE_LIMIT', retryAt })
+    expect(JSON.stringify(error)).not.toContain('sensitive')
+  }
+  expect(await read(f.call('subscriptions'))).toMatchObject({ retryAt })
+  const local = await read<CommitHistory>(f.call('history', { ...query, online: false }))
+  expect(local.commits[0]?.sha).toBe(head)
+  expect(f.state.requests).toHaveLength(before + 1)
+  expect(f.state.credentials).toBe(0)
+  f.state.time = retryAt
+  expect(await read(f.call('subscriptions'))).not.toHaveProperty('retryAt')
+  f.state.override = () => new Response(null, { status: 404 })
+  expect(await read(f.call('history', query), 503)).toMatchObject({ error: 'GITHUB_MISSING' })
+  f.state.override = () => new Response(null, { status: 403 })
+  expect(await read(f.call('history', query), 503)).toMatchObject({ error: 'GITHUB_DENIED' })
+  f.state.override = undefined
+  expect(await read(f.call('history', query))).toMatchObject({ head })
+})
+
 test('even cached private commit history checks the current login before disclosing data', async () => {
   const f = fixture()
   await f.enable()

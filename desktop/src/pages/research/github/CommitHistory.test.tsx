@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
 import { browserHost } from '@/lib/desktopHost/browserHost'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -129,4 +130,24 @@ it('offers a retry after a failed read and does not draw a corrupted graph', asy
   fireEvent.click(await screen.findByRole('button', { name: 'Reload' }))
   expect(await screen.findByText(/Commit relationships are inconsistent/)).toBeTruthy()
   expect(screen.queryByText('Invalid')).toBeNull()
+})
+
+it('respects a history cooldown without fetching on expiry and explains a missing source on explicit retry', async () => {
+  const { request, view } = props()
+  render(<CommitHistory {...view} connected />)
+  await screen.findByText('Merge station checks')
+  vi.useFakeTimers()
+  try {
+    request.mockRejectedValueOnce(new ApiError(429, { error: 'RATE_LIMIT', retryAt: Date.now() + 45_000 }))
+      .mockRejectedValueOnce(new ApiError(503, { error: 'GITHUB_MISSING', message: 'sensitive' }))
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: 'Browse GitHub' })) })
+    expect(screen.getByText(/Retry after/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+    act(() => vi.advanceTimersByTime(45_000))
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/GitHub rate limit|Retry after/)).toBeNull()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload' })) })
+    expect(screen.getByText('Source unavailable')).toBeTruthy()
+    expect(screen.queryByText(/sensitive/)).toBeNull()
+  } finally { vi.useRealTimers() }
 })

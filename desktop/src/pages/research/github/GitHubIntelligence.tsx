@@ -23,8 +23,8 @@ import { AccessDialog, FollowDialog, ReviewDialog, ScheduleDialog } from '@/page
 import { CommitHistory, tracksCommits } from '@/pages/research/github/CommitHistory'
 import { Briefs, Compare, Discover, Overview } from '@/pages/research/github/Panels'
 import { attachReview, detachReview, Review } from '@/pages/research/github/Review'
-import { GitHubClient, messageFor, type AgentInfo, type Change, type ConnectionState, type Job, type ReviewLimits, type ReviewMeter, type Subscription } from '@/pages/research/github/client'
-import { useRequest } from '@/pages/research/github/useRequest'
+import { GitHubClient, messageFor, retryAtFor, type AgentInfo, type Change, type ConnectionState, type Gap, type Job, type ReviewLimits, type ReviewMeter, type Subscription, type SubscriptionList } from '@/pages/research/github/client'
+import { useRequest, useRetryStatus, useWaitClock } from '@/pages/research/github/useRequest'
 
 type Dialog = 'follow' | 'access' | 'remove' | 'review' | 'schedule'
 type Panel = 'events' | 'history' | 'detail' | 'compare' | 'topics' | 'briefs'
@@ -36,13 +36,17 @@ function target(sub: Subscription) {
   return [sub.repo || sub.target.value, sub.target.detail].filter(Boolean).join(' · ')
 }
 
+function waitGap(gap: Gap) { return gap === 'rate' || gap === 'poll' }
+
 function Receipt({ job }: { job: Job }) {
   const t = useTranslation()
   const clock = useClock()
+  const now = useWaitClock(...job.reports.map(r => r.nextAt))
   if (job.status === 'failed') return <ErrorState title={t('research.github.failed')} />
   const sum = (key: 'inserted' | 'requests' | 'bytes' | 'unchanged' | 'durationMs') => job.reports.reduce((a, b) => a + b[key], 0)
-  const until = Math.max(0, ...job.reports.map(r => r.nextAt))
-  const gaps = [...new Set(job.reports.flatMap(r => r.gaps))]
+  const until = Math.max(0, ...job.reports.map(r => r.nextAt > now ? r.nextAt : 0))
+  const gaps = [...new Set(job.reports.flatMap(r => r.gaps.filter(gap => !waitGap(gap) || r.nextAt > now)))]
+  const ready = !until && job.reports.some(r => r.gaps.some(waitGap))
   return (
     <div role="status" className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--color-border)] px-5 py-2 ${muted}`}>
       {job.status === 'running' ? t('research.github.syncing', { done: job.reports.length, total: job.total })
@@ -51,6 +55,7 @@ function Receipt({ job }: { job: Job }) {
       {job.status === 'done' && (job.reports.length < job.total || job.reports.some(r => !r.complete)) && <span>{t('research.github.partial')}</span>}
       {gaps.map(gap => <span key={gap}>{t(`research.github.gap.${gap}`)}</span>)}
       {!!until && <span>{t('research.github.retryAt', { time: clock(until) })}</span>}
+      {ready && <span>{t('research.github.retryReady')}</span>}
     </div>
   )
 }
@@ -73,7 +78,11 @@ function SessionTracker({ active, sessionId, autoEnable, onBack, onUseRepository
   const [access, setAccess] = useState<ConnectionState>()
   const [dialog, setDialog] = useState<Dialog>()
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<TranslationKey>()
+  const [failure, setError] = useState<TranslationKey>()
+  const [until, setUntil] = useState(0)
+  const { error, retryAt } = useRetryStatus(failure, failure === 'research.github.gap.rate' || failure === 'research.github.gap.network' ? until : 0)
+  const clock = useClock()
+  const retry = retryAt ? t('research.github.retryAt', { time: clock(retryAt) }) : undefined
   const [job, setJob] = useState<Job>()
   const [panel, setPanel] = useState<Panel>('events')
   const [selected, setSelected] = useState<string>()
@@ -162,7 +171,10 @@ function SessionTracker({ active, sessionId, autoEnable, onBack, onUseRepository
       await action(api)
       if (api === client.current) setDialog(undefined)
     } catch (e) {
-      if (api === client.current) setError(messageFor(e))
+      if (api === client.current) {
+        setUntil(retryAtFor(e))
+        setError(messageFor(e))
+      }
     } finally {
       if (api === client.current) setBusy(false)
     }
@@ -205,7 +217,7 @@ function SessionTracker({ active, sessionId, autoEnable, onBack, onUseRepository
             icon={<Power size={16} strokeWidth={1.75} />} />}
         </ResearchHeader>
       )}
-      {error && !dialog && !disabled && <ErrorState title={t(error)} size="sm" />}
+      {error && !dialog && !disabled && <ErrorState title={t(error)} detail={retry} size="sm" />}
       {disabled && autoEnable ? (
         !sessionId ? <EmptyState title={t('research.github.needsSession')} variant="plain" />
           : error ? <ErrorState title={t(error)} onRetry={() => void enable()} retryLabel={t('research.github.retry')} />
@@ -249,7 +261,7 @@ function SessionTracker({ active, sessionId, autoEnable, onBack, onUseRepository
             }
             if (input.action === 'unfollow') setSelected(undefined)
           })}
-          dialog={dialog} dialogError={error ? t(error) : undefined}
+          dialog={dialog} dialogError={error ? [t(error), retry].filter(Boolean).join(' · ') : undefined}
           close={() => { if (!busy) { setDialog(undefined); setError(undefined) } }}
           configure={(action, data) => void run(async a => {
             const value = await a.configure(action, data)
@@ -292,9 +304,12 @@ function Watchlist(props: WatchProps) {
   const { client, access, running, busy, dialog, show, close, change, sync } = props
   const t = useTranslation()
   const clock = useClock()
-  const { value, error } = useRequest<{ subscriptions: Subscription[] }>(client, access.epoch + props.refresh, 'subscriptions')
+  const { value, error, retryAt } = useRequest<SubscriptionList>(client, access.epoch + props.refresh, 'subscriptions')
   const items = value?.subscriptions ?? []
   const sub = items.find(s => s.id === props.selected) ?? items[0]
+  const now = useWaitClock(value?.retryAt ?? 0, ...items.map(item => item.nextAt ?? 0))
+  const quota = (value?.retryAt ?? 0) > now
+  const waiting = (item: SubscriptionList['subscriptions'][number]) => quota || (item.nextAt ?? 0) > now
   const repository = props.onUseRepository && chatRepository(access, sub)
   const history = !!sub && tracksCommits(sub)
   const panel = props.panel === 'history' && !history ? 'events' : props.panel
@@ -318,12 +333,16 @@ function Watchlist(props: WatchProps) {
       </span>
       {running
         ? <Button {...secondary} icon={<Square {...icon} />} onClick={props.cancel}>{t('research.github.stop')}</Button>
-        : !empty && connected && <Button {...secondary} icon={<RefreshCw {...icon} />} disabled={!ready || !items.some(s => s.active && !s.frozen)}
+        : !empty && connected && <Button {...secondary} icon={<RefreshCw {...icon} />} disabled={!ready || !items.some(s => s.active && !s.frozen && !waiting(s))}
             onClick={() => sync()}>{t('research.github.refreshAll')}</Button>}
       {!empty && add}
     </div>
     {!connected && <p className={`px-5 pb-3 ${muted}`}>{t('research.github.offlineHint')}</p>}
-    {error ? <ErrorState title={t(error)} onRetry={props.reload} retryLabel={t('research.github.retry')} />
+    {quota && value?.retryAt && <p className={`px-5 pb-3 ${muted}`} role="status">
+      {t('research.github.gap.rate')} · {t('research.github.retryAt', { time: clock(value.retryAt) })}
+    </p>}
+    {error ? <ErrorState title={t(error)} onRetry={retryAt ? undefined : props.reload}
+      detail={retryAt ? t('research.github.retryAt', { time: clock(retryAt) }) : undefined} retryLabel={t('research.github.retry')} />
       : !value ? <LoadingState label={t('research.github.loading')} />
       : !sub ? (
         <div className="scrollbar-autohide flex min-h-0 flex-1 flex-col overflow-auto">
@@ -365,14 +384,18 @@ function Watchlist(props: WatchProps) {
                   <p className={muted}>{sub.lastSuccess ? t('research.github.last', { time: clock(sub.lastSuccess) })
                     : !connected && sub.active && !sub.frozen ? t('research.github.savedLocally') : t('research.github.never')}</p>
                   {!!sub.gaps.length && <div className="mt-2 flex flex-wrap gap-1">
-                    {sub.gaps.map(g => <Badge key={g} wrap tone="warning">{t(`research.github.gap.${g}`)}</Badge>)}
+                    {sub.gaps.filter(g => g !== 'rate' || !quota).map(g => waitGap(g) && !waiting(sub)
+                      ? <Badge key={g} wrap>{t('research.github.retryReady')}</Badge>
+                      : <Badge key={g} wrap tone="warning">{t(`research.github.gap.${g}`)}</Badge>)}
+                    {!quota && sub.nextAt && sub.nextAt > now
+                      ? <span className={muted}>{t('research.github.retryAt', { time: clock(sub.nextAt) })}</span> : null}
                   </div>}
                   <div className="mt-3 flex flex-wrap gap-2">
                     {repository && <Button size="sm" icon={<MessageSquareText {...icon} />} disabled={busy || running}
                       title={t('research.github.useInChatHint')} onClick={() => props.onUseRepository?.(repository, sub.id)}>
                       {t('research.github.useInChat')}
                     </Button>}
-                    <Button size="sm" variant={repository ? 'secondary' : 'primary'} icon={<RefreshCw {...icon} />} disabled={busy || running || !sub.active}
+                    <Button size="sm" variant={repository ? 'secondary' : 'primary'} icon={<RefreshCw {...icon} />} disabled={busy || running || !sub.active || waiting(sub)}
                       title={connected ? undefined : t('research.github.enablePublic', { host: access.host })}
                       onClick={() => sync(sub.id)}>{t(connected ? 'research.github.refresh' : 'research.github.publicRefresh')}</Button>
                     <Button {...secondary} disabled={busy} onClick={() => change({ action: sub.active ? 'pause' : 'resume', subscriptionId: sub.id })}>

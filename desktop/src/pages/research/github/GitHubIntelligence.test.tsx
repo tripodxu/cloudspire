@@ -302,6 +302,35 @@ it('follows a pasted repository, refreshes only that target and keeps an existin
   expect(actions.slice(3)).toEqual([{ action: 'follow', target: sub.target }])
 })
 
+it('releases a persisted limit and a finished job together without an automatic network retry', async () => {
+  const sub = {
+    id: 'item', active: true, frozen: false, generation: 1, gaps: ['rate'],
+    target: { kind: 'repository', value: 'lab/observations' }, nextAt: Date.now() + 90_000,
+  }
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const route = new URL(String(input)).pathname.split('/').pop()
+    if (route === 'subscriptions') return Response.json({ subscriptions: [sub], retryAt: sub.nextAt })
+    if (route === 'events') return Response.json({ events: [], incomplete: true, more: false })
+    return respond(input, options)
+  })
+  render(<GitHubIntelligence sessionId="parent" active autoEnable />)
+  await screen.findByRole('heading', { name: 'lab/observations' })
+  vi.useFakeTimers()
+  try {
+    const report = { subscriptionId: sub.id, gaps: sub.gaps, nextAt: sub.nextAt, complete: false,
+      requests: 1, inserted: 0, unchanged: 0, bytes: 0, durationMs: 10 }
+    await act(async () => send({ type: 'changed', job: { id: 'paused', status: 'done', total: 1, reports: [report] } }))
+    const refresh = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Refresh anonymously' })
+    expect(refresh().disabled).toBe(true)
+    expect(screen.getAllByText(/GitHub rate limit/).length).toBeGreaterThan(0)
+    const calls = fetch.mock.calls.length
+    act(() => vi.advanceTimersByTime(90_000))
+    expect(screen.queryByText(/GitHub rate limit|Retry after/)).toBeNull()
+    expect(refresh().disabled).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(calls)
+  } finally { vi.useRealTimers() }
+})
+
 it('revokes peers without sharing a mismatched account when access changes', async () => {
   const updates = vi.fn()
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {

@@ -62,8 +62,16 @@ function reply(data: unknown, status = 200, maxBytes = 1024 * 1024) {
 function failure(error: unknown) {
   // No response bodies, repository text, filesystem paths or credential diagnostics
   // go through the server's unexpected-error logger.
+  if (error instanceof SyncFailure && (error.gap === 'rate' || error.gap === 'network')) {
+    const limited = error.gap === 'rate'
+    return reply({
+      error: limited ? 'RATE_LIMIT' : 'GITHUB_NETWORK', message: 'Retry later',
+      ...(error.retryAt > 0 ? { retryAt: error.retryAt } : {}),
+    }, limited ? 429 : 503)
+  }
   const safe = error instanceof ApiError ? new ApiError(error.statusCode, 'GitHub request unavailable', error.code)
-    : error instanceof SyncFailure && error.gap === 'rate' ? new ApiError(429, 'Retry later', 'RATE_LIMIT')
+    : error instanceof SyncFailure && error.gap === 'missing' ? new ApiError(503, 'Source unavailable', 'GITHUB_MISSING')
+    : error instanceof SyncFailure && error.gap === 'revoked' ? new ApiError(503, 'Access denied', 'GITHUB_DENIED')
     : error instanceof Error && error.name === 'AbortError' ? new ApiError(499, 'Cancelled', 'CANCELLED')
     : new ApiError(503, 'GitHub unavailable', 'UNAVAILABLE')
   const response = errorResponse(safe)
@@ -120,8 +128,7 @@ async function route(req: Request, url: URL, segments: string[], context: ApiReq
   if (action === 'jobs' && part && method === 'GET') return reply(session.job(parse(id, part)))
   if (part) unavailable()
   if (method === 'GET' && action === 'subscriptions') {
-    const result = await session.view(signal, undefined, view => ({ subscriptions: view.selected }), true)
-    return reply(result)
+    return reply(await session.subscriptions(signal))
   }
   if (action === 'events') {
     const input = parse(filter, method === 'POST' ? data : { subscriptionId })

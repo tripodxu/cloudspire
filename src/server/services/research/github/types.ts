@@ -12,7 +12,7 @@ export type Label =
   | 'renamed' | 'removed' | 'added' | 'modified' | 'diverged' | 'moved' | 'unlisted'
   | 'truncated' | 'binary' | 'research' | 'matches' | 'outside' | 'unknown'
 export type Gap =
-  | 'budget' | 'rate' | 'network' | 'revoked' | 'missing' | 'malformed' | 'partial' | 'drift'
+  | 'budget' | 'rate' | 'poll' | 'network' | 'revoked' | 'missing' | 'malformed' | 'partial' | 'drift'
   | 'deadline' | 'truncated' | 'history' | 'redacted' | 'orphan' | 'unlisted' | 'limit' | 'changed'
 export type Stats = { stars: number; forks: number; issues: number; pushed: number | null; topics: string[]; language: string | null }
 export type Observation = {
@@ -57,6 +57,10 @@ export type Subscription = {
   lastSuccess: number | null
   gaps: Gap[]
   generation: number
+}
+export type SubscriptionList = {
+  subscriptions: (Subscription & { nextAt?: number })[]
+  retryAt?: number
 }
 export type AccessMode = 'offline' | 'public' | 'private'
 export type NetworkUsage = { requests: number; bytes: number; unchanged: number }

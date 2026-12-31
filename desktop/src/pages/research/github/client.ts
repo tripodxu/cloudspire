@@ -12,7 +12,7 @@ import type {
 
 export type {
   AccessMode, AgentInfo, Change, CommitHistory, Comparison, ConnectionState, ControlState, Detail, Digest, EventKind, HistoryCommit,
-  EventSummary, Feed, Gap, Job, NetworkUsage, Preferences, Ranked, ReviewLimits, ReviewMeter, Subscription, Target, TargetKind, Trend,
+  EventSummary, Feed, Gap, Job, NetworkUsage, Preferences, Ranked, ReviewLimits, ReviewMeter, Subscription, SubscriptionList, Target, TargetKind, Trend,
 } from '../../../../../src/server/services/research/github/types'
 
 const pinned = { pinServer: true, timeout: 30_000 }
@@ -37,9 +37,21 @@ export function messageFor(error: unknown) {
     if (error.status === 400 || error.status === 413) return 'research.github.invalid'
     if (error.status === 409) return 'research.github.busy'
     if (error.status === 429) return 'research.github.gap.rate'
+    if (error.status === 503 && error.body && typeof error.body === 'object' && 'error' in error.body) {
+      if (error.body.error === 'GITHUB_MISSING') return 'research.github.gap.missing'
+      if (error.body.error === 'GITHUB_DENIED') return 'research.github.gap.revoked'
+      if (error.body.error === 'GITHUB_NETWORK') return 'research.github.gap.network'
+    }
     if (error.status === 403 || error.status === 404) return 'research.github.revoked'
   }
   return 'research.github.failed'
+}
+
+export function retryAtFor(error: unknown) {
+  if (!(error instanceof ApiError) || ![429, 503].includes(error.status) ||
+    !error.body || typeof error.body !== 'object' || !('retryAt' in error.body)) return 0
+  const { retryAt } = error.body
+  return typeof retryAt === 'number' && Number.isSafeInteger(retryAt) && retryAt > 0 && retryAt <= 8.64e15 ? retryAt : 0
 }
 
 function local() {

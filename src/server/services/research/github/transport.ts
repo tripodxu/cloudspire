@@ -101,11 +101,20 @@ function nextPage(response: Response, request: URL) {
   return false
 }
 
-function retryTime(headers: Headers, now: number, failures: number) {
+function validTime(time: number) {
+  return Number.isSafeInteger(time) && time > 0 && time <= 8.64e15 ? time : 0
+}
+
+function retryAfter(headers: Headers, now: number) {
   const retry = headers.get('retry-after')
-  const parsed = retry && (/^\d+$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry))
-  const reset = headers.get('x-ratelimit-remaining') === '0' ? Number(headers.get('x-ratelimit-reset')) * 1000 : 0
-  const time = Math.max(typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : 0, Number.isFinite(reset) ? reset : 0)
+  if (!retry) return 0
+  const parsed = validTime(/^\d+$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry))
+  return parsed > now ? parsed : 0
+}
+
+function retryTime(headers: Headers, now: number, failures: number) {
+  const reset = headers.get('x-ratelimit-remaining') === '0' ? validTime(Number(headers.get('x-ratelimit-reset')) * 1000) : 0
+  const time = Math.max(retryAfter(headers, now), reset)
   return time > now ? time : now + 60_000 * 2 ** Math.min(6, failures)
 }
 
@@ -142,7 +151,8 @@ export class GitHubConnection {
   }
 
   get retryAt() {
-    return Math.max(...this.delayKeys.map(key => this.delays.get(key) ?? 0))
+    const until = Math.max(...this.delayKeys.map(key => this.delays.get(key) ?? 0))
+    return until > this.runtime.now() ? until : 0
   }
 
   snapshot() { return { ...this.usage } }
@@ -187,13 +197,14 @@ export class GitHubConnection {
     const check = async () => {
       signal.throwIfAborted()
       const now = this.runtime.now()
-      if (Math.max(this.retryAt, throttle?.quota().untilMs ?? 0) > now) throw new SyncFailure('rate')
+      const until = Math.max(this.retryAt, throttle?.quota().untilMs ?? 0)
+      if (until > now) throw new SyncFailure('rate', until)
       if (stats.requests >= limit || stats.bytes >= maxBatchBytes) throw new SyncFailure('budget')
       return this.checkCredential(signal)
     }
 
     const transfer = async (initial: URL, cached?: Validator, body?: string): Promise<WireResult> => {
-      if (cached?.notBefore && cached.notBefore > this.runtime.now()) throw new SyncFailure('rate', cached.notBefore)
+      if (cached?.notBefore && cached.notBefore > this.runtime.now()) throw new SyncFailure('poll', cached.notBefore)
       let url = initial
       for (let step = 0; step < 3; step++) {
         const token = await check()
@@ -213,7 +224,10 @@ export class GitHubConnection {
         const now = this.runtime.now()
         const status = response.status
         const remaining = response.headers.get('x-ratelimit-remaining')
-        let limited = status === 429 || remaining === '0' || response.headers.has('retry-after')
+        // Retry-After also appears on maintenance and redirect responses. Only
+        // a limit signal on 403/429 establishes an account-wide rate error.
+        const retry = retryAfter(response.headers, now)
+        let limited = status === 429 || status === 403 && (remaining === '0' || retry > 0)
         if (!limited && status === 403 && response.body) {
           // A secondary-limit response may carry only the official error message.
           const raw = await readBounded(response, stats).catch(() => '')
@@ -229,7 +243,10 @@ export class GitHubConnection {
           this.failures++
           throttle?.defer(until)
         }
-        if (limited) defer()
+        // GitHub permits the final response before the reset. Keep its data
+        // while deferring the *next* request from the same principal.
+        const exhausted = limited || remaining === '0'
+        if (exhausted) defer()
         else if (response.ok || status === 304) {
           for (const key of this.delayKeys) if ((this.delays.get(key) ?? Infinity) <= now) this.delays.delete(key)
         }
@@ -251,10 +268,11 @@ export class GitHubConnection {
           throw new SyncFailure('revoked')
         }
         if (status === 404 || status === 410) throw new SyncFailure('missing')
-        if (status !== 200 && status !== 304) throw new SyncFailure(limited ? 'rate' : 'network')
+        if (limited) throw new SyncFailure('rate', this.retryAt)
+        if (status !== 200 && status !== 304) throw new SyncFailure('network', retry)
 
         const poll = Number(response.headers.get('x-poll-interval'))
-        const notBefore = poll > 0 && Number.isFinite(poll) ? now + poll * 1000 : undefined
+        const notBefore = poll > 0 ? validTime(now + Math.ceil(poll * 1000)) || undefined : undefined
         if (status === 304) {
           if (!cached || !(cached.etag || cached.modified)) throw new SyncFailure('partial')
           stats.unchanged++
@@ -270,8 +288,8 @@ export class GitHubConnection {
         try { data = JSON.parse(raw) } catch { throw new SyncFailure('malformed') }
         if (data && typeof data === 'object' && 'errors' in data && data.errors && (!Array.isArray(data.errors) || data.errors.length)) {
           if (Array.isArray(data.errors) && data.errors.some(e => e?.type === 'RATE_LIMITED')) {
-            if (!limited) defer()
-            throw new SyncFailure('rate')
+            if (!exhausted) defer()
+            throw new SyncFailure('rate', this.retryAt)
           }
           if (body && Array.isArray(data.errors) && data.errors.some(e => ['FORBIDDEN', 'NOT_FOUND'].includes(e?.type))) throw new SyncFailure('revoked')
           throw new SyncFailure('partial')

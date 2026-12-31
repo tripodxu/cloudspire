@@ -163,17 +163,21 @@ export async function syncSubscription(options: SyncOptions): Promise<SyncReport
   const reader = connection.reader(signal, stats, limit, store)
   let unchangedPages = 0
   let listed: string[] = []
-  const report = (complete: boolean, gaps: Gap[], retryAt = 0): SyncReport => ({
-    ...stats, subscriptionId, complete, gaps, nextAt: Math.max(connection.retryAt, store.quota().untilMs, retryAt),
-    durationMs: Math.round((performance.now() - started) * 100) / 100,
-  })
+  const report = (complete: boolean, gaps: Gap[], retryAt = 0): SyncReport => {
+    const until = Math.max(connection.retryAt, store.quota().untilMs, retryAt)
+    return {
+      ...stats, subscriptionId, complete, gaps, nextAt: until > now() ? until : 0,
+      durationMs: Math.round((performance.now() - started) * 100) / 100,
+    }
+  }
   signal.throwIfAborted()
   guard()
   let sub = store.get(subscriptionId)
   if (!sub.active || connection.host !== store.identity.host || connection.principal !== store.identity.principal ||
     connection.private !== (store.identity.visibility === 'private')) throw new SyncFailure('revoked')
-  const nextAt = Math.max(connection.retryAt, store.quota().untilMs, store.pollUntil(subscriptionId))
-  if (nextAt > now()) return report(false, ['rate'], nextAt)
+  const pollUntil = store.pollUntil(subscriptionId)
+  if (Math.max(connection.retryAt, store.quota().untilMs) > now()) return report(false, ['rate'], pollUntil)
+  if (pollUntil > now()) return report(false, [sub.gaps.includes('network') ? 'network' : 'poll'], pollUntil)
   const cursor = store.begin(sub, now())
   const plan = phases(sub.target.kind)
   if (cursor.phase >= plan.length) throw new SyncFailure('malformed')
@@ -294,7 +298,9 @@ export async function syncSubscription(options: SyncOptions): Promise<SyncReport
     guard()
     const gap = error instanceof SyncFailure ? error.gap : error instanceof Error && error.name === 'TimeoutError' ? 'deadline' : 'network'
     const retryAt = error instanceof SyncFailure ? error.retryAt : 0
-    store.stop(sub, gap, retryAt)
+    // Only endpoint waits can resume this exact page. An account-wide delay
+    // is stored separately and still requires overlap validation on resume.
+    store.stop(sub, gap === 'poll' ? 'partial' : gap, gap === 'rate' ? 0 : retryAt)
     return report(false, [...new Set([...cursor.gaps, gap])], retryAt)
   }
 }

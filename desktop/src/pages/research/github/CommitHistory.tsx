@@ -121,10 +121,12 @@ function GraphPage({ client, sub, online }: PanelProps & { online: boolean }) {
   const [query, filter] = useState('')
   const [selected, select] = useState<HistoryCommit>()
   const [refresh, reload] = useState(0)
-  const { value, error } = useRequest<History>(client, String(refresh), 'history', {
+  const { value, error, retryAt } = useRequest<History>(client, String(refresh), 'history', {
     subscriptionId: sub.id, generation: sub.generation, online, page, head,
   })
-  if (error) return <ErrorState title={t(error)} onRetry={() => { turn({ page: 1 }); reload(n => n + 1) }}
+  if (error) return <ErrorState title={t(error)}
+    detail={retryAt ? t('research.github.retryAt', { time: clock(retryAt) }) : undefined}
+    onRetry={retryAt ? undefined : () => { turn({ page: 1 }); reload(n => n + 1) }}
     retryLabel={t(page === 1 ? 'research.github.retry' : 'research.github.graphStart')} />
   if (!value) return <LoadingState label={t(online ? 'research.github.graphLoading' : 'research.github.loading')} />
   const needle = query.trim().toLowerCase()

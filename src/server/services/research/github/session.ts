@@ -10,7 +10,7 @@ import type { GitHubGrant } from './scope.js'
 import { GitHubStore } from './store.js'
 import { syncSubscription } from './sync.js'
 import { counters, GitHubConnection, type GitHubRuntime } from './transport.js'
-import type { AccessMode, Change, ConnectionState, Job, Preferences, Subscription } from './types.js'
+import type { AccessMode, Change, ConnectionState, Job, Preferences, Subscription, SubscriptionList } from './types.js'
 
 type Access = {
   id: string
@@ -340,6 +340,25 @@ export class GitHubSession {
     }
     for (const row of rows) this.rememberSource(row)
     return value
+  }
+
+  subscriptions(signal: AbortSignal): Promise<SubscriptionList> {
+    return this.view(signal, undefined, ({ store, selected, now }) => {
+      const until = Math.max(this.access.connection.retryAt, store.quota().untilMs)
+      const retryAt = until > now ? until : 0
+      const subscriptions = selected.map((sub): SubscriptionList['subscriptions'][number] => {
+        if (!sub.active || sub.frozen || !sub.gaps.some(g => g === 'partial' || g === 'rate' || g === 'network')) return sub
+        // Earlier builds recorded the first-page polling interval as a rate
+        // gap. Its deadline lives in the checkpoint, not in the shared quota.
+        const pollUntil = store.pollUntil(sub.id)
+        if (pollUntil && (!sub.gaps.includes('rate') || !retryAt)) {
+          const gaps = sub.gaps.includes('network') ? sub.gaps : ['poll'] as const
+          return { ...sub, gaps: [...gaps], nextAt: pollUntil > now ? pollUntil : 0 }
+        }
+        return sub.gaps.includes('rate') ? { ...sub, nextAt: retryAt } : sub
+      })
+      return { subscriptions, ...(retryAt ? { retryAt } : {}) }
+    }, true)
   }
 
   history(signal: AbortSignal, input: HistoryQuery) {

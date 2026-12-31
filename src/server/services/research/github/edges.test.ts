@@ -221,17 +221,18 @@ test('the first-page poll deadline persists while a later page awaits consistenc
       : Response.json([release(1)], { headers: meta })
   }
   const nextAt = state.time + 65_000
-  expect(await sync()).toMatchObject({ complete: false, gaps: ['rate'], nextAt })
+  expect(await sync()).toMatchObject({ complete: false, gaps: ['poll'], nextAt })
   const count = state.requests.length
-  expect(await sync()).toMatchObject({ requests: 0, complete: false, nextAt })
+  expect(await sync()).toMatchObject({ requests: 0, complete: false, gaps: ['poll'], nextAt })
   expect(state.requests.length).toBe(count)
+  expect(store.quota()).toEqual({ untilMs: 0, failures: 0 })
   expect(store.get(id).lastSuccess).toBeNull()
   state.time = nextAt
   expect(await sync()).toMatchObject({ complete: true })
   expect(store.events(id, { kind: 'release', limit: 20 })).toHaveLength(2)
   // Revalidating page 1 at the end of the sweep renewed its own interval.
   const afterSweep = state.requests.length
-  expect(await sync()).toMatchObject({ complete: false, nextAt: nextAt + 65_000, gaps: ['rate'] })
+  expect(await sync()).toMatchObject({ complete: false, nextAt: nextAt + 65_000, gaps: ['poll'] })
   expect(state.requests.slice(afterSweep).some(r => r.path.includes('/releases'))).toBeFalse()
   store.close()
 })
@@ -310,6 +311,54 @@ test('reconnecting from a different project cannot bypass a shared account or an
   await retry.bindPrivate(signal)
   expect(state.requests).toHaveLength(4)
   store.close()
+})
+
+test('a service outage with Retry-After pauses that source without consuming the shared GitHub quota', async () => {
+  const { state, store, sync, connection, control } = syncFixture()
+  try {
+    state.override = () => new Response(null, { status: 503, headers: { 'retry-after': '90' } })
+    const nextAt = state.time + 90_000
+    expect(await sync()).toMatchObject({ requests: 1, gaps: ['network'], nextAt })
+    expect(await sync()).toMatchObject({ requests: 0, gaps: ['network'], nextAt })
+    expect(store.quota()).toEqual({ untilMs: 0, failures: 0 })
+    state.override = () => Response.json(repo)
+    await connection.reader(control.signal, counters(), 1).get('/repos/lab/other')
+    state.override = undefined
+    state.time = nextAt
+    expect(await sync()).toMatchObject({ complete: true, nextAt: 0 })
+    expect(state.credentials).toBe(0)
+  } finally { store.close() }
+})
+
+test('missing sources and denied credentials do not turn an unrelated retry header into an account limit', async () => {
+  for (const [status, gap, retry] of [[404, 'missing', '90'], [401, 'revoked', '90'], [403, 'revoked', 'invalid']] as const) {
+    const { state, store, sync, connection, id } = syncFixture()
+    try {
+      state.override = () => Response.json({ message: 'Access denied' }, { status, headers: { 'retry-after': retry } })
+      expect(await sync()).toMatchObject({ gaps: [gap], nextAt: 0 })
+      expect(store.get(id).frozen).toBeTrue()
+      expect(connection.retryAt).toBe(0)
+      expect(store.quota()).toEqual({ untilMs: 0, failures: 0 })
+    } finally { store.close() }
+  }
+})
+
+test('the last permitted response is usable and the following read carries the actual reset time', async () => {
+  const { state, store, connection, control } = syncFixture()
+  try {
+    const retryAt = state.time + 90_000
+    const headers = { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(retryAt / 1000) }
+    state.override = () => Response.json(repo, { headers })
+    const reader = connection.reader(control.signal, counters(), 3, store)
+    expect((await reader.get('/repos/lab/example')).data).toEqual(repo)
+    await expect(reader.get('/repos/lab/other')).rejects.toMatchObject({ gap: 'rate', retryAt })
+    expect(state.requests).toHaveLength(1)
+    state.time = retryAt
+    state.override = undefined
+    expect(connection.retryAt).toBe(0)
+    await reader.get('/repos/lab/example')
+    expect(state.requests).toHaveLength(2)
+  } finally { store.close() }
 })
 
 test('a 403 reporting secondary rate limiting without headers backs off without freezing the repository', async () => {
