@@ -189,6 +189,8 @@ export const kr: Record<TranslationKey, string> = {
   "research.plan.refuted": "검토 결과 반박",
   "research.plan.inconclusive": "근거 부족",
   "research.plan.blocked": "검증 불가",
+  "research.plan.noLinks": "연결된 근거 없음",
+  "research.plan.noReadBack": "결과 파일을 다시 읽은 기록이 없습니다",
   "research.plan.proposed": "예정 단계",
   "research.sources.title": "자료 후보",
   "research.sources.localPapers": "로컬 논문",

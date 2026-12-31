@@ -102,9 +102,47 @@ it('uses the complete repair receipt in plan order and identifies open goals wit
   rerender(<ResearchPlan sessionId="chat" running={false} messages={[user, ...start, ...rejected, ...repaired, ...inspect]} />)
   expect(screen.getByRole('status')).toHaveTextContent('4 项中 3 项待补')
   expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('待核验')
+  expect(screen.getAllByRole('listitem')[0]).not.toHaveTextContent('已引用计算结果')
+  expect(screen.getAllByRole('listitem')[3]).toHaveTextContent('已引用计算结果')
   expect(screen.getAllByRole('listitem')[3]).toHaveTextContent('复核反驳')
   rerender(<ResearchPlan sessionId="chat" running={false} messages={[user, ...start, ...repaired]} />)
   expect(screen.getByRole('region')).not.toHaveTextContent(/复核支持|复核反驳/)
+})
+
+it('shows the evidence used for each objective separately from requested file delivery', () => {
+  const start = pair('declared', { action: 'plan', purpose: 'analysis', deliverable: 'document', objectives: [goal] },
+    { action: 'plan', status: 'planned', objectives: ['t'] })
+  const card = (messages: UIMessage[]) => <ResearchPlan messages={[user, ...start, ...messages]} sessionId="s" running={false} />
+  const source = 'a'.repeat(24)
+  const cited = (via: string, readBack: number, extra = {}) => {
+    const metric = 'paired.mae'
+    const compute = via === 'calculation'
+    const basis = compute ? { id: source, metric } : { id: source, quote: 'Private observation' }
+    const link = compute ? { id: source, via, metric, value: 2, ...extra }
+      : { id: source, via, start: 0, end: 19, ...extra }
+    return pair('review', { action: 'review', assessments: [{ ...assessment('t', 'inconclusive'), basis }] },
+      { action: 'review', status: 'partial', readBack, blocked: 0, assessments: [
+        { id: 't', verdict: 'inconclusive', links: [link] },
+      ] })
+  }
+  const { rerender } = render(card(cited('calculation', 0)))
+  const region = screen.getByRole('region')
+  expect(screen.getByRole('listitem')).toHaveTextContent('证据不足')
+  expect(screen.getByRole('listitem')).toHaveTextContent('已引用计算结果')
+  expect(region).toHaveTextContent('尚无交付文件回读记录')
+  rerender(card(cited('calculation', 1, { sameInputRun: 'b'.repeat(24) })))
+  expect(region).toHaveTextContent('相同输入下数值一致')
+  expect(region).not.toHaveTextContent(/回读记录|已交付|已复现/)
+  rerender(card(cited('program', 0, { programRead: 'd'.repeat(24), outputLine: 1 })))
+  expect(region).toHaveTextContent('已引用运行结果')
+  rerender(card(cited('excerpt', 0)))
+  expect(region).toHaveTextContent('仅引述资料或观测')
+  expect(region).not.toHaveTextContent(/已引用计算|已引用运行|Private|aaaaaaaa/)
+  rerender(card(review('blocked')))
+  expect(region).toHaveTextContent('未关联证据')
+  rerender(card(cited('calculation', 1, { sameInputRun: source })))
+  expect(region).toHaveTextContent('待核验')
+  expect(region).not.toHaveTextContent(/已引用|未关联|回读记录|相同输入/)
 })
 
 it('carries a repair across serial evidence gathering but a failed, parallel or repeated review consumes it', () => {

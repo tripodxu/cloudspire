@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { reviewCounts } from './researchReview.js'
+import { reviewCounts, reviewMethodsFor } from './researchReview.js'
 
 const id = 'c'.repeat(24)
 const attempt = 'b'.repeat(24)
@@ -24,6 +24,13 @@ test('display counts describe reviewed links, not independent claims or free tex
     calculations: 1, programs: 1, papers: 1, excerpts: 1, observations: 1, sameInput: 1,
   } })
   expect(JSON.stringify(result)).not.toMatch(/private|paired|2020|cccc|bbbb/)
+})
+
+test('an unresolved objective cannot borrow a calculation from a sibling in the same review', () => {
+  const rows = report([score]).assessments
+  expect(reviewMethodsFor([rows[0]!])).toMatchObject({ calculations: 1, sameInput: 1 })
+  expect(reviewMethodsFor([rows[1]!])).toBeUndefined()
+  expect(reviewMethodsFor([{ links: [{ via: 'calculation', id, value: 4 }] }])).toBeUndefined()
 })
 
 test('only a qualified point or arithmetic result can carry diagnostic scope', () => {

@@ -1,4 +1,4 @@
-import { reviewCounts } from '../../../../src/shared/researchReview'
+import { reviewCounts, type reviewMethodsFor } from '../../../../src/shared/researchReview'
 import type { TranslationKey } from '../../i18n'
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string
@@ -284,6 +284,14 @@ const STUDY_OUTCOMES = new Map<string, TranslationKey>([
   ['review:partial', 'study.partial'],
 ])
 
+export function studyMethodKey(methods: NonNullable<ReturnType<typeof reviewMethodsFor>>): TranslationKey {
+  if (methods.sameInput) return 'study.trialMatched'
+  if (methods.calculations && methods.programs) return 'study.calculationAndRun'
+  if (methods.calculations) return 'study.calculationCited'
+  if (methods.programs) return 'study.runCited'
+  return 'study.readOnly'
+}
+
 /** A receipt check says nothing about the truth of a claim. Only show known
  * outcomes for this phase, never a fallback snippet from a research payload. */
 export function studyResultSummary(
@@ -329,15 +337,7 @@ export function studyResultSummary(
   if (!review) return t(key)
   const pending = review.blocked + review.inconclusive
   const parts = [pending ? t('study.openItems', { pending, total: review.objectives }) : t(key)]
-  const methods = review.methods
-  if (methods) {
-    const method = methods.sameInput ? 'study.trialMatched'
-      : methods.calculations && methods.programs ? 'study.calculationAndRun'
-      : methods.calculations ? 'study.calculationCited'
-      : methods.programs ? 'study.runCited'
-      : 'study.readOnly'
-    parts.push(t(method))
-  }
+  if (review.methods) parts.push(t(studyMethodKey(review.methods)))
   return parts.join(' · ')
 }
 

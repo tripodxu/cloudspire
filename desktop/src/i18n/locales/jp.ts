@@ -189,6 +189,8 @@ export const jp: Record<TranslationKey, string> = {
   "research.plan.refuted": "検証で反証",
   "research.plan.inconclusive": "根拠不十分",
   "research.plan.blocked": "検証不可",
+  "research.plan.noLinks": "根拠の紐付けなし",
+  "research.plan.noReadBack": "成果物の再読み込み記録はありません",
   "research.plan.proposed": "予定の手順",
   "research.sources.title": "資料候補",
   "research.sources.localPapers": "手元の論文",

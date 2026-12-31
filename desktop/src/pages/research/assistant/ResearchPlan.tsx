@@ -89,17 +89,20 @@ function Plan({ sessionId, path, request, running, interrupted }: {
         onUsePaper={item => appendSource(publicPaperUrl(item))}
         onUseRepository={item => appendSource(publicRepositoryUrl(item))} />
       {goals.length ? <>
+        {path?.fileRequested && review?.status === 'checked' && review.noReadBack &&
+          <p>{t('research.plan.noReadBack')}</p>}
         {original && <p>{t('research.tree.planOriginal')}</p>}
         <ol className="list-decimal space-y-2 ps-4 marker:tabular-nums">
           {goals.map(goal => {
             const item = presentObjective(goal, language)
-            const verdict = review?.status === 'checked' && review.verdicts.get(item.id)
+            const decision = review?.status === 'checked' && review.verdicts.get(item.id)
             return <li key={item.id} className="ps-1">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <p className="min-w-0 font-medium text-[var(--color-text-primary)]" dir="auto">{item.question}</p>
-                {review?.status === 'checked' && (verdict
-                  ? <Badge tone={decisions[verdict].tone}>{t(decisions[verdict].key)}</Badge>
+                {review?.status === 'checked' && (decision
+                  ? <Badge tone={decisions[decision.verdict].tone}>{t(decisions[decision.verdict].key)}</Badge>
                   : <Badge variant="outline">{t('research.tree.status.unverified')}</Badge>)}
+                {decision && decision.method && <span>{t(decision.method)}</span>}
               </div>
               <p>{t('research.workspace.alternative')} · <bdi>{item.alternative}</bdi></p>
               <p>{t('research.workspace.method')} · <bdi>{item.test}</bdi></p>

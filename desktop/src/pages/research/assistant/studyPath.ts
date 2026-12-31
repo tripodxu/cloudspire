@@ -2,10 +2,11 @@ import { z } from 'zod/v4'
 import { needsChineseTranslation, type ResearchLanguage } from '../../../../../src/shared/researchLanguage'
 import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
-import { reviewCounts } from '../../../../../src/shared/researchReview'
+import { reviewCounts, reviewMethodsFor } from '../../../../../src/shared/researchReview'
 import type { ResearchIndex } from '../../../../../src/shared/researchIndex'
 import type { UIMessage } from '@/types/chat'
-import { studyResultSummary } from '@/components/chat/toolCallPresentation'
+import type { TranslationKey } from '@/i18n'
+import { studyMethodKey, studyResultSummary } from '@/components/chat/toolCallPresentation'
 
 type Call = Extract<UIMessage, { type: 'tool_use' }>
 type Result = Extract<UIMessage, { type: 'tool_result' }>
@@ -15,6 +16,7 @@ const objective = z.object({ id, question: note, alternative: note, test: note }
 const accepted = z.object({ action: z.literal('plan'), status: z.literal('planned'), objectives: z.array(z.string()).max(8) })
 const plan = z.object({
   action: z.literal('plan'), purpose: z.enum(['analysis', 'literature', 'design']), objectives: z.array(objective).min(1).max(8),
+  deliverable: z.enum(['program', 'document', 'data', 'figure']).optional(),
 })
 const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
 const column = z.string().min(1).max(128)
@@ -48,6 +50,7 @@ const assessment = z.object({ id, verdict, links: z.array(proof).max(8) })
 type Rows = z.infer<typeof request>['assessments']
 type Repair = { ticket: z.infer<typeof ticket>, rows: Rows }
 type Verdict = z.infer<typeof verdict>
+type Decision = { verdict: Verdict; method?: TranslationKey }
 export type Objective = z.infer<typeof objective>
 export function presentObjective(item: Objective, language: ResearchLanguage, translations?: ReadonlyMap<string, string>): Objective {
   const display = (text: string) =>
@@ -61,7 +64,8 @@ export type StudyPath = {
   steps: { call: Call; result?: Result }[]
   objectives: Objective[]
   receipts: number
-  review?: { status: 'unverified' | 'revise' } | { status: 'checked'; open: number; verdicts: Map<string, Verdict> }
+  fileRequested?: boolean
+  review?: { status: 'unverified' | 'revise' } | { status: 'checked'; open: number; verdicts: Map<string, Decision>; noReadBack: boolean }
   sourceIndex?: ResearchIndex
   awaiting?: boolean
 }
@@ -165,7 +169,7 @@ function matches(ref: z.infer<typeof link> | undefined, result: z.infer<typeof p
 function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: string, columns: ReadonlyMap<string, string>): StudyPath['review'] {
   const counts = reviewCounts(data)
   if (!counts || counts.objectives !== rows.length || !Array.isArray(data.assessments)) return
-  const verdicts = new Map<string, Verdict>()
+  const verdicts = new Map<string, Decision>()
   for (const item of data.assessments) {
     const parsed = assessment.safeParse(item)
     if (!parsed.success) return
@@ -180,9 +184,13 @@ function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: strin
           (purpose === 'analysis' && !links.some(link => link.via === 'calculation' || link.via === 'program')) ||
           (purpose === 'literature' && links.filter(link => link.via === 'paper').length < 2)) return
     } else if (!row.limitation) return
-    verdicts.set(id, verdict)
+    // Aggregate counts cannot tell which objective actually had a run.
+    // Only keep a translated category, never a raw claim or source value.
+    const methods = reviewMethodsFor([item])
+    const method = methods ? studyMethodKey(methods) : purpose === 'analysis' ? 'research.plan.noLinks' : undefined
+    verdicts.set(id, { verdict, method })
   }
-  return { status: 'checked', open: counts.blocked + counts.inconclusive, verdicts }
+  return { status: 'checked', open: counts.blocked + counts.inconclusive, verdicts, noReadBack: data.readBack === 0 }
 }
 
 // Read only this human research turn. Subagents, ordinary chat, unmatched
@@ -251,6 +259,7 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
         if (!goal) continue
         if (!purpose) {
           purpose = goal.purpose
+          if (goal.deliverable) path.fileRequested = true
           path.objectives = goal.objectives
         }
       } else if (data.action === 'series' && data.status === 'computed' && typeof data.id === 'string') {
@@ -262,7 +271,7 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
         // revoking the independent objectives from the same review.
         const affected = recheck.safeParse(data.recheck)
         if (affected.success) for (const id of affected.data.objectives) {
-          const prior = path.review.verdicts.get(id)
+          const prior = path.review.verdicts.get(id)?.verdict
           if (prior === 'supported' || prior === 'refuted') path.review.open++
           path.review.verdicts.delete(id)
         }

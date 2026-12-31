@@ -4,7 +4,7 @@
 const receipt = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)
 const positive = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 
-function methodsFor(rows: { verdict?: unknown, links?: unknown }[]) {
+export function reviewMethodsFor(rows: { verdict?: unknown, links?: unknown }[]) {
   let scopes = 0
   const counts = { calculations: 0, programs: 0, observations: 0, excerpts: 0, papers: 0, sameInput: 0 }
   for (const row of rows) {
@@ -81,6 +81,6 @@ export function reviewCounts(result: unknown) {
     else if (row.verdict !== 'supported' && row.verdict !== 'refuted') return
   }
   if (blocked !== result.blocked || (blocked + inconclusive > 0) !== (result.status === 'partial')) return
-  const methods = methodsFor(rows)
+  const methods = reviewMethodsFor(rows)
   return { objectives: rows.length, blocked, inconclusive, ...(methods && { methods }) }
 }
