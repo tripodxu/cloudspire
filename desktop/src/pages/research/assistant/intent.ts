@@ -88,19 +88,35 @@ const sync = /同步|拉取|更新|最新|调研|調研|分析|調べ|同期|동
 const trialAction = /复算|重算|本[机機地](?:试算|試算|计算|計算)|再計算|재계산|\blocal trial\b/i
 const negative = /(?:不要|不用|不需要|勿|禁止|停止|取消|不许)[^，。；,\n]{0,32}(?:导入|匯入|打开|打開|读取|讀取|入库|[检檢]索|搜[索尋]|查找|追溯|分析|使用|关注|订阅|跟踪|追踪|同步|上[传傳]|[发發]给|[发發]送|分享|外[传傳发發]|[传傳]给|计算|复算|调用)|删除|刪除|しない|하지\s*마|\b(?:(?:don['’]t|do not|never|stop)\b[^.,\n]{0,48}\b(?:import|open|read|use|search|find|share|send|upload|follow|subscribe|track|watch|sync|analyze|call|compute)\w*|unfollow|unsubscribe|remove|delete)\b/iu
 const repositoryCommand = /^(?:请|請|帮我|幫我|追踪|追蹤|跟踪|跟蹤|订阅|訂閱|关注|關注|同步|更新|拉取|并|並|和|仓库|倉庫|追跡|フォロー|同期|구독|팔로우|동기화|\b(?:github|please|follow|subscribe|track|watch|sync|fetch|and|repository|repo)\b|[\s:：，,。；;.])+$/iu
+// A bare owner/name can also be a date or a source path. Full repository
+// URLs stay unambiguous, including for same-named repositories.
+function ambiguousShorthand(value: string): boolean {
+  const name = value.replace(/\.$/, '')
+  return /^\d{1,4}\/\d{1,4}(?:-\d{1,4})?$/.test(name) || endsInFile.test(name) || hasDatasetName(name) ||
+    /\.(?:[cm]?[jt]sx?|py[wi]?|ipynb|r|rmd|jl|f(?:or|77|90|95|03|08|18)?|c(?:c|pp|xx)?|h(?:pp)?|go|rs|java|sh|ps1|md|txt|rst|jsonl?|ya?ml|toml|ini|sql|xml|html?|css|parquet|zarr)$/i.test(name)
+}
+
 const localDirectives = [
   // Keep the reading verb available to scope the request after the local
   // restriction has been recognized, even without a new path or attachment.
   /(?:只|[仅僅])(?=\s*(?:使用|用|[从從]|查找?|[检檢]索|搜索)\s*(?:已授[权權]的?)?本[机機地])|本[机機地](?=\s*(?:文[献獻]|[论論]文|[检檢]索|搜[索尋]|查找|追溯))/gu,
   /[离離][线線](?=\s*(?:[检檢]索|搜[索尋]|查找|追溯|文[献獻]))|(?<=[检檢]索|查找|搜索)[离離][线線]/gu,
-  /\b(?:offline|local)(?=\s+(?:papers?|pdfs?|articles?|sources?|documents?|(?:literature\s+)?search)\b)|(?<=\bsearch\s)offline\b/giu,
+  /(?<![\w./\\-])(?:offline|local)(?=\s+(?:papers?|pdfs?|articles?|sources?|documents?|(?:literature\s+)?search)\b)|(?<=\bsearch\s)offline(?![\w/\\-])/giu,
   /(?<=\bsearch\s+(?:(?:the|my|our)\s+)?)local(?=\s+library\b)/giu,
   /(?:请|請)?(?:勿|禁止|不(?:许|准|得|可|要|允许|需要|用)?)\s*(?:对外|對外|向外|外)(?:[传傳][输輸]?|[发發]送?|分享)|(?:请|請)?[离離][线線](?=\s*(?:分析|处理|處理|[统統][计計]|[计計]算|[检檢]查|[读讀]取))/gu,
   /\b(?:analy[sz]e|process|check|summari[sz]e)\s+offline\b|\bkeep (?:it|this|the data|the file) (?:local|on[ -]device)\b/giu,
   /(?:请|請)?(?:帮我|幫我)?(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|請)?(?:帮我|幫我)?在?本[机機地](?:处理|處理|试算|試算|计算|計算)|不出域|ローカルのみ|로컬에서만/gu,
-  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:上[传傳]|[联連][网網]|[调調]用(?:大|外部)?模型)/gu,
+  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿|[别別])\s*(?:上[传傳]|[上联聯连連][网網]|[调調]用(?:大|外部)?模型)/gu,
   /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:把|将|將)?[^，。；,\n]{0,24}?[发發传傳提交](?:送|交)?[给給到至](?:外部|远程|雲端|云端)?(?:大?模型|AI|API)/giu,
-  /\b(?:local[ -]only|offline[ -]only|(?:do not|don['’]t|never)\s+(?:upload|share|go online|(?:send|call|use)\b[^.,\n]{0,48}\b(?:model|llm|api)))\b/giu,
+  /[离離][线線](?:模式下?)?(?=\s*(?:查[看询詢]?|[检檢][视視]|[浏瀏][览覽]|[阅閱][读讀]|[总總][结結]|[对對]比|[，。；：,:;]|https?:\/\/|github\b|$))/giu,
+  /[只仅僅]限?\s*(?:(?:使用|用|看|查[看询詢]?|[从從在]|[读讀]取?)\s*)?(?:本[机機地]|[离離][线線])?(?:已有|[现現]有|已)?(?:[缓緩]存|快取)/gu,
+  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:[访訪][问問]|[连連]接|使用)\s*(?:外[网網]|[网網][络路絡]|互[联聯][网網]|GitHub)/giu,
+  // Do not interpret names like team/offline or lab/cache-only as directives.
+  /(?<![\w./\\-])(?:local|offline|cached?)[ -]only(?![\w/\\-])/giu,
+  /(?<![\w./\\-])offline(?=\s*(?:[.,;:!?，。；：]|https?:\/\/|github\b|$)|\s+(?:mode|view|read|review|browse|inspect|compare)\b)/giu,
+  /(?<![\w./\\-])(?:(?:only\s+(?:(?:use|read|search)\s+)?|(?:use|read|from)\s+only\s+)(?:the\s+)?(?:local\s+)?cached?|cached\s+[\w-]+\s+only)\b/giu,
+  /\b(?:no|without)\s+(?:network|internet)(?:\s+(?:access|requests?|calls?))?\b/giu,
+  /\b(?:do not|don['’]t|never)\s+(?:upload|share|go online|(?:connect to|access|use)\s+(?:the\s+)?(?:network|internet|github)|(?:send|call|use)\b[^.,\n]{0,48}\b(?:model|llm|api))\b/giu,
 ]
 const tableQuestion = /分析|盘点|盤點|概览|概覽|字段|欄位|列名|缺[测測失]|[统統][计計]|[数數][值據据]|比[较較]|[对對]比|均[值方]|平均|[误誤]差|偏差|差值|相[关關]|[范範][围圍]|欠損|相関|比較|비교|결측|평균|오차|\b(?:columns?|fields?|assess|summari[sz]e|analy[sz]e|overview|missing|statistics?|mean|range|compar\w*|bias|mae|rmse|correlat\w*)\b/iu
 
@@ -842,7 +858,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     // A tracking verb alone also describes source files and dates. Require
     // the GitHub label next to a shorthand repository name.
     line = line.replace(/(?<![a-z0-9_.-])github(?:\s*(?:仓库|倉庫|repo|repository))?[\s:：]+([a-z0-9-]+\/[\w.-]+)(?=$|[\s，。；、,;])/gi,
-      (_, value: string) => addRepo(value))
+      (raw, value: string) => ambiguousShorthand(value) ? raw : addRepo(value))
     if (seen.size) {
       if (isPaperLabel(line)) continue
       const caption = /^([^，,。；;]*)[，,。；;]\s*(.*)$/.exec(line)

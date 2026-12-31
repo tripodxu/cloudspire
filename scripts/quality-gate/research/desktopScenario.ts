@@ -814,6 +814,17 @@ async function checkRepositoryHistory(group: string, active: Status, mainOnly: s
   const history = named('section', 'Commit history')
   const rows = all(history + ' ol > li')
   const search = history + ' input[type="search"]'
+  // A cache miss must not silently enable public access or add a watch.
+  // The server-side request audit also rejects any call for this other repo.
+  const response = '[data-testid="research-assistant-response"]'
+  await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, 'Use cached data only https://github.com/local-sample/observations')
+  await step('wait', 'button[aria-label="Run"]:not(:disabled)')
+  await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
+  await wait(contains(response, 'No usable local records for this repository') + ' && ' + mainOnly)
+  await observe('cache miss leaves GitHub offline', active, 0, 'offline')
+  await shot('assistant-github-cache-miss')
+  await click('Close', response)
+  await wait('!' + one(response))
   await click('GitHub tracking', group)
   await wait(contains(tracker, 'Your watchlist is empty') + ' && !(' + button('Enable for this session', tracker) + ')')
   await observe('watchlist opened without network access', active, 0, 'offline')

@@ -442,6 +442,45 @@ describe('one composer for research', () => {
     }
     expect(route('跟踪 GitHub pydata/xarray 并对比 2024/08')).toMatchObject({ repositories: ['pydata/xarray'] })
   })
+  it('keeps date ranges and source paths next to a GitHub label out of automatic follows', () => {
+    for (const text of ['统计 GitHub 2024/08 的更新趋势', 'Review GitHub 08/2025 for changes',
+      '请分析 GitHub src/main.ts 的变化', 'Review GitHub docs/guide.md', 'GitHub scripts/prepare.py',
+      'GitHub analysis/bias.py', 'GitHub wind/main.ts', 'GitHub rainfall/notebook.ipynb', 'GitHub field/README.md']) {
+      expect(route(text), text).toEqual({ type: 'agent' })
+      expect(route(text, false), text).toBeUndefined()
+    }
+    for (const name of ['records/obs.nc', 'field/gauge.grib2', 'wind/hourly.csv']) {
+      expect(route('GitHub ' + name)).not.toMatchObject({ sync: true })
+    }
+    for (const name of ['2024/08', 'src/main.ts', 'scripts/prepare.py', 'user/project.js', 'records/obs.nc', 'vercel/next.js']) {
+      expect(route('https://github.com/' + name)).toMatchObject({ repositories: [name], sync: true })
+    }
+    for (const name of ['lab/weather.v2', 'lab/site.github.io', 'offline/tools', 'team/offline', 'team/offline-mode', 'team/cache-only']) {
+      expect(route('GitHub ' + name)).toMatchObject({ repositories: [name], sync: true })
+    }
+  })
+
+  it('keeps offline and cache-only requests from creating or refreshing GitHub watches', () => {
+    const url = 'https://github.com/lab/climate'
+    for (const text of ['离线查看 ' + url + ' 最近的变化', '請離線檢視 ' + url, '只读缓存 ' + url,
+      '仅使用本地缓存查看 ' + url, '只查已缓存的提交 ' + url, '只用已有缓存 ' + url,
+      '仅从缓存读取 ' + url, '离线模式下查看 ' + url, '查看 ' + url + '，不要访问网络',
+      '仅查看缓存 ' + url, '只使用离线缓存 ' + url, '别上网，查看 ' + url,
+      'Use cached data only ' + url, 'Only use the local cache for ' + url, 'Use only cached commits for ' + url,
+      'Read ' + url + ' offline', 'Offline: ' + url, 'No network access. ' + url,
+      'Offline mode: ' + url, 'Cached only: ' + url, 'Look up ' + url + ' in the cache only',
+      'Do not connect to GitHub. ' + url, 'Cache only: GitHub lab/climate']) {
+      expect(route(text), text).toMatchObject({
+        type: 'local', repositories: ['lab/climate'], localOnly: true, cacheOnly: true, sync: false, confirmFollow: false,
+      })
+    }
+    expect(route('https://github.com/offline/registry')).toMatchObject({ repositories: ['offline/registry'], sync: true })
+    expect(route('Review https://github.com/team/offline papers')).toMatchObject({ repositories: ['team/offline'], sync: true })
+    for (const name of ['offline', 'offline-tools', 'cached-data', 'cache-only', 'local-only']) {
+      expect(route('https://github.com/team/' + name)).toMatchObject({ repositories: ['team/' + name], sync: true })
+    }
+  })
+
   it('requires confirmation without inferring public sync from a repository question', () => {
     const url = 'https://github.com/org/project.git/'
     for (const question of ['请分析 ' + url, 'Review ' + url, '请总结 ' + url + ' 的方法']) {
