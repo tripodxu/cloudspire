@@ -289,7 +289,6 @@ import { useResearchChannel } from '@/pages/research/assistant/channel'
 import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useTabStore } from '../../stores/tabStore'
-import { useServerConnectionStore } from '../../stores/serverConnectionStore'
 import { useUIStore } from '../../stores/uiStore'
 import {
   captureProjectDisplayNameHydrationRevision,

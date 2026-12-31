@@ -4,6 +4,7 @@ import { StatusDot } from '@/components/ui/Badge'
 import { IconButton } from '@/components/ui/IconButton'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { Modal } from '@/components/ui/Modal'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { useTranslation } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
@@ -61,16 +62,18 @@ function Shortcuts({ sessionId, draft, tab }: { sessionId: string | null; draft:
         const state = armed ? 'draft' : active ? modules?.[module] ?? 'unavailable' : undefined
         const description = state && t(`research.workspace.${state}`)
         const selected = module === 'brainstorm' ? open : tab === module
-        return <IconButton key={module} size="lg" label={label} pressed={selected} tone="secondary"
-          title={description ? label + ' · ' + description : label} aria-description={description}
-          aria-haspopup={module === 'brainstorm' ? 'dialog' : undefined}
-          icon={<span className="relative" aria-hidden="true">
-            <Icon size={17} strokeWidth={1.75} />
-            {state && <span className="absolute -right-1.5 -top-1 flex">
-              <StatusDot tone={state === 'unavailable' ? 'warning' : state === 'ready' ? 'success'
-                : state === 'draft' ? 'neutral' : 'info'} pulse={state === 'connecting'} />
-            </span>}
-          </span>} onClick={() => show(module)} />
+        return <Tooltip key={module} placement="bottom-end" appearance="surface" content={description ? label + ' · ' + description : label}>
+          <IconButton showTooltip={false} size="lg" label={label} pressed={selected} tone="secondary"
+            aria-description={description}
+            aria-haspopup={module === 'brainstorm' ? 'dialog' : undefined}
+            icon={<span className="relative" aria-hidden="true">
+              <Icon size={17} strokeWidth={1.75} />
+              {state && <span className="absolute -right-1.5 -top-1 flex">
+                <StatusDot tone={state === 'unavailable' ? 'warning' : state === 'ready' ? 'success'
+                  : state === 'draft' ? 'neutral' : 'info'} pulse={state === 'connecting'} />
+              </span>}
+            </span>} onClick={() => show(module)} />
+        </Tooltip>
       })}
     </div>
     {open && <Modal open width={940} title={t('research.workspace.brainstorm')} typography="interface" onClose={() => setOpen(false)}>
