@@ -130,8 +130,44 @@ function describe(text: string, values = quantities(text)) {
 
 const aliases: Record<string, string> = { 毫米: 'mm', 厘米: 'cm', 千米: 'km', 米: 'm', 摄氏度: '°c' }
 
+// A total does not determine the count in each stratum, even when
+// another variable is balanced across strata. Keep both count dimensions
+// so an event per year cannot corroborate an event per region.
+const units = {
+  station: /^(?:stations?|sites?|gauges?|观测站|气象站|站点|测站|站)$/iu,
+  event: /^(?:events?|storms?|cases?|事件|个例|过程)$/iu,
+  model: /^(?:models?|模式|模型)$/iu,
+  member: /^(?:(?:ensemble )?members?|(?:集合)?成员)$/iu,
+  sample: /^(?:samples?|observations?|records?|样本|观测值|记录)$/iu,
+  cell: /^(?:grid[ -](?:cells?|points?)|网格|格点)$/iu,
+}
+const counts = /(?<![.\dA-Za-z,+−-])(\d{1,9})\s*(?:(?:个|次|条|场|座|份)\s*)?(stations?\b|sites?\b|gauges?\b|events?\b|storms?\b|cases?\b|models?\b|(?:ensemble )?members?\b|samples?\b|observations?\b|records?\b|grid[ -](?:cells?|points?)\b|观测站|气象站|站点|测站|站|事件|个例|过程|模式|模型|(?:集合)?成员|样本|观测值|记录|网格|格点)/giu
+const strata = {
+  group: /^(?:groups?|strat(?:um|a)|classes?|class|categories|category|bins?|组|分组|类|层)$/iu,
+  region: /^(?:regions?|areas?|区域|地区|区)$/iu,
+  basin: /^(?:basins?|流域)$/iu,
+  year: /^(?:years?|年)$/iu,
+  ...units,
+}
+
+function perUnitCounts(text: string) {
+  if (!/(?:每|\b(?:per|each)\b)/iu.test(text) ||
+      /\b(?:propose[sd]?|plans?|planning|aim|need|require|assum(?:e|ing)|target)\b|计划|预设|预计|拟定|打算|建议|需(?:要)?采集/iu.test(text)) return []
+  return [...text.matchAll(counts)].flatMap(match => {
+    const start = match.index, end = start + match[0].length
+    const left = text.slice(Math.max(0, start - 60), start)
+    const right = text.slice(end, end + 32)
+    const before = /(?:\b(?:each|per)\s+([a-z-]+)\s+(?:(?:contains?|contained|includes?|included|has|had|used|with|yielded|reported|recorded|sampled)\s+)?|每(?:一)?(?:个|一)?([\p{Script=Han}]{1,5}?)(?:中|内)?(?:共有|含有|有|含|为|包括|选取|选用|采用|记录了)?\s*)$/iu.exec(left)
+    const after = /^\s+(?:per|(?:in |for )each)\s+([a-z-]+)\b/iu.exec(right)
+    const count = unique(units, match[2]!)
+    const per = unique(strata, after?.[1] ?? before?.[1] ?? before?.[2] ?? '')
+    if (!per || !count) return []
+    return [{ start, end, unit: 'count:' + count + ':' + per, low: Number(match[1]), high: undefined, time: undefined }]
+  })
+}
+
 function quantities(text: string) {
-  return [...text.matchAll(quantity)].flatMap(match => {
+  const measurements = [...text.matchAll(quantity)].flatMap(match => {
     // In a calendar label 日 marks a day of month, not a duration.
     if (match[4] === '日' && text[match.index - 1] === '月') return []
     // Do not reinterpret a mixed-unit interval as two values in the final unit.
@@ -146,6 +182,7 @@ function quantities(text: string) {
       unit: scale ? 'minutes' : aliases[raw] ?? raw, low: low * (scale || 1), time,
       high: high !== undefined ? high * (scale || 1) : undefined }]
   }).filter(q => Number.isFinite(q.low) && (q.high === undefined || Number.isFinite(q.high)))
+  return [...measurements, ...perUnitCounts(text)].sort((a, b) => a.start - b.start)
 }
 
 function clauses(text: string) {
@@ -154,7 +191,7 @@ function clauses(text: string) {
   for (const m of text.matchAll(boundary)) {
     const part = text.slice(start, m.index)
     // "Minimum and maximum" is not a pair of separate findings.
-    if (m[0].toLowerCase() === 'and' && part.search(quantity) < 0) continue
+    if (m[0].toLowerCase() === 'and' && !quantities(part).length) continue
     if (/[,，]/u.test(m[0]) && period(part) && !quantities(part).length) continue
     parts.push({ start, part })
     start = m.index + m[0].length
@@ -355,7 +392,7 @@ function comparable(value: Fact): Fact {
 }
 
 export function paperConflicts(claim: string, groups: Fact[][], lead = '', requireReading = false) {
-  if (!groups.length) return []
+  if (!groups.length && !/(?:每|\b(?:each|per)\b)/iu.test(claim)) return []
   const readings = groups.map(group => group.map(comparable))
   const originals = readings.flat()
   return facts(claim).flatMap(raw => {
@@ -363,6 +400,9 @@ export function paperConflicts(claim: string, groups: Fact[][], lead = '', requi
     const sentence = claim.slice(0, assertion.start).split(/[。；;!\n]|\.(?!\d)/u).at(-1)! +
       claim.slice(assertion.start).split(/[。；;!\n]|\.(?!\d)/u, 1)[0]!
     const failure = (reason: string) => [{ start: assertion.start, end: assertion.end, reason }]
+    if (assertion.unit.startsWith('count:')) {
+      if (!originals.some(f => f.unit === assertion.unit && f.low === assertion.low)) return failure('unverified per-unit count')
+    } else if (!groups.length) return []
     if (claimsAgreement(sentence) && (readings.length < 2 || readings.some(group => !group.some(f =>
       !mismatch(assertion, f) && (!assertion.aggregation || assertion.aggregation === f.aggregation) &&
       (!assertion.duration || assertion.duration === f.duration))))) return failure('missing corroboration')

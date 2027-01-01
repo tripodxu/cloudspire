@@ -64,6 +64,37 @@ function findings(s: ReturnType<typeof comparison>) {
   return { papers: [s.basis, s.check].map(link => ({ ...link, relation: 'supports' })), basis: undefined, check: undefined }
 }
 
+test('allocating a pooled sample to each region requires an explicit denominator in that source', () => {
+  const a = 'We used 42 stations across six regions. Each region had the same total number of records.'
+  const b = 'The network includes 31 stations with daily records.'
+  for (const claim of ['每个区域有 7 个观测站。', 'There were 7 stations per region.', 'Each group contained 6 sites.']) {
+    const s = comparison(a, b)
+    expect(s.review(claim)).toMatchObject({ status: 'revise' })
+    expect(s.report(claim).status).toBe('revise')
+    expect(s.display()(claim)).not.toEqual(claim)
+  }
+  const s = comparison('We sampled 7 stations per region.', b)
+  expect(s.review('每个区域有 7 个观测站。').status).toBe('reviewed')
+  const display = s.display()
+  for (const statement of ['每个区域有 7 个观测站。', 'We plan to sample 5 sites per region.',
+    '不能断定每组有 8 个站点。', '假设每组有 6 个事件。', '每组气温下降 1 K。']) {
+    expect(display(statement), statement).toBe(statement)
+  }
+  expect(display('每年有 7 个观测站。')).not.toContain('7 个观测站')
+})
+
+test('one subgroup count does not establish within-group composition or a count in a different paper', () => {
+  const p = 'The sample includes 40 events in 4 strata.'
+  const s = comparison(p, 'Independent validation covered 10 events per group.')
+  expect(s.review('《Observations by A. Field》每组有 10 次事件。').status).toBe('revise')
+  const other = comparison(p, 'Independent verification used alternate stations.')
+  const display = other.display()
+  const result = display('总数相等，则每组 6 个模式、每组 4 个成员。')
+  expect(result).not.toContain('6 个模式')
+  expect(result).not.toContain('4 个成员')
+  expect(display('Each station had 30 samples.')).not.toContain('30 samples')
+})
+
 test('matching sample descriptions in located body passages cannot become independent by omitting or relabelling cohorts', () => {
   for (const method of [
     'We used the same ERA5 hourly rainfall sample at station K from 2001 to 2010.',
