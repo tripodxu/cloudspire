@@ -8,7 +8,7 @@ import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
 import { authorLists, bylineMatch, printedAuthors } from './authors.js'
 import { rowReferenceIssues, type RowAnchor } from './rowReferences.js'
 import { paperConflicts, paperFacts } from './paperScope.js'
-import { auditLink, calculationReads, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
+import { auditLink, calculationReads, excerptIdentity, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
 // complete action schema once we have a research checkpoint to inspect.
 const getStudy = () => require('./study.js') as typeof import('./study.js')
@@ -74,20 +74,30 @@ function linkedDescriptions(claims: Assessment[], results: AssessmentProof[], co
 
 function linkedPapers(
   claims: Assessment[], results: AssessmentProof[], sources: ReturnType<typeof studySources>, before: number,
+  literature: boolean,
 ): Paper[] {
   const papers: Paper[] = []
   for (const row of claims) {
     const item = results.find(r => r?.id === row.id && r.verdict === row.verdict)
     if (!Array.isArray(item?.links)) continue
     for (const link of row.papers ?? [row.basis, row.check]) {
-      if (!link?.paper || !link.quote) continue
+      if (!link?.quote || (!link.paper && (!literature || row.verdict !== 'inconclusive'))) continue
       const source = sources.get(link.id)
-      if (!source || source.index >= before) continue
-      const proof = auditLink(link, sources)
-      if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body') continue
+      if (!source || source.index >= before || source.kind !== 'read' || !source.complete) continue
+      // Only the accepted excerpt itself can reopen its source. Recheck its
+      // receipt first; never promote a blocked objective, a read without a
+      // review, or an explicit paper identity that failed verification.
+      const seed = auditLink(link, sources)
+      if ('code' in seed || seed.start === undefined || seed.end === undefined) continue
+      const identity = link.paper ?? excerptIdentity(source.text, seed.start)
+      if (!identity) continue
+      const proof = link.paper ? seed : auditLink({ ...link, paper: identity }, sources)
+      if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body' ||
+          proof.start !== seed.start || proof.end !== seed.end) continue
       const recorded = item.links.find((p: Record<string, unknown>) => {
         const scope = p?.scope as Record<string, unknown> | undefined
-        return p?.id === link.id && p.paper === 'located' && p.section === 'body' &&
+        return p?.id === link.id && (link.paper ? p.paper === 'located' && p.section === 'body'
+          : p.via === 'excerpt' && !p.paper && !p.section) &&
           p.start === proof.start && p.end === proof.end &&
           (proof.scope ? scope?.start === proof.scope.start && scope?.end === proof.scope.end : scope === undefined)
       })
@@ -95,21 +105,21 @@ function linkedPapers(
         // A verified record may still be misquoted. Keep this local to the
         // request, without copying passages into tool output or messages.
         const checked = new Map<string, boolean | ReceiptLines>()
-        const header = paperHeader(link.paper, source.text.slice(0, proof.end), proof.start)
-        const author = header ? printedAuthors(header.byline, link.paper.author) : link.paper.author
-        const year = link.paper.year ?? (header ? header.year : undefined)
-        const doi = link.paper.doi ?? (header ? header.doi.printed : undefined)
+        const header = paperHeader(identity, source.text.slice(0, proof.end), proof.start)
+        const author = header ? printedAuthors(header.byline, identity.author) : identity.author
+        const year = identity.year ?? (header ? header.year : undefined)
+        const doi = identity.doi ?? (header ? header.doi.printed : undefined)
         const { line, endLine, scope } = proof
-        const reviewed = line && endLine && recorded.line === line && recorded.endLine === endLine &&
+        const reviewed = line && endLine && (!link.paper || (recorded.line === line && recorded.endLine === endLine)) &&
           (!scope || (recorded.scope.line === scope.line && recorded.scope.endLine === scope.endLine))
           ? { id: link.id, line, endLine, scope } : undefined
-        papers.push({ ...link.paper, author, year, doi, reviewed, facts: paperFacts({ ...proof, identity: link.paper }, sources), locates(quote) {
+        papers.push({ ...identity, author, year, doi, reviewed, facts: paperFacts({ ...proof, identity }, sources), locates(quote) {
           if (quote.length < 6 || quote.length > 640) return false
           const known = checked.get(quote)
           if (known !== undefined) return known
           // The claim's paired passages were checked above. A displayed
           // quotation may be the definition itself, or part of either passage.
-          const match = auditLink({ id: link.id, paper: link.paper, quote }, sources)
+          const match = auditLink({ id: link.id, paper: identity, quote }, sources)
           const found = 'code' in match || match.section !== 'body' ? false
             : match.line && match.endLine ? { id: match.id, line: match.line, endLine: match.endLine } : true
           if (checked.size < 128) checked.set(quote, found)
@@ -582,7 +592,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
 
 const referencesHeading = /^(?:#{1,6}\s*)?(?:references|bibliography|literature cited|参考文献|參考文獻|引用文献|참고문헌)\s*[:：]?\s*$/iu
 const listItem = /^([ \t]*(?:[-*+]|\[\d+\]|\d+[.)])\s+)/u
-const sourceLabel = /^(?:[来來]源|出[处處]|文[献獻]|sources?|references?)\s*[:：]\s*/iu
+const sourceLabel = /^(?:(?:[论論]文|文[献獻])?[来來]源|出[处處]|文[献獻]|sources?|references?)\s*[:：]\s*/iu
 const bylineEntry = /^[\p{L}\p{M}.,，、&'’ -]{2,200}[（(]\d{4}[）)][.,，。]\s*\S/u
 const invertedByline = /^\p{Lu}[\p{L}\p{M}'’ -]{0,64}[,，]\s*\p{Lu}\./u
 const referenceTable = /[|][^|\r\n]*[|]/u
@@ -642,7 +652,14 @@ function referenceItem(raw: string, papers: Paper[], notice: string, showLines: 
   const approved = matches.size === 1 && filterProse(text, records, notice, { reference: true }) === text
     ? matches.values().next().value : undefined
   const locations = approved && (showLines || bodyMarker.test(raw)) ? reviewedLocations(records, notice) : ''
-  return prefix + (approved ?? notice) + locations + suffix
+  // Keep a separately delimited limitation after the citation. Check the
+  // whole reference above first so a second identifier cannot be detached.
+  const tail = /[;；][^;；\r\n]{1,512}[。.!?]$/u.exec(raw.trimEnd())
+  const note = approved && tail && (sourceLabel.test(text) || bodyMarker.test(text)) &&
+    /(?:\b(?:only|excerpt|limited to|unavailable)\b|[仅僅]|[节節][选選]|摘[录錄]|限[于於]|未[见見核读讀])/iu.test(tail[0]) &&
+    compact(raw.slice(0, tail.index)).includes(compact(records[0]!.title))
+    ? filterProse(tail[0], records, notice, { literature: true, showLines }) : ''
+  return prefix + (approved ?? notice) + locations + note + suffix
 }
 
 function startsReference(line: string, inList: boolean) {
@@ -761,7 +778,7 @@ export function checkReportCitations(
   sources: ReturnType<typeof studySources>, purpose: 'analysis' | 'literature' | 'design',
   rows?: DisplayOptions['rows'],
 ) {
-  const papers = linkedPapers(claims, results, sources, Infinity)
+  const papers = linkedPapers(claims, results, sources, Infinity, purpose === 'literature')
   const descriptive = purpose === 'analysis' && linkedDescriptions(claims, results, (id, objective) => {
     const source = sources.get(id)
     return source?.kind === 'calculation' && source.objective === objective && !source.superseded
@@ -794,7 +811,7 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
   const purpose = (plan?.input as { purpose?: string } | undefined)?.purpose
   const review = plan && currentStudyReview(history, plan.index)
   const sources = review && studySources(history.receipts)
-  const papers = review && sources ? linkedPapers(review.claims, review.results, sources, review.started) : []
+  const papers = review && sources ? linkedPapers(review.claims, review.results, sources, review.started, purpose === 'literature') : []
   const descriptive = !!(plan && review && sources && purpose === 'analysis' &&
     linkedDescriptions(review.claims, review.results, (id, objective) => history.checkpoints.some(entry => {
       if (entry.started <= plan.index || entry.index >= review.started) return false

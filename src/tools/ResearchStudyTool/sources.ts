@@ -4,6 +4,7 @@ import { normalizeArxiv, normalizeDoi } from '../../shared/researchIdentifiers.j
 import { mcpInfoFromString } from '../../services/mcp/mcpStringUtils.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { type StudyReceipt, verifiedReadBack } from './receipts.js'
+import { printedAuthors } from './authors.js'
 import { knownInstant } from './timeAxis.js'
 
 export const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
@@ -327,6 +328,13 @@ function afterMasthead(line: string) {
   return /^(?:journal\b|proceedings\b|volume\b|vol\.)/iu.test(line) || !!headerDoi([line], true).own || !!headerArxiv([line]).own
 }
 
+function initialledNames(byline: string) {
+  if (byline.length > 512) return
+  const names = byline.split(/, (?:and |& )?| (?:and|&) /u)
+  if (!names.every(name => /^(?:\p{Lu}\. ){1,4}\p{Lu}[\p{L}\p{M}'’\-]+$/u.test(name))) return
+  return names
+}
+
 // Some article exports put the author list, year and title on one line.
 // Only a complete list of initialled names can introduce this layout.
 function leadingByline(line: string) {
@@ -334,20 +342,24 @@ function leadingByline(line: string) {
   const match = /^(.{1,512}?) \(([1-9]\d{3})\)\. (.+)$/u.exec(line)
   if (!match) return
   const byline = match[1]!
-  const names = byline.split(/, (?:and |& )?| (?:and|&) /u)
-  if (!names.every(name => /^(?:\p{Lu}\. ){1,4}\p{Lu}[\p{L}\p{M}'’\-]+$/u.test(name))) return
+  const names = initialledNames(byline)
+  if (!names) return
   return { byline, names, year: Number(match[2]), title: match[3]! }
+}
+
+function opensSection(afterHeading: string) {
+  const standalone = /^[\t #.:：。]*(?:\r\n?|\n)/u.test(afterHeading)
+  // A source export can label a separately delimited excerpt. Ordinary
+  // prose beginning with a section word is not a section marker.
+  const excerpt = /^[ \t]+(?:excerpt|extract|节选|節選|摘录|摘錄)(?:[ \t]*[,.:：、，。—–-][^\n\r]{0,240})?(?:\r\n?|\n)[ \t]*(?:\r\n?|\n)/iu.test(afterHeading)
+  return standalone || excerpt
 }
 
 // A formatted reference alone is not an article. Require an independent
 // DOI line, optional journal licence and a section heading on its own line.
 function articleOpening(metadata: string[], afterHeading: string, year: number) {
   const [line, licence, extra] = metadata.filter(Boolean)
-  const standalone = /^[\t #.:：。]*(?:\r\n?|\n)/u.test(afterHeading)
-  // A source export can label a separately delimited excerpt. Ordinary
-  // prose beginning with a section word is not a section marker.
-  const excerpt = /^[ \t]+(?:excerpt|extract|节选|節選|摘录|摘錄)(?:[ \t]*[,.:：、，。—–-][^\n\r]{0,240})?(?:\r\n?|\n)[ \t]*(?:\r\n?|\n)/iu.test(afterHeading)
-  if (!line || extra || (!standalone && !excerpt)) return false
+  if (!line || extra || !opensSection(afterHeading)) return false
   const [token] = line.matchAll(identifier)
   if (!token || !doiLine.test(line.slice(0, token.index).trim()) || token.index + token[0].length !== line.length ||
       !headerDoi([line], true).own) return false
@@ -511,6 +523,28 @@ function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: st
 export function paperHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: string, start = 3600) {
   const header = checkHeader(input, throughQuote, start)
   return 'code' in header ? false : header
+}
+
+// A reviewed plain excerpt has no model-supplied bibliography. Propose
+// fields only from an explicit, single-line title and printed byline. The
+// caller still has to audit the same quotation as a body link at its exact
+// offsets. Never use the answer, a filename or an adjacent source as a hint.
+export function excerptIdentity(text: string, start: number) {
+  const prefix = text.slice(0, Math.min(3600, start))
+  const layout = sectionLayout(prefix)
+  const first = layout.matchAll(heading).next().value
+  if (!first || !opensSection(layout.slice(first.index + first[0].length))) return
+  const [line, ...metadata] = prefix.slice(0, first.index).trim().split(/\r\n?|\n|\f/u).map(compact)
+  if (!line) return
+  const lead = leadingByline(line)
+  const title = lead?.title ?? line.replace(/^#{1,6}\s+/, '')
+  const byline = lead?.byline ?? bylineText(metadata)
+  const author = lead?.names[0] ?? initialledNames(byline)?.[0] ?? printedAuthors(byline)
+  const date = publicationYear(metadata)
+  const year = lead?.year ?? (date.printed ? date.year : undefined)
+  if (!author || !year) return
+  const parsed = paper.safeParse({ title, author, year, doi: headerDoi(metadata).printed, arxiv: headerArxiv(metadata).own })
+  if (parsed.success) return parsed.data
 }
 
 function passageSection(layout: string, start: number, first: RegExpExecArray, sections: Iterable<RegExpExecArray>) {

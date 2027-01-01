@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { expect, test } from 'bun:test'
 import type { AssistantMessage, Message, StreamEvent } from '../../types/message.js'
 import { createStudyDisplay } from '../../query/studyDisplay.js'
@@ -41,6 +42,121 @@ function turn() {
   const plan = { action: 'plan', purpose: 'literature', objectives: [objective] }
   return { rows, add, run, read, plan, objective }
 }
+
+const reportTitle = 'Wind exposure above urban canopies'
+const reportByline = 'N. Sato and T. Lee'
+const reportHeader = reportByline + ' (2019). ' + reportTitle
+const method = 'The survey included 18 sensors near the surface.'
+const finding = 'The highest values occurred in the valley.'
+const exported = [reportHeader, '', 'https://doi.org/' + first.doi, '', 'Methods excerpt: original text.', '', method, finding].join('\n')
+
+function reviewedExcerpt(text = exported, quote = method) {
+  const s = turn()
+  s.run(s.plan)
+  function original(text: string) {
+    const name = 'input/observations.txt'
+    const sha256 = createHash('sha256').update(text).digest('hex')
+    s.add('mcp__library__read', { name }, { kind: 'input', name, offset: 0, next: null, text, sha256 })
+  }
+  original(text)
+  const [source] = s.run({ action: 'inspect' }).receipts as { id: string }[]
+  const basis = { id: source!.id, quote }
+  const request = { action: 'review', assessments: [
+    { id: 'a', verdict: 'inconclusive', claim: 'One observed period.', basis, limitation: 'No replication.' },
+  ] }
+  const review = s.run(request)
+  expect(review).toMatchObject({ status: 'partial', assessments: [
+    { verdict: 'inconclusive', links: [{ id: source!.id, via: 'excerpt', start: text.indexOf(quote) }] },
+  ] })
+  return { ...s, original, request, review, checked: studyPublicationFilter(s.rows)! }
+}
+
+test('a reviewed excerpt can recover the printed article and locate direct quotations within its own original', () => {
+  const { checked, original, rows } = reviewedExcerpt()
+  for (const text of ['Sato and Lee (2019) reported “' + method + '”', '《' + reportTitle + '》', first.doi,
+    '原文写道：“' + finding + '”', '作者报告：“' + method + '”']) expect(checked(text)).toBe(text)
+  const printed = '**论文来源**：Sato, N. & Lee, T. (2019), *' + reportTitle +
+    '*, Unverified Journal. DOI: ' + first.doi
+  const limit = '；仅核对方法节选，未见附表。'
+  const citation = checked(printed + limit)
+  expect(citation).toContain(reportByline)
+  expect(citation).toContain(first.doi)
+  expect(citation).toContain('复核正文 L7')
+  expect(citation).toContain(limit)
+  expect(citation).not.toContain('Unverified Journal')
+  expect(checked(citation)).toBe(citation)
+  for (const error of [method.replace('18', '19'), 'The evidence is conclusive.']) {
+    expect(checked('作者报告：“' + error + '”')).not.toContain(error)
+  }
+  expect(checked(printed.replace(first.doi, other.doi))).not.toContain(reportTitle)
+  expect(checked(printed + '；仅限节选 ' + other.doi + '。')).not.toContain(reportTitle)
+  expect(checked(printed.replace('Sato, N.', 'Sato, J. N.'))).not.toContain('J. N.')
+  expect(checked('Lee and Sato (2019) reported “' + finding + '”')).not.toContain(finding)
+  expect(checked('《' + other.title + '》')).not.toContain(other.title)
+  original(exported.replace(method, 'The records have changed.'))
+  expect(studyPublicationFilter(rows)!(first.doi)).not.toContain(first.doi)
+})
+
+test('an inferred byline stays bound to the accepted excerpt across another read and rejects a forged offset', () => {
+  const quote = 'The measured rainfall was 37 mm.'
+  const s = reviewedExcerpt(exported.replace(method, quote), quote)
+  const valid = 'Sato and Lee (2019) reported measured rainfall of 37 mm.'
+  expect(s.checked(valid)).toBe(valid)
+  expect(s.checked(valid.replace('37', '73'))).not.toContain('73')
+  const unrelated = s.read(other)
+  const filter = studyPublicationFilter(s.rows)!
+  expect(filter(first.doi)).toContain(first.doi)
+  expect(filter(other.doi)).not.toContain(other.doi)
+  expect(filter('原文：“' + unrelated.quote + '”')).not.toContain(unrelated.quote)
+  const altered = structuredClone(s.review) as { assessments: { links: { start: number }[] }[] }
+  altered.assessments[0]!.links[0]!.start++
+  s.add('ResearchStudy', s.request, altered)
+  expect(studyPublicationFilter(s.rows)!(first.doi)).not.toContain(first.doi)
+})
+
+test('a reviewed excerpt is rechecked against the exact text of a read-back report', () => {
+  const s = turn()
+  s.run({ ...s.plan, deliverable: 'document' })
+  const { id, quote } = s.read({ ...first, author: reportByline, year: 2019 })
+  const filePath = '/fixtures/summary.md'
+  function deliver(content: string) {
+    s.add('Write', { file_path: filePath, content }, { filePath, content, type: 'create' }, 'Saved.')
+    s.add('Read', { file_path: filePath }, { type: 'text',
+      file: { filePath, startLine: 1, numLines: 1, totalLines: 1, content } }, '1\t' + content)
+    return s.run({ action: 'review', assessments: [{
+      id: 'a', claim: 'One paper only.', basis: { id, quote }, verdict: 'inconclusive', limitation: 'Limited coverage.',
+    }] })
+  }
+  const valid = 'Sato and Lee (2019) reported “' + quote + '”'
+  expect(deliver(valid)).toMatchObject({ status: 'partial', readBack: 1 })
+  expect(deliver(valid.replace(quote, method))).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
+})
+
+test('a reviewed excerpt cannot promote a catalogue entry, abstract, bibliography or mixed header', () => {
+  for (const text of [
+    exported.replace('Methods excerpt: original text.', 'Abstract'),
+    exported.replace('Methods excerpt: original text.', 'Results were reported elsewhere.'),
+    exported.replace(method, 'References\n' + method),
+    exported.replace(method, 'Another surface study\nA. Author\n2003\nResults\n' + method),
+    exported.replace('Methods excerpt: original text.', 'doi: ' + other.doi + '\nMethods'),
+  ]) {
+    const { checked } = reviewedExcerpt(text)
+    expect(checked(first.doi)).not.toContain(first.doi)
+    expect(checked('原文：“' + method + '”')).not.toContain(method)
+  }
+})
+
+test('a reviewed excerpt keeps a clear title-first byline without inventing a DOI or a date', () => {
+  const titleFirst = [reportTitle, reportByline, '2019', 'Results', method].join('\n')
+  const { checked } = reviewedExcerpt(titleFirst)
+  const label = 'Sato and Lee (2019) reported “' + method + '”'
+  expect(checked(label)).toBe(label)
+  expect(checked('《' + reportTitle + '》')).toContain(reportTitle)
+  expect(checked(first.doi)).not.toContain(first.doi)
+  for (const text of [titleFirst.replace('2019', 'Received: 2019'), titleFirst.replace(reportByline, 'Research Institute')]) {
+    expect(reviewedExcerpt(text).checked(label)).not.toContain('2019')
+  }
+})
 
 test('a failed or incomplete later review withdraws citations until a fresh review succeeds', () => {
   for (const kind of ['missing', 'invalid', 'mismatch', 'failed']) {
