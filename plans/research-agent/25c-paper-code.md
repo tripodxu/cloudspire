@@ -32,6 +32,8 @@
 | 一个来源全是矛盾记录，另一来源查空。原来报告零命中 | [区分无法判读与正常空结果](../../src/server/services/research/library/discover.test.ts#L299)。全是无效记录时返回 `unavailable`，仅有排除类型时仍为空，有合法记录时保留可用项 |
 | 旧书目指向冲突版次、两个不同出版 DOI，或远端摘要所附题名不符。此前即使报冲突也写入摘要 | [保留完整备选记录](../../src/server/services/research/library/edits.ts#L131)，主记录和字段来源保持原样。缺题、主标题省略副标题、预印本与正式出版编号并存仍能补齐。仅缺普通书目字段且不带摘要时沿用原有字段级合并 |
 
+[逐句量值校验](../../src/tools/ResearchStudyTool/paperScope.ts)将数字与原文作者、范围和物理单位一起核对。风速可用 kt、kn、knots 或带风速语境的“节”。华氏、摄氏的温差和绝对读数分开处理。压强和变化率、单位面积累计量和通量、百分比和百分点均不能互换。保留大小写，区分 MJ 和 mJ。可以按十进制前缀直接比较的量先统一前缀，不能据此推定水当量、改变时间分母或认定因果。[量值回归](../../src/tools/ResearchStudyTool/paperScope.test.ts)覆盖错引、同值异义和明确的同量纲写法。
+
 [发现回归](../../src/server/services/research/library/discover.test.ts#L99)、[单条查询回归](../../src/server/services/research/library/enrichment.test.ts#L76)和[书目写入回归](../../src/server/services/research/library/library.test.ts#L673)共新增七项。先复现六项失败，又用旧书目补出一处冲突漏判，最后复现并修复全部冲突被误报为空结果。修复后连同书目交换、双视角检索共五个文件，Bun 1.5.0 单并发通过 125 项、1,086 条断言。可在仓库根目录复查。
 
 ```powershell

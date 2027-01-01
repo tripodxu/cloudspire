@@ -2,7 +2,7 @@
 
 2026-12-31 UTC · 基于 [v1.04 交付记录](23-v1.04-phys-scope.md) 和 [源码快照](https://github.com/tripodxu/cloudspire/tree/f3d33d2151c4acb0a40bdfda3fb0bad7ec7435f0) · 本轮为调研与验收设计
 
-> 2027-01-01 更新 · v1.05 的[逐项实现](25-agent-implementation.md)、[单输入框复核](25p-local-review.md)、[真实模型配对结果](25n-live-review.md)和[打包与验收](25o-delivery.md)已有独立记录。下文保留调研时的判断和预先确定的判据。
+> 2027-01-01 更新 · v1.05 的[逐项实现](25-agent-implementation.md)、[单输入框复核](25p-local-review.md)、[真实论文图表核验](25r-published-tables.md)、[真实模型配对结果](25n-live-review.md)和[打包与验收](25o-delivery.md)已有独立记录。下文保留调研时的判断和预先确定的判据。
 
 **建议第一轮先堵住三类会改变结论的错误。** 论文链接能打开却指错文章，预报回测用到了当时还拿不到的资料，候选和基线在不同的样本上比较。先让 Agent 自动发现并说明这些差异，再考虑增加模型、检索源和实验分支。用户只开一次「科研创新」，在现有输入框说研究目标、资料位置和限制。
 

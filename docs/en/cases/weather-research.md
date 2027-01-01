@@ -232,7 +232,22 @@ When the regular agent uses `ResearchStudy` to check a citation, it needs the co
 
 In a planned study, the agent checks recognized bibliographic entries in the answer. If you see “unverified citation”, provide a readable original and ask for a short body quotation and a location you can check. For repeated phrases or numbers cut off by a quotation, the agent may get line and column hints for the text it read. These coordinates cannot establish journal page numbers. Copies of one paper cannot provide independent verification. If the study reaches its call limit, check which calculations and reviews finished before resuming.
 
-**Start with captions and table headers.** Try “Do the color scales in Figure 2 of these papers run in the same direction and use the same units? Show the pages and any remaining uncertainty.” Open **Figures and tables read this turn** to revisit verified captions, table text or passages. A page visit alone does not establish a claim. If you need a model to see pixels, specify the figure and review the one-time permission. Inspect the original page yourself if the figure is ambiguous, cannot be isolated or the model cannot receive images.
+### Check a figure or table from the conversation
+
+Drag the PDF into the composer, paste its full path in quotes on the next line, or follow up on the current selection.
+
+> Local only. Check the conditions, units and numbers in Table 2. Do the numbers match the discussion in the text?
+
+- **Return to the page.** Under **Figures and tables**, select a heading, cell or text reference to see it highlighted in the original. Press Esc to return. Scanned pages, complex headers and incomplete content may have only a location.
+- **Check grouped columns.** Ask for the printed table number. Expand **Excerpts near the table number** when available. Select a fragment to check stacked headings, groups and empty cells on the page. Excerpts preserve line order only. Confirm column assignments before quoting a number.
+- **Check a possible difference.** If you see **Table and text values differ**, open the condition, the table value and the reading in the text. Check samples, denominators, time periods and rounding. Detection covers a subset of two-column tables with unambiguous references. Verify important values even when no difference is flagged.
+- **Continue the study.** You can ask for another explanation and a testable hypothesis in the same question. Checking printed text alone does not require sharing images with a model.
+
+To involve a model, specify the PDF and figure in a new exchange that allows sharing. Select **Ask the model to check the selection** and review the editions and file names. In **Chat with selection**, check the source count below the editor. Read the draft before sending it. The model receives the question only after you press Send. If your question contains a file path, type just the question in the new chat. Local-only requests have no share button.
+
+For a selection opened from the main composer, leaving the chat or losing the connection ends sharing. When you see **Sharing ended**, copy any unsent question and choose **Back to original chat** to review and share the sources again. An unsent draft stays in the restricted tab. Ending access preserves the chat history and cannot retract content already shared with the model.
+
+Ask explicitly to see the original figure if you need the legend, color scale or another visual detail. Review the proposed region before allowing the model to see it. Check the original page yourself if a figure is ambiguous, cannot be isolated or the model cannot receive images. A caption alone cannot establish what the image shows.
 
 ## Check recent changes to research software
 

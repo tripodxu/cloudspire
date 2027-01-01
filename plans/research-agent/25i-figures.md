@@ -30,6 +30,8 @@
 | `evidence = printed-row` | 在回读表头、行名和值之后，可说明该页印刷的内容。跨论文比较前还要核对统计口径、基线、时段、空间尺度与单位。 |
 | `unitStatus = unstated` 或 `ambiguous` | 没有可靠的直接单位，或出现冲突。保留原字串，暂停换算和带量纲比较。部分单位表达式会保守地留待人工复核。 |
 | `evidence = review` | 检查 `reason`。OCR、缺页、重复标签、模糊布局、截断等情况需要回看原页。多层表头、行列错位、跨页续表、超过八列等情况不自动拼接。 |
+| `reviewLines` | 明确查某个表号且该版本表号唯一时，提供表号附近的部分印刷原文。只适用于 `uncertain-layout`。展开后逐段回到原页。不能用行序推断列关系、缺值、单位或正文差异。 |
+| `reason = text-value-difference` | 该行标记为 `review`。从 `textComparison` 读正文中的条件和值，再与印刷行逐项核对。差异本身不确定原因。[用真实降雨论文回查四处原文](25r-published-tables.md) |
 | `coverage` 与 `incomplete` | 区分题录、原件不可用、页面不完整和可读文本。失败页返回总数及前十六个页码。未检出不能证明论文中没有该图表。 |
 | `imageRead = false`、`rawDataRead = false` | 本操作仅核查文字与版面。结论需查看图像或原始数据时，要另取对应证据。 |
 
