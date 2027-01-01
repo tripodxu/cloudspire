@@ -486,6 +486,35 @@ class GridTest(unittest.TestCase):
         with patch.object(compute.grid_worker(), "BLOCK_CELLS", 2):
             self.assertEqual(result, self.run_worker(replay=True))
 
+    def test_same_valid_time_does_not_establish_a_common_forecast_origin(self):
+        for role in ("baseline", "candidate"):
+            self.edit(role, lambda ds: ds.drop_vars("forecast_reference_time"))
+            with self.subTest(also_missing=role), self.assertRaisesRegex(compute.Rejected, "forecast-origin"):
+                self.run_worker()
+            self.assertFalse(self.receipt.exists())
+
+    def test_positive_lead_forecast_is_not_a_reference_but_same_time_analysis_is(self):
+        def reference_origin(hour):
+            init = self.np.datetime64(f"2025-06-10T{hour:02d}:00:00", "ns")
+            self.edit("reference", lambda ds: ds.assign_coords(forecast_reference_time=init))
+
+        reference_origin(6)
+        with self.assertRaisesRegex(compute.Rejected, "reference-forecast"):
+            self.run_worker()
+        self.assertFalse(self.receipt.exists())
+        reference_origin(12)
+        result = self.run_worker()
+        self.assertEqual(result["result"]["grid"]["forecastReferenceTime"], "2025-06-10T00:00:00Z")
+        self.assertEqual(self.run_worker(replay=True), result)
+
+    def test_reference_time_plus_forecast_period_cannot_hide_a_positive_lead(self):
+        self.write("reference", [[290, 290], [291, 291]], hours=6)
+        lead = self.xr.DataArray(6, attrs={"units": "hours"})
+        self.edit("reference", lambda ds: ds.assign_coords(lead_time=lead))
+        with self.assertRaisesRegex(compute.Rejected, "reference-forecast"):
+            self.run_worker()
+        self.assertFalse(self.receipt.exists())
+
     def test_validity_and_available_at_are_independent(self):
         self.spec["decision"] = dict(cutoff="2025-06-10T03:00:00Z", baselineAvailable="2025-06-10T02:00:00Z",
                                      candidateAvailable="2025-06-10T03:01:00Z")

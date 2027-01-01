@@ -447,11 +447,14 @@ def select_fields(stack, sources, spec, xr, np, tick):
         arrays[role] = field
     require(all(value == support["reference"] for value in support.values()), "grid-bounds")
     require(levels["reference"] == levels["baseline"] == levels["candidate"], "level")
+    # An observation needs no initialization. An analysis may carry its
+    # valid instant as an origin, but a positive lead identifies a forecast.
+    require(origins["reference"] in (None, spec["validTime"]), "reference-forecast")
     origin = origins["baseline"]
-    require(origin == origins["candidate"], "forecast-origin")
+    require(origin is not None and origin == origins["candidate"], "forecast-origin")
     if "decision" in spec:
         d = spec["decision"]
-        require(origin and origin <= min(d["baselineAvailable"], d["candidateAvailable"]) and
+        require(origin <= min(d["baselineAvailable"], d["candidateAvailable"]) and
                 max(d["baselineAvailable"], d["candidateAvailable"]) <= d["cutoff"] < spec["validTime"], "availability")
     try:
         xr.align(*arrays.values(), join="exact", copy=False)
@@ -572,10 +575,8 @@ def evaluate(spec, sources, tick, replay):
             ctx.prec = 90
             tick()
             arrays, origin, limits = select_fields(stack, sources, spec, xr, np, tick)
-            info = dict(standardName=spec["standardName"], validTime=spec["validTime"],
+            info = dict(standardName=spec["standardName"], validTime=spec["validTime"], forecastReferenceTime=origin,
                         weighting=spec.get("weighting", "cell_area"), xarray=xr.__version__)
-            if origin:
-                info["forecastReferenceTime"] = origin
             if "decision" in spec:
                 info["decision"] = spec["decision"]
             return info, *accumulate(arrays, limits, tick, np, replay, info)

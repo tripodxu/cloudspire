@@ -36,6 +36,15 @@ class Rejected(ValueError):
     pass
 
 
+def limit_worker_threads():
+    # These reducers are serial. Configure the CLI process before a backend
+    # imports NumPy, without changing the environment of library callers.
+    for key in ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+                "NUMEXPR_NUM_THREADS", "NUMEXPR_MAX_THREADS", "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS"):
+        if os.environ.get(key) != "1":
+            os.environ[key] = "1"
+
+
 def check(ok, reason):
     if not ok:
         raise Rejected(reason)
@@ -642,4 +651,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    limit_worker_threads()
     sys.exit(main(sys.argv[1:]))

@@ -202,4 +202,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # --verify and --handoff replay in this process, outside the batch worker.
+    compute.limit_worker_threads()
     sys.exit(main(sys.argv[1:]))

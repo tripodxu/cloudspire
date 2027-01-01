@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import runpy
 import shlex
 import subprocess
 import sys
@@ -87,6 +88,42 @@ class SlurmTest(unittest.TestCase):
                                               actualSeconds=23, receiptVerified=False))
             sleep.assert_not_called()
         self.assertEqual([row[0] for row in self.calls], ["sbatch", "sacct", "sacct"])
+
+    def test_cli_workers_limit_numeric_threads_before_reading_inputs_without_changing_importers(self):
+        self.invoke("--submit", status="submitted")
+        worker = slurm.compute.__file__
+        scheduled = shlex.split(self.script.splitlines()[-1])
+        paths = [str(self.plan), str(self.sample), str(self.result)]
+        threads = ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+                   "NUMEXPR_NUM_THREADS", "NUMEXPR_MAX_THREADS", "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS")
+        inherited = dict.fromkeys(threads, "8")
+        inherited["MKL_NUM_THREADS"] = "1"
+        inherited["SLURM_JOB_ID"] = "42"
+        with patch.dict(os.environ, inherited):
+            for path in (worker, slurm.__file__, str(Path(worker).with_name("research_grid.py"))):
+                runpy.run_path(path)
+                self.assertEqual({k: os.environ[k] for k in inherited}, inherited)
+
+        original_open = os.open
+        observed = []
+
+        def observe(path, *args, **kwargs):
+            if path == str(self.sample):
+                observed.append([os.environ.get(k) for k in threads])
+            return original_open(path, *args, **kwargs)
+
+        export = self.result.with_name("return.json")
+        terminal = subprocess.CompletedProcess([], 0, stdout=f"42|{self.name}|COMPLETED|0:0|5")
+        for argv in (scheduled[4:], [worker, "verify", *paths, "--job-id", "42"],
+                     [slurm.__file__, *paths, "--status", "--verify"],
+                     [slurm.__file__, *paths, "--status", "--handoff", str(export)]):
+            with patch.dict(os.environ, inherited), patch.object(sys, "argv", argv), \
+                    patch("subprocess.run", return_value=terminal), patch("os.open", observe), \
+                    redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
+                runpy.run_path(argv[0], run_name="__main__")
+            self.assertEqual(stop.exception.code, 0)
+        self.assertEqual(observed, [["1"] * len(threads)] * 4)
+        self.assertEqual(json.loads(export.read_bytes())["receipt"], json.loads(self.result.read_bytes()))
 
     def test_replay_options_reject_incompatible_commands_before_submission(self):
         paths = [str(self.plan), str(self.sample), str(self.result)]
