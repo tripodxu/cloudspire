@@ -10,7 +10,8 @@
  * and the model is a script. No credentials, no network, deterministic — so it can
  * gate every pull request.
  *
- * Usage: bun run check:agent-e2e [-- --only <scenario-id>[,<id>]] [--list]
+ * Usage: bun --no-env-file scripts/quality-gate/mock-llm/index.ts [--only <id>[,<id>]] [--list]
+ * For extracted Windows builds, use --compiled-sidecar <exe> with the supported --only scenarios.
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -111,6 +112,16 @@ async function main() {
   }
 
   const only = listArg(argv, '--only')
+  const flag = argv.indexOf('--compiled-sidecar')
+  const binary = flag >= 0 ? argv[flag + 1] : undefined
+  if (flag >= 0) {
+    const packaged = [PAPER_LIBRARY_SCENARIO, STUDY_SCOPE_SCENARIO, STUDY_GRID_SCENARIO, STUDY_MIXED_SCENARIO, STUDY_LAUNCH_SCENARIO]
+    if (!binary || binary.startsWith('--') || flag !== argv.lastIndexOf('--compiled-sidecar') ||
+        !only.length || only.some(id => !packaged.includes(id))) {
+      throw new Error('Pass one --compiled-sidecar path and select only supported replays with --only ' + packaged.join(','))
+    }
+  }
+  const compiled = binary ? resolve(binary) : undefined
   const scenarios = only.length > 0
     ? MOCK_AGENT_SCENARIOS.filter((scenario) => only.includes(scenario.id))
     : MOCK_AGENT_SCENARIOS
@@ -150,7 +161,7 @@ async function main() {
     console.log(`[agent-e2e] PASS ${RESEARCH_CONTEXT_SCENARIO}`)
   }
   if (runPaperLibrary) {
-    await runPaperLibraryScenario(rootDir, join(artifactDir, 'paper-library'))
+    await runPaperLibraryScenario(rootDir, join(artifactDir, 'paper-library'), compiled)
     console.log(`[agent-e2e] PASS ${PAPER_LIBRARY_SCENARIO}`)
   }
   if (runGitHub) {
@@ -182,19 +193,19 @@ async function main() {
     console.log(`[agent-e2e] PASS ${STUDY_FEASIBILITY_SCENARIO}`)
   }
   if (runStudyGrid) {
-    await runStudyGridScenario(rootDir, join(artifactDir, 'study-grid'))
+    await runStudyGridScenario(rootDir, join(artifactDir, 'study-grid'), compiled)
     console.log(`[agent-e2e] PASS ${STUDY_GRID_SCENARIO}`)
   }
   if (runStudyMixed) {
-    await runStudyMixedScenario(rootDir, join(artifactDir, 'study-mixed'))
+    await runStudyMixedScenario(rootDir, join(artifactDir, 'study-mixed'), compiled)
     console.log(`[agent-e2e] PASS ${STUDY_MIXED_SCENARIO}`)
   }
   if (runStudyLaunch) {
-    await runStudyLaunchScenario(rootDir, join(artifactDir, 'study-launch'))
+    await runStudyLaunchScenario(rootDir, join(artifactDir, 'study-launch'), compiled)
     console.log(`[agent-e2e] PASS ${STUDY_LAUNCH_SCENARIO}`)
   }
   if (runStudyScope) {
-    await runStudyScopeScenario(rootDir, join(artifactDir, 'study-scope'))
+    await runStudyScopeScenario(rootDir, join(artifactDir, 'study-scope'), compiled)
     console.log(`[agent-e2e] PASS ${STUDY_SCOPE_SCENARIO}`)
   }
   if (runContextSummary) {

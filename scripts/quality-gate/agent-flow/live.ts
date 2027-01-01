@@ -16,7 +16,7 @@
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import { createQualityGateSandbox } from '../sandbox.ts'
 import { loadProviderIndex, getProviderIndexPath } from '../providerTargets.ts'
@@ -421,6 +421,8 @@ export type AgentFlowAgainstProviderOptions = {
   envOverrides?: Record<string, string>
   /** Optional offline transport fixture, also loaded in the actual server. */
   serverPreload?: string
+  /** Extracted desktop server and CLI. Only for a disposable offline provider. */
+  compiledSidecar?: string
   /** Offline scenarios can exclude host providers/proxies and guard synthetic state only. */
   sandboxSource?: NodeJS.ProcessEnv
   scenarios: ReadonlyArray<{ id: string; title: string }>
@@ -440,7 +442,10 @@ export type AgentFlowAgainstProviderOptions = {
 export async function executeAgentFlowAgainstProvider(
   options: AgentFlowAgainstProviderOptions,
 ): Promise<LiveAgentFlowResult[]> {
-  const { rootDir, artifactDir } = options
+  const { rootDir, artifactDir, compiledSidecar } = options
+  if (compiledSidecar && (options.seedProviders || options.serverPreload)) {
+    throw new Error('Compiled replay requires a mock provider and cannot preload source fixtures')
+  }
   mkdirSync(artifactDir, { recursive: true })
   const serverLogPath = join(artifactDir, 'server.log')
   rmSync(join(artifactDir, 'effort-evidence.json'), { force: true })
@@ -469,17 +474,19 @@ export async function executeAgentFlowAgainstProvider(
 
   // TerminateProcess on Windows cannot deliver SIGTERM. An owned IPC channel
   // lets the fixture enter the server's normal graceful shutdown handler.
-  const useShutdownChannel = process.platform === 'win32'
+  const useShutdownChannel = process.platform === 'win32' && !compiledSidecar
   const preloads = [
     ...(useShutdownChannel ? [join(import.meta.dir, 'windowsServerShutdown.ts')] : []),
     ...(options.serverPreload ? [options.serverPreload] : []),
   ]
-  const serverArgs = preloads.length
-    ? ['--no-env-file', ...preloads.flatMap(file => ['--preload', file]), 'src/server/index.ts']
-    : ['run', 'src/server/index.ts']
+  const serverCommand = compiledSidecar
+    ? [resolve(compiledSidecar), 'server', '--app-root', resolve(dirname(compiledSidecar), '../..')]
+    : preloads.length
+      ? ['bun', '--no-env-file', ...preloads.flatMap(file => ['--preload', file]), 'src/server/index.ts']
+      : ['bun', 'run', 'src/server/index.ts']
   const startServer = () => {
-    const process = Bun.spawn(['bun', ...serverArgs, '--host', '127.0.0.1', '--port', String(port)], {
-      cwd: rootDir,
+    const process = Bun.spawn([...serverCommand, '--host', '127.0.0.1', '--port', String(port)], {
+      cwd: compiledSidecar ? workRoot : rootDir,
       stdout: 'pipe',
       stderr: 'pipe',
       env: { ...sandbox.env, SERVER_PORT: String(port) },

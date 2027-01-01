@@ -34,7 +34,7 @@ function modelView(request: MockRequest) {
 }
 
 /** Real local desktop authority, library, CLI, approval protocol and SDK bridge. */
-export async function runPaperLibraryScenario(rootDir: string, artifactDir: string) {
+export async function runPaperLibraryScenario(rootDir: string, artifactDir: string, compiledSidecar?: string) {
   const token = randomUUID()
   const headers = { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors', 'Content-Type': 'application/json' }
   const ordinary: MockRequest[] = []
@@ -64,7 +64,7 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
 
   try {
     const results = await executeAgentFlowAgainstProvider({
-      rootDir, artifactDir, label: 'selected-citations', seedProviders: false, stepTimeoutMs: timeout,
+      rootDir, artifactDir, compiledSidecar, label: 'selected-citations', seedProviders: false, stepTimeoutMs: timeout,
       sandboxSource: { PATH: process.env.PATH, SHELL: process.env.SHELL, SYSTEMROOT: process.env.SYSTEMROOT },
       envOverrides: {
         CLOUDSPIRE_LOCAL_ACCESS_TOKEN: token, CLOUDSPIRE_SKIP_DOTENV: '1',
