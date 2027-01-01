@@ -1,6 +1,9 @@
+import { createHash, webcrypto } from 'node:crypto'
+import { vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, expect, it } from 'vitest'
+import { createEvidenceRef } from '../../../../../src/services/research/evidence'
 import { withResearchGuidance } from '@/lib/researchRequest'
 import { ensureLocaleLoaded } from '@/i18n'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -47,8 +50,64 @@ const review = (verdict: string, record = proof('t', verdict)) => pair('review',
     blocked: Number(verdict === 'blocked'), assessments: [record], readBack: 0 })
 
 beforeEach(() => useSettingsStore.setState({ locale: 'zh' }))
+
+it('opens page-linked text for a paper-only question without attributing it to a study conclusion', async () => {
+  vi.stubGlobal('crypto', webcrypto)
+  const quote = 'Fig. 2 <a href="https://example.invalid">rain</a>'
+  const ref = createEvidenceRef({ kind: 'paper', text: quote, unitId: 'page.5.part.1',
+    scopeId: 'this-paper', sourceId: 'paper-a', revision: 'r-2' }, 0, quote.length)
+  function library(id: string, input: object, row: object) {
+    return pair(id, input, { untrustedPaperData: { records: [row] } }).map(m =>
+      m.type === 'tool_use' ? { ...m, toolName: 'ResearchLibrary' } : m)
+  }
+  const rows = [{ ...user, modelContent: undefined }, ...library('catalog', { action: 'catalog' }, {
+    citation: { title: 'A local paper' }, sourceId: 'paper-a', sourceRevision: 'r-2',
+  }), ...library('original', { action: 'read', sourceId: 'paper-a' }, {
+    ref, quote, page: 5, paragraph: 1, section: 'figure', method: 'text',
+  })]
+  const renderPlan = (messages: UIMessage[]) => <ResearchPlan messages={messages} running={false} sessionId="x" />
+  const view = render(renderPlan(rows))
+  const open = await screen.findByRole('button', { name: /本轮查阅的图表/ })
+  expect(document.body).not.toHaveTextContent(/Fig\. 2|复核支持/)
+  fireEvent.click(open)
+  const dialog = screen.getByRole('dialog')
+  expect(dialog).toHaveTextContent('图 · 第 5 页')
+  expect(dialog).toHaveTextContent(quote)
+  expect(within(dialog).queryByRole('link')).toBeNull()
+  view.rerender(renderPlan([...rows, { ...user, id: 'next' }]))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('opens a reviewed result at the original read only on demand and closes it after withdrawal', async () => {
+  vi.stubGlobal('crypto', webcrypto)
+  const content = 'station,wind\nfog,7'
+  const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
+  const anchor = hash([hash(['research-anchor-v1', 'Read', 'read']), hash(content)]).slice(0, 24)
+  const notes: UIMessage[] = [
+    user, plan, result,
+    { type: 'tool_use', input: { file_path: 'private.csv' }, toolName: 'Read', toolUseId: 'read', id: 'read', timestamp: 3 },
+    { type: 'tool_result', content: '1→station,wind\n2→fog,7', toolUseId: 'read', id: 'data', timestamp: 3, isError: false },
+    ...pair('review', { action: 'review', assessments: [assessment('t', 'supported')] },
+      { action: 'review', status: 'reviewed', blocked: 0, assessments: [{ id: 't', verdict: 'supported',
+        links: [{ ...proof('t', 'supported').links[0], locations: [{ role: 'read', anchor }] },
+          proof('t', 'supported').links[1]] }], readBack: 0 }),
+  ]
+  const show = (messages: UIMessage[]) => <ResearchPlan messages={messages} sessionId="local" running={false} />
+  const view = render(show(notes))
+  expect(document.body).not.toHaveTextContent('fog,7')
+  fireEvent.click(screen.getByRole('button', { name: /复核支持.*查看依据/ }))
+  const dialog = await screen.findByRole('dialog')
+  expect(await within(dialog).findByText(/fog,7/)).toBeInTheDocument()
+  expect(dialog).not.toHaveTextContent(/private|\.csv|reminder/i)
+  view.rerender(show([...notes, ...pair('change', { action: 'inspect' },
+    { action: 'inspect', status: 'working', recheck: { objectives: ['t'] } })]))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(document.body).not.toHaveTextContent('fog,7')
+})
+
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   useResearchChannel.setState({ active: undefined })
 })
 

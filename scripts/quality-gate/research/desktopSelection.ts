@@ -1,5 +1,6 @@
 // Synthetic engineering fixture. No personal data or external search.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { studyStep } from '../mock-llm/researchStudy'
@@ -104,8 +105,11 @@ export function selectionProbe(project: string) {
     const middle = score.statistics.points.p0
     assert.deepEqual([from.row, middle.row, to.row, delta], [1, 4, 7, 4.5])
     assert.equal(review.status, 'partial')
+    const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+    const rows = [1, 4, 7]
+    const anchor = hash([hash(['research-anchor-v1', 'Read', calls[1]!.id]), hash(csv), rows]).slice(0, 24)
     assert.deepEqual(review.assessments, [{ id: objective.id, verdict: 'inconclusive',
-      links: [{ id: score.id, via: 'calculation', metric, value: delta }] }])
+      links: [{ id: score.id, via: 'calculation', metric, value: delta, locations: [{ role: 'read', anchor, rows }] }] }])
     return { fixture: 'synthetic', matchedRows, totalRows, calculations: 1, review: review.status, verdict: review.assessments[0].verdict }
   }
   return { reply, verify }

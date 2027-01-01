@@ -6,6 +6,7 @@ import { useResearchLanguage, useResearchTranslation } from '../tree/treeLanguag
 import { useChatStore } from '@/stores/chatStore'
 import { publicPaperUrl, publicRepositoryUrl } from '../../../../../src/shared/researchIndex'
 import { ResearchSources } from './ResearchSources'
+import { StudyEvidence, StudyReading } from './StudyEvidence'
 import type { UIMessage } from '@/types/chat'
 import type { TranslationKey } from '@/i18n'
 import { folderReadingScope, type ResearchRequest } from './intent'
@@ -26,8 +27,8 @@ export function ResearchPlan({ sessionId, messages, running }: Props) {
   const turn = useResearchChannel(s => s.active?.sessionId === sessionId && s.active.enabled ? s.active.turn : undefined)
   const interrupted = useResearchChannel(s => s.active?.sessionId === sessionId && !!s.active.progress?.error)
   const path = useMemo(() => !turn ? studyPath(messages) : undefined, [turn, messages])
-  if ((!turn && !path) || turn?.request.catalogOnly) return null
-  return <Plan key={JSON.stringify([sessionId, path?.id])} sessionId={sessionId} path={path} running={running}
+  if ((!turn && !path) || turn?.request.catalogOnly) return <StudyReading messages={messages} />
+  return <Plan key={JSON.stringify([sessionId, path?.id])} messages={messages} sessionId={sessionId} path={path} running={running}
     request={turn?.request} interrupted={!!turn && interrupted} />
 }
 
@@ -47,8 +48,8 @@ function proposedSteps(request?: ResearchRequest): TranslationKey[] {
   return ['research.plan.scope', 'research.plan.compare', 'research.plan.audit']
 }
 
-function Plan({ sessionId, path, request, running, interrupted }: {
-  sessionId: string; path?: StudyPath; request?: ResearchRequest; running: boolean; interrupted: boolean
+function Plan({ messages, sessionId, path, request, running, interrupted }: {
+  messages: readonly UIMessage[]; sessionId: string; path?: StudyPath; request?: ResearchRequest; running: boolean; interrupted: boolean
 }) {
   const language = useResearchLanguage(request?.question ?? path?.question)
   const t = useResearchTranslation(language)
@@ -91,7 +92,9 @@ function Plan({ sessionId, path, request, running, interrupted }: {
         pending={!!agent?.searching || !!(running && path?.awaiting)}
         onUsePaper={item => appendSource(publicPaperUrl(item))}
         onUseRepository={item => appendSource(publicRepositoryUrl(item))} />
+      <StudyReading messages={messages} />
       {goals.length ? <>
+        {path?.reportsExpired && <p>{t('research.proof.expired')}</p>}
         {path?.fileRequested && review?.status === 'checked' && review.noReadBack &&
           <p>{t('research.plan.noReadBack')}</p>}
         {original && <p>{t('research.tree.planOriginal')}</p>}
@@ -103,9 +106,13 @@ function Plan({ sessionId, path, request, running, interrupted }: {
             return <li key={item.id} className="ps-1">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <p className="min-w-0 font-medium text-[var(--color-text-primary)]" dir="auto">{item.question}</p>
-                {review?.status === 'checked' && (decision
-                  ? <Badge tone={decisions[decision.verdict].tone}>{t(decisions[decision.verdict].key)}</Badge>
-                  : <Badge variant="outline">{t('research.plan.recheck')}</Badge>)}
+                {path && <StudyEvidence messages={messages} turn={path.id} t={t} question={item.question}
+                  key={decision ? JSON.stringify(decision.links?.map(link => link.id)) : 'pending'}
+                  links={decision ? decision.links : undefined} failures={path.failures?.get(item.id)}
+                  label={decision ? t(decisions[decision.verdict].key) : undefined}>
+                  {decision ? <Badge tone={decisions[decision.verdict].tone}>{t(decisions[decision.verdict].key)}</Badge> : null}
+                </StudyEvidence>}
+                {review?.status === 'checked' && !decision && <Badge variant="outline">{t('research.plan.recheck')}</Badge>}
                 {decision && decision.method && <span>{t(decision.method)}</span>}
                 {decision && decision.selection && <span className="tabular-nums">
                   {t('research.plan.selectedRows', decision.selection)}
