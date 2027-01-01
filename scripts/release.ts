@@ -18,14 +18,49 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
-const VERSION_FILES = [
-  {
-    path: 'desktop/package.json',
-    update(content: string, version: string) {
-      return content.replace(/"version":\s*"[^"]*"/, `"version": "${version}"`)
-    },
-  },
-]
+const JSON_MANIFESTS = ['desktop/package.json', 'package.json', 'package-lock.json', 'desktop/src-tauri/tauri.conf.json']
+const RUST_PACKAGE = 'claude-code-desktop'
+
+// Keep comments, dependency versions and Cargo's lockfile formatting intact.
+// Parse the TOML before and after editing the one package we own.
+function rustVersion(text: string, lock: boolean) {
+  const data = Bun.TOML.parse(text) as { package: { name: string, version: string } | Array<{ name: string, version: string }> }
+  const packages = Array.isArray(data.package) ? data.package : [data.package]
+  const owned = packages.filter(pkg => pkg?.name === RUST_PACKAGE)
+  if (Array.isArray(data.package) !== lock || owned.length !== 1) throw new Error('Expected one desktop crate')
+  return owned[0]!.version
+}
+
+function productManifests(root: string, current: string, next: string) {
+  const updates = JSON_MANIFESTS.map(file => {
+    const raw = readFileSync(path.join(root, file), 'utf8')
+    const data = JSON.parse(raw)
+    if (data.version !== current) throw new Error(`Inconsistent version in ${file}`)
+    data.version = next
+    if (file === 'package-lock.json') {
+      if (data.packages?.['']?.version !== current) throw new Error('Inconsistent root package in package-lock.json')
+      data.packages[''].version = next
+    }
+    return { path: file, content: JSON.stringify(data, null, 2) + '\n' }
+  })
+  for (const filename of ['Cargo.toml', 'Cargo.lock']) {
+    const file = 'desktop/src-tauri/' + filename
+    const lock = filename === 'Cargo.lock'
+    const raw = readFileSync(path.join(root, file), 'utf8')
+    if (rustVersion(raw, lock) !== current) throw new Error(`Inconsistent version in ${file}`)
+    const content = raw.split(/(?=^\[)/m).map(section => {
+      if (!/^\[{1,2}package\]{1,2}\s*$/m.test(section)) return section
+      const data = Bun.TOML.parse(section) as { package: { name: string } | Array<{ name: string }> }
+      const pkg = Array.isArray(data.package) ? data.package[0] : data.package
+      return pkg?.name === RUST_PACKAGE
+        ? section.replace(/^version\s*=\s*"[^"]*"/m, `version = "${next}"`)
+        : section
+    }).join('')
+    if (rustVersion(content, lock) !== next) throw new Error(`Could not update ${file}`)
+    updates.push({ path: file, content })
+  }
+  return updates
+}
 
 const USAGE = 'Usage: bun run scripts/release.ts <patch|minor|major|x.y.z> [--mobile <patch|minor|major|x.y.z>] [--dry] | --tag <x.y.z>'
 
@@ -72,7 +107,7 @@ export async function prepareRelease(root: string, bumpArg: string, options: { d
   if (!next) throw new Error(`Invalid bump type: ${bumpArg}\n${USAGE}`)
   const notes = releaseNotesPath(next)
   const branch = `release/v${next}`
-  const updates = VERSION_FILES.map(file => ({ path: file.path, content: file.update(readFileSync(path.join(root, file.path), 'utf8'), next) }))
+  const updates = productManifests(root, current, next)
   if (options.mobileBump) {
     const mobilePackage = JSON.parse(readFileSync(path.join(root, 'mobile/package.json'), 'utf8'))
     const mobileApp = JSON.parse(readFileSync(path.join(root, 'mobile/app.json'), 'utf8'))

@@ -3,7 +3,6 @@ import { Button } from '@/components/ui/Button'
 import { useTranslation } from '../../i18n'
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
-import { formatDesktopVersion } from '../../lib/formatDesktopVersion'
 import { useUpdateStore } from '../../stores/updateStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 
@@ -29,7 +28,7 @@ export function UpdateChecker() {
 
   if (!showPopup) return null
 
-  const statusText = t('update.readyBody', { version: formatDesktopVersion(availableVersion) })
+  const statusText = t('update.readyBody', { version: availableVersion })
 
   return (
     <div className="fixed bottom-4 left-1/2 z-[var(--z-toast)] w-[min(360px,calc(100vw-2rem))] -translate-x-1/2">

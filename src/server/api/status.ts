@@ -8,6 +8,7 @@
  */
 
 import * as os from 'os'
+import { getCloudspireVersion } from '../../utils/userAgent.js'
 import * as path from 'path'
 import * as fs from 'fs/promises'
 import type { H5RequestKind } from '../h5AccessPolicy.js'
@@ -86,7 +87,7 @@ function handleHealthCheck(requestKind: H5RequestKind = 'local-trusted'): Respon
   const serverMode = getActiveServerMode()
   return Response.json({
     status: 'ok',
-    version: getVersion(),
+    version: getCloudspireVersion(),
     uptime: Date.now() - startedAt,
     protocolVersion: SERVER_PROTOCOL_VERSION,
     serverMode,
@@ -134,11 +135,6 @@ async function handleUser(): Promise<Response> {
 
 function getConfigDir(): string {
   return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
-}
-
-function getVersion(): string {
-  // 从 package.json 的 version 字段读取；回退到环境变量或 unknown
-  return process.env.APP_VERSION || '999.0.0-local'
 }
 
 /**

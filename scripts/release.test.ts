@@ -19,7 +19,14 @@ function git(cwd: string, ...args: string[]) {
 function fixtureRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'release-script-'))
   dirs.push(dir)
-  mkdirSync(join(dir, 'desktop'))
+  mkdirSync(join(dir, 'desktop/src-tauri'), { recursive: true })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'cloudspire', version: '1.2.3' }))
+  writeFileSync(join(dir, 'package-lock.json'), JSON.stringify({
+    version: '1.2.3', packages: { '': { version: '1.2.3' }, 'node_modules/other': { version: '1.2.3' } },
+  }))
+  writeFileSync(join(dir, 'desktop/src-tauri/tauri.conf.json'), JSON.stringify({ version: '1.2.3' }))
+  writeFileSync(join(dir, 'desktop/src-tauri/Cargo.toml'), '[package]\nname = "claude-code-desktop"\nversion = "1.2.3"\n')
+  writeFileSync(join(dir, 'desktop/src-tauri/Cargo.lock'), 'version = 4\n[[package]]\nname = "another"\nversion = "1.2.3"\n[[package]]\nname = "claude-code-desktop"\nversion = "1.2.3"\n')
   mkdirSync(join(dir, 'mobile'))
   mkdirSync(join(dir, 'release-notes'))
   writeFileSync(join(dir, 'desktop/package.json'), '{\n  "name": "d",\n  "version": "1.2.3"\n}\n')
@@ -55,6 +62,13 @@ describe('release script', () => {
     expect(git(dir, 'branch', '--show-current')).toBe('release/v1.2.4')
     expect(git(dir, 'log', '-1', '--format=%s')).toBe('release: v1.2.4')
     expect(git(dir, 'rev-list', '--count', 'main')).toBe('1')
+    for (const file of ['package.json', 'desktop/src-tauri/tauri.conf.json']) {
+      expect(JSON.parse(readFileSync(join(dir, file), 'utf8')).version).toBe('1.2.4')
+    }
+    const lock = JSON.parse(readFileSync(join(dir, 'package-lock.json'), 'utf8'))
+    expect([lock.version, lock.packages[''].version, lock.packages['node_modules/other'].version]).toEqual(['1.2.4', '1.2.4', '1.2.3'])
+    expect(readFileSync(join(dir, 'desktop/src-tauri/Cargo.toml'), 'utf8')).toContain('version = "1.2.4"')
+    expect(readFileSync(join(dir, 'desktop/src-tauri/Cargo.lock'), 'utf8')).toContain('name = "another"\nversion = "1.2.3"\n[[package]]\nname = "claude-code-desktop"\nversion = "1.2.4"')
     expect(git(dir, 'tag', '--list')).toBe('')
     expect(JSON.parse(readFileSync(join(dir, 'desktop/package.json'), 'utf8')).version).toBe('1.2.4')
     expect(JSON.parse(readFileSync(join(dir, 'mobile/package.json'), 'utf8')).version).toBe('0.1.0')
@@ -74,6 +88,14 @@ describe('release script', () => {
     await expect(prepareRelease(dir, 'patch', { mobileBump: '0.0.1', log: () => {} })).rejects.toThrow('must increase')
     expect(git(dir, 'status', '--porcelain')).toBe('')
     expect(git(dir, 'branch', '--show-current')).toBe('main')
+  })
+
+  test('rejects a split CLI and desktop version before creating a branch', async () => {
+    const dir = fixtureRepo()
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '1.2.2' }))
+    await expect(prepareRelease(dir, 'patch', { log: () => {} })).rejects.toThrow('Inconsistent version in package.json')
+    expect(git(dir, 'branch', '--show-current')).toBe('main')
+    expect(git(dir, 'status', '--porcelain').trim()).toBe('M package.json')
   })
 
   test('refuses a release without notes and leaves the repository untouched', async () => {

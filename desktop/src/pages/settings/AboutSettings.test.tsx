@@ -6,13 +6,14 @@ import { useUpdateStore } from '@/stores/updateStore'
 import { settingsApi } from '@/api/settings'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { AboutSettings } from './AboutSettings'
+import { version as packageVersion } from '../../../package.json'
 
 const initialSettingsState = useSettingsStore.getState()
 const initialUpdateState = useUpdateStore.getState()
 
 async function renderAboutSettings() {
   render(<AboutSettings />)
-  await screen.findByText((_, node) => node?.tagName === 'SPAN' && node.textContent === '版本 0.1.0')
+  await screen.findByText((_, node) => node?.tagName === 'SPAN' && node.textContent === '版本 ' + packageVersion)
 }
 
 beforeEach(async () => {
@@ -48,15 +49,15 @@ it('shows the package maintainer and opens the corresponding GitHub profile', as
   expect(screen.queryByText(/Bilibili|Douyin|Xiaohongshu/)).not.toBeInTheDocument()
 })
 
-it.each([['1.0.1', '1.01'], ['1.0.3', '1.021'], ['1.0.4', '1.03'], ['1.0.5', '1.04'], ['1.0.6', '1.05'], ['1.0.3-beta.1', '1.0.3-beta.1']])(
-  'displays the product label for %s while retaining the version of a later update', async (version, label) => {
+it.each(['1.0.1', '1.0.3', '1.0.4', '1.0.5', '1.0.6', '1.0.3-beta.1', packageVersion])(
+  'displays the installed version %s verbatim and keeps the later update separate', async version => {
     vi.spyOn(getDesktopHost().app, 'getVersion').mockResolvedValue(version)
     useUpdateStore.setState({ status: 'available', availableVersion: '1.0.10' })
 
     render(<AboutSettings />)
 
-    expect(await screen.findByText('版本 ' + label)).toBeInTheDocument()
-    expect(screen.getByText(label)).toBeInTheDocument()
+    expect(await screen.findByText('版本 ' + version)).toBeInTheDocument()
+    expect(screen.getByText(version)).toBeInTheDocument()
     expect(screen.getByText('可更新版本 1.0.10')).toBeInTheDocument()
   },
 )
@@ -65,7 +66,6 @@ it('shows automatic updates enabled by default with the scope of the setting', a
   await renderAboutSettings()
   expect(screen.getByRole('switch', { name: '自动更新' })).toBeChecked()
   expect(screen.getByText('自动检查新版本并在后台下载；关闭后仍可手动检查与安装。')).toBeInTheDocument()
-  await screen.findByText((_, node) => node?.tagName === 'SPAN' && node.textContent === '版本 0.1.0')
 })
 
 it('saves automatic updates off and back on through the settings API', async () => {
@@ -120,7 +120,6 @@ it('keeps manual checking and installing available while automatic updates are o
   expect(useUpdateStore.getState().checkForUpdates).toHaveBeenCalledOnce()
   expect(useUpdateStore.getState().installUpdate).toHaveBeenCalledOnce()
   expect(screen.getByText('更新已下载。点击「安装并重启」后应用新版。')).toBeInTheDocument()
-  await screen.findByText((_, node) => node?.tagName === 'SPAN' && node.textContent === '版本 0.1.0')
 })
 
 it('no longer offers the user group QR entry while keeping repo and feedback links', async () => {

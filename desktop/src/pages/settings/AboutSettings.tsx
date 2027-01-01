@@ -19,7 +19,6 @@ import type { UpdateProxyMode } from '../../types/settings'
 import { MarkdownRenderer } from '../../components/markdown/MarkdownRenderer'
 import { useUpdateStore } from '../../stores/updateStore'
 import { formatBytes } from '../../lib/formatBytes'
-import { formatDesktopVersion } from '../../lib/formatDesktopVersion'
 import { getDesktopHost } from '../../lib/desktopHost'
 import { publicAssetPath } from '../../lib/publicAsset'
 import { BrandSeal } from '../../components/composite/BrandSeal'
@@ -37,7 +36,7 @@ export function AboutSettings() {
   const autoUpdateEnabled = useSettingsStore((s) => s.autoUpdateEnabled)
   const setAutoUpdateEnabled = useSettingsStore((s) => s.setAutoUpdateEnabled)
   const updateStatus = useUpdateStore((s) => s.status)
-  const availableVersion = useUpdateStore((s) => s.availableVersion && formatDesktopVersion(s.availableVersion))
+  const availableVersion = useUpdateStore((s) => s.availableVersion)
   const releaseNotes = useUpdateStore((s) => s.releaseNotes)
   const progressPercent = useUpdateStore((s) => s.progressPercent)
   const downloadedBytes = useUpdateStore((s) => s.downloadedBytes)
@@ -59,7 +58,7 @@ export function AboutSettings() {
 
     getDesktopHost().app.getVersion()
       .then((value) => {
-        if (!cancelled) setVersion(formatDesktopVersion(value))
+        if (!cancelled) setVersion(value)
       })
       .catch(() => {
         if (!cancelled) setVersion('')

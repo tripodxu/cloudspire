@@ -693,6 +693,13 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar local-index smok
           onAuthProbe: proof => authenticationProofs.push(proof),
         })
         expect((await stat(databasePath)).isFile()).toBe(true)
+        const status = await fetch(`http://127.0.0.1:${port}/api/status`, {
+          headers: { Authorization: `Bearer ${localAccessToken}` },
+          signal: AbortSignal.timeout(5000),
+        })
+        const manifest = JSON.parse(readFileSync(joinPath(desktopRoot, 'package.json'), 'utf8'))
+        expect(status.ok).toBe(true)
+        expect(await status.json()).toMatchObject({ version: manifest.version })
       } finally {
         await terminateCompiledSidecar(activeProcess)
         activeProcess = undefined

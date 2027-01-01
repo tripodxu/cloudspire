@@ -5,6 +5,7 @@ import type {
   DesktopHostUnlisten,
   NotificationPermissionState,
 } from './types'
+import { version as packageVersion } from '../../../package.json'
 import { readBrowserLanguages } from '../../i18n/locale'
 
 const browserCapabilities: DesktopHostCapabilities = {
@@ -69,7 +70,7 @@ export const browserHost: DesktopHost = {
   },
   app: {
     async getVersion() {
-      return '0.1.0'
+      return packageVersion
     },
     async getLocalePreference() {
       return null

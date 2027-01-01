@@ -1,6 +1,6 @@
 {
   "name": "cloudspire",
-  "version": "999.0.0-local",
+  "version": "1.0.7",
   "private": true,
   "type": "module",
   "packageManager": "bun@1.4.3",

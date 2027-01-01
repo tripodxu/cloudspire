@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "claude-code-desktop"
-version = "0.3.2"
+version = "1.0.7"
 dependencies = [
  "anyhow",
  "portable-pty",

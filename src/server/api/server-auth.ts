@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto'
+import { getCloudspireVersion } from '../../utils/userAgent.js'
 import * as os from 'node:os'
 import { isLocalAccessAuthorized } from '../localAccessAuth.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
@@ -74,10 +75,6 @@ export async function resolveAdminTokenId(
   return matched?.id ?? null
 }
 
-function getServerVersion(): string {
-  return process.env.APP_VERSION || '999.0.0-local'
-}
-
 async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
   try {
     const raw = await req.text()
@@ -119,7 +116,7 @@ export async function handleServerPairClaim(req: Request): Promise<Response> {
         tokenId: result.record.id,
         tokenName: result.record.name,
         tokenPreview: result.record.tokenPreview,
-        version: getServerVersion(),
+        version: getCloudspireVersion(),
         protocolVersion: SERVER_PROTOCOL_VERSION,
         serverMode,
         hostInfo: getServerHostInfo(),

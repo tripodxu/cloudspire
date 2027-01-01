@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { readFileSync } from 'fs'
 import { createInterface } from 'readline'
+import { getCloudspireVersion } from './utils/userAgent.js'
 import { normalizeAnthropicBaseUrl } from './services/api/anthropicBaseUrl.js'
 
 type OutputFormat = 'text' | 'json'
@@ -35,7 +36,7 @@ function printHelp(): void {
 }
 
 function printVersion(): void {
-  process.stdout.write('999.0.0-local (Claude Code local recovery)\n')
+  process.stdout.write(`${getCloudspireVersion()} (Cloudspire local recovery)\n`)
 }
 
 function parseArgs(argv: string[]) {

@@ -38,12 +38,12 @@ describe('UpdateChecker', () => {
     })
   })
 
-  it.each([['1.0.1', '1.01'], ['1.0.3', '1.021'], ['1.0.4', '1.03'], ['1.0.5', '1.04'], ['1.0.6', '1.05']])('labels build %s without changing the updater version', (version, label) => {
+  it.each(['1.0.1', '1.0.3', '1.0.4', '1.0.5', '1.0.6', '1.0.7-rc.1'])('displays the exact downloaded build %s', version => {
     useUpdateStore.setState({ status: 'downloaded', availableVersion: version })
 
     render(<UpdateChecker />)
 
-    expect(screen.getByText(text => text.startsWith('v' + label + ' has been downloaded.'))).toBeInTheDocument()
+    expect(screen.getByText(text => text.startsWith('v' + version + ' has been downloaded.'))).toBeInTheDocument()
     expect(useUpdateStore.getState().availableVersion).toBe(version)
   })
 
@@ -172,6 +172,7 @@ describe('UpdateChecker', () => {
         ...browserHost.capabilities,
         updates: true,
       },
+      app: { ...browserHost.app, getVersion: async () => '0.1.0' },
       updates: {
         ...browserHost.updates,
         check: vi.fn().mockResolvedValue({

@@ -5,6 +5,8 @@ import type { DesktopUpdateDownloadEvent } from '../lib/desktopHost/types'
 import { ELECTRON_IPC_CHANNELS, type ElectronIpcChannel } from '../../electron/ipc/channels'
 import { ElectronUpdaterService, type ElectronUpdaterLike } from '../../electron/services/updater'
 
+// The mock feed starts at 0.1.0 regardless of the version running the suite.
+const installedHost = { ...browserHost, app: { ...browserHost.app, getVersion: async () => '0.1.0' } }
 const check = vi.fn()
 const relaunch = vi.fn()
 const invoke = vi.fn()
@@ -23,7 +25,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 function installElectronUpdateHost() {
   window.desktopHost = {
-    ...browserHost,
+    ...installedHost,
     kind: 'electron',
     isDesktop: true,
     capabilities: {
@@ -82,7 +84,7 @@ describe('updateStore', () => {
     const download = vi.fn().mockResolvedValue(undefined)
     const close = vi.fn().mockResolvedValue(undefined)
     window.desktopHost = {
-      ...browserHost,
+      ...installedHost,
       kind: 'electron',
       isDesktop: true,
       capabilities: {
@@ -135,7 +137,7 @@ describe('updateStore', () => {
     const relaunchHost = vi.fn().mockResolvedValue(undefined)
 
     window.desktopHost = {
-      ...browserHost,
+      ...installedHost,
       kind: 'electron',
       isDesktop: true,
       capabilities: {
@@ -713,7 +715,7 @@ describe('updateStore', () => {
       const getServerUrl = vi.fn().mockResolvedValue('http://127.0.0.1:3456')
 
       window.desktopHost = {
-        ...browserHost,
+        ...installedHost,
         kind: 'electron',
         isDesktop: true,
         capabilities: {
@@ -773,7 +775,7 @@ describe('updateStore', () => {
     const getServerUrl = vi.fn().mockResolvedValue('http://127.0.0.1:3456')
 
     window.desktopHost = {
-      ...browserHost,
+      ...installedHost,
       kind: 'electron',
       isDesktop: true,
       capabilities: {

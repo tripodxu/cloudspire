@@ -70,7 +70,6 @@ import {
   type SidebarProjectPreferences,
 } from '../../api/desktopUiPreferences'
 import { getDesktopHost } from '../../lib/desktopHost'
-import { formatDesktopVersion } from '../../lib/formatDesktopVersion'
 import { hasRunningBackgroundTasks } from '../../lib/backgroundTasks'
 import { collectAttentionIds } from '../../lib/sessionAttention'
 import { useWorkspaceDraft } from './useWorkspaceDraft'
@@ -804,7 +803,7 @@ export function Sidebar({
       .then(() => desktopHost.app.getVersion())
       .then((version) => {
         if (!cancelled && typeof version === 'string' && version.trim()) {
-          setAppVersion(formatDesktopVersion(version.trim()))
+          setAppVersion(version.trim())
         }
       })
       .catch(() => {})

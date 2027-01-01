@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises'
+import { getCloudspireVersion } from '../../utils/userAgent.js'
 import { createHash } from 'node:crypto'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -776,7 +777,7 @@ export class DiagnosticsService {
 
   private buildAppInfo(): Record<string, unknown> {
     return this.sanitizeValue({
-      appVersion: process.env.APP_VERSION || '999.0.0-local',
+      appVersion: getCloudspireVersion(),
       platform: process.platform,
       arch: process.arch,
       node: process.version,
