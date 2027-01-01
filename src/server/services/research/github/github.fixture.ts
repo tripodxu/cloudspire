@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Database } from 'bun:sqlite'
 import { hash } from './domain.js'
 import { migrateGitHubDatabase, type Identity } from './database.js'
@@ -109,6 +110,30 @@ export function syncFixture(target: Target = example, store = memoryStore()) {
     connection, store, subscriptionId: id, limit, signal: control.signal, guard: () => control.signal.throwIfAborted(),
   })
   return { state, store, id, control, sync, connection, runtime }
+}
+
+export const traceTree = 'd'.repeat(40)
+export function traceBlob(text: string) {
+  const bytes = Buffer.from(text)
+  const sha = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex')
+  return { sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') }
+}
+
+export function installTraceFixture(state: ReturnType<typeof fixtureRuntime>['state'], files: Map<string, string>) {
+  const tree = traceTree
+  const remote = (url: URL) => {
+    if (url.pathname.endsWith('/commits')) return Response.json([{ ...commit, sha: state.head,
+      commit: { ...commit.commit, tree: { sha: tree } } }])
+    if (url.pathname.endsWith('/git/trees/' + tree)) return Response.json({ sha: tree, truncated: false,
+      tree: [...files].map(([path, text]) => ({ mode: '100644', type: 'blob', path, sha: traceBlob(text).sha })),
+    })
+    if (url.pathname.includes('/git/blobs/')) {
+      const data = [...files.values()].map(traceBlob).find(file => url.pathname.endsWith('/' + file.sha))
+      return data ? Response.json(data) : new Response(null, { status: 404 })
+    }
+  }
+  state.override = remote
+  return remote
 }
 
 // Opt-in only. The desktop smoke can exercise a real fork, merge and shared

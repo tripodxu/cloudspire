@@ -5,6 +5,7 @@ import { openDatabase, type Identity } from './database.js'
 import { acknowledge, claimNotifications, inQuietHours, notificationCount, recordDigest } from './digest.js'
 import { hash, initialPreferences, invalid, SyncFailure, unavailable } from './domain.js'
 import { commitHistory, type HistoryQuery } from './history.js'
+import { traceSource, type TraceInput } from './trace.js'
 import type { View } from './operations.js'
 import type { GitHubGrant } from './scope.js'
 import { GitHubStore } from './store.js'
@@ -364,6 +365,11 @@ export class GitHubSession {
   history(signal: AbortSignal, input: HistoryQuery) {
     const connection = this.access.mode === 'offline' ? undefined : this.access.connection
     return this.view(signal, [input.subscriptionId], view => commitHistory(view, input, connection))
+  }
+
+  trace(signal: AbortSignal, input: TraceInput) {
+    const connection = this.access.mode === 'public' ? this.access.connection : undefined
+    return this.view(signal, [input.subscriptionId], view => traceSource(view, input, connection))
   }
 
   async change(signal: AbortSignal, requestId: string, input: Change, fromAgent = false) {

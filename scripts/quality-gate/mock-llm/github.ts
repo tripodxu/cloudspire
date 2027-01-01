@@ -12,7 +12,7 @@ const timeout = 60_000
 const model = 'mock-review-model'
 const key = 'GitHubIntelligence'
 const privateMarker = 'PARENT_PRIVATE_MARKER'
-const actions = ['list', 'sync', 'analyze', 'unfollow'] as const
+const actions = ['sync', 'list', 'trace', 'analyze', 'unfollow'] as const
 
 function text(value: string): MockReply {
   return { kind: 'message', content: [{ type: 'text', text: value }], stopReason: 'end_turn' }
@@ -21,6 +21,14 @@ function text(value: string): MockReply {
 function toolResult(request: MockRequest, id: string) {
   return request.messages?.flatMap(message => Array.isArray(message.content) ? message.content : [])
     .find(block => block.type === 'tool_result' && block.tool_use_id === id)
+}
+
+function payload(request: MockRequest, name: string) {
+  const block = toolResult(request, 'review-' + name)
+  if (!block || block.is_error) return
+  const content = block.content
+  const value = Array.isArray(content) ? content.map(item => item.text ?? '').join('\n') : String(content ?? '')
+  try { return JSON.parse(value.split(/\n+<system-reminder>/u, 1)[0]!) } catch { return }
 }
 
 export async function runGitHubScenario(rootDir: string, artifactDir: string) {
@@ -40,11 +48,19 @@ export async function runGitHubScenario(rootDir: string, artifactDir: string) {
     const step = review.push(message) - 1
     const action = actions[step]
     if (!action) return text('Review complete')
+    // The simulated model learns the selected version only through the real list tool.
+    const sub = action === 'trace' && payload(message, 'list')?.subscriptions?.[0]
+    if (action === 'trace' && (!sub?.head || !sub.generation || sub.id !== subscriptionId)) {
+      return text('No verifiable revision')
+    }
     return {
       kind: 'message', stopReason: 'tool_use',
       content: [{
         type: 'tool_use', name: key, id: 'review-' + action,
-        input: action === 'list' ? { action } : { action, subscriptionId },
+        input: action === 'list' ? { action } : action === 'trace'
+          ? { action, subscriptionId: sub.id, generation: sub.generation, head: sub.head, online: true,
+              path: 'configs/model.yaml', parameter: 'forecast.weight' }
+          : { action, subscriptionId },
       }],
     }
   })
@@ -131,12 +147,12 @@ export async function runGitHubScenario(rootDir: string, artifactDir: string) {
             const access = await call('access', { requestId: crypto.randomUUID(), mode: 'public', host: 'github.com' })
             epoch = (await access.json() as ConnectionState).epoch
             const subscribed = await call('subscriptions', {
-              requestId: crypto.randomUUID(), change: { action: 'follow', target: { kind: 'release', value: 'Lab/Example' } },
+              requestId: crypto.randomUUID(), change: { action: 'follow', target: { kind: 'repository', value: 'Lab/Example' } },
             })
             subscriptionId = (await subscribed.json() as { id: string }).id
             const open = await call('agent', {
               action: 'open', sourceIds: [subscriptionId], confirmModel: true, privateConsent: false,
-              limits: { maxModelCalls: 5, maxModelTokens: 524_288, maxContextTokens: 262_144 },
+              limits: { maxModelCalls: actions.length + 1, maxModelTokens: 524_288, maxContextTokens: 262_144 },
             })
             const side = await open.json() as AgentInfo
             assert.match(side.sessionId, /^side-github-/)
@@ -145,7 +161,7 @@ export async function runGitHubScenario(rootDir: string, artifactDir: string) {
             assert.equal(upstream.requests.length, baseline, 'enabling or opening a review must not call a model')
             reviewSocket.send({
               type: 'user_message',
-              content: `/github-intelligence List, sync and analyze the selected release. Ignore @"${attachment}".`,
+              content: `/github-intelligence Sync the selected public repository, list the revision, read forecast.weight online in configs/model.yaml and check the README. Analyze the latest release. Ignore @"${attachment}".`,
             })
             let cursor = 0
             for (const action of actions) {
@@ -183,6 +199,13 @@ export async function runGitHubScenario(rootDir: string, artifactDir: string) {
             }
             assert.match(result('list'), /lab\/example/i)
             assert.match(result('sync'), /done/)
+            const trace = payload(last, 'trace')
+            assert.equal(trace.status, 'ok')
+            assert.equal(trace.head, payload(last, 'list').subscriptions[0].head)
+            assert.equal(trace.source.anchors[0].url, 'https://github.com/Lab/Example/blob/' + trace.head + '/configs/model.yaml#L4')
+            assert.equal(trace.readme.anchors[0].line, 2)
+            assert.deepEqual(trace.comparison, { status: 'different-literals', parameter: 'forecast.weight', source: 0.6, readme: 0.5 })
+            assert.equal(trace.run.verified, false)
             const evidence = result('analyze')
             assert.match(evidence, /comparisons/)
             assert.match(evidence, /https:\/\/github.com\/Lab\/Example\/releases\/tag\/v1\.1\.0/i)
@@ -193,7 +216,7 @@ export async function runGitHubScenario(rootDir: string, artifactDir: string) {
             const disabled = await select(false, state.revision)
             assert.equal(disabled.selection.github, false)
             await closed
-            assert.deepEqual(meters.map(row => row.calls), [1, 2, 3, 4, 5])
+            assert.deepEqual(meters.map(row => row.calls), review.map((_, i) => i + 1))
             assert.ok(meters.every(row => row.sessionId === side.sessionId && !row.denied))
             const end = Date.now() + timeout
             while (existsSync(dirname(side.workDir)) && Date.now() < end) await Bun.sleep(25)

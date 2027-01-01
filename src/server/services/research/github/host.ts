@@ -243,6 +243,8 @@ export class GitHubHost {
           return session.wait(session.start(input.subscriptionId, requestId, task).id)
         case 'resolve':
           return session.view(task, ids, view => resolve(view, input.ref))
+        case 'trace':
+          return session.trace(task, input)
         case 'events': case 'search': case 'analyze':
           return session.view(task, ids, view => agentEvents(view, input))
       }

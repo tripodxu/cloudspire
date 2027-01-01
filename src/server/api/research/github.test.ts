@@ -433,6 +433,32 @@ test('private account switch, project switch and process credential rotation inv
   expect(other.host.state(sessionId).selection.github).toBeFalse()
 })
 
+test('a source trace consumes one approval, respects its selected IDs, and remains offline by default', async () => {
+  const f = fixture()
+  await f.enable()
+  const id = await f.follow({ kind: 'file', value: 'lab/example', detail: 'src/api.ts' })
+  const other = await f.follow({ kind: 'repository', value: 'lab/example' })
+  await f.connect()
+  await f.sync(id)
+  expect((await f.next()).type).toBe('changed')
+  await read(f.call('agent', { action: 'open', sourceIds: [id], privateConsent: false, confirmModel: true, limits }))
+  f.model.approval = true
+  const { subscriptions: [sub] } = await read<{ subscriptions: Subscription[] }>(f.tool({ action: 'list' }))
+  const request = { action: 'trace', subscriptionId: id, generation: sub!.generation, head: sub!.head }
+  const count = f.state.requests.length
+  await read(f.tool(request), 403)
+  f.model.approval = true
+  await read(f.tool({ ...request, subscriptionId: other }), 404)
+  f.model.approval = true
+  await read(f.tool({ ...request, path: 'README.md' }), 400)
+  f.model.approval = true
+  expect(await read(f.tool(request))).toMatchObject({ status: 'ok', head: sub!.head, source: {
+    status: 'located', path: 'src/api.ts', anchors: [expect.objectContaining({ line: 1, text: 'file on ' + sub!.head })],
+  } })
+  await read(f.tool(request), 403)
+  expect(f.state.requests).toHaveLength(count)
+})
+
 test('agent has an explicit, single-use approval AND a selected set; cannot switch features, scopes or collect after exit', async () => {
   const f = fixture()
   await f.enable()

@@ -141,6 +141,7 @@ test('the provider object schema matches the strict actions and rejects permissi
     { action: 'follow', target: { kind: 'pr', value: 'a/b', detail: '42' } },
     ...['pause', 'resume', 'unfollow', 'sync'].map(action => ({ action, subscriptionId: 'repo' })),
     { action: 'analyze', query: 'API changes' }, { action: 'resolve', ref: event('source', 'a/b', 1).ref },
+    { action: 'trace', subscriptionId: 'repo', generation: 2, head: 'a'.repeat(40), path: 'src/method.py', line: 10 },
   ]
   expect(schema.properties?.action).toMatchObject({ enum: samples.map(s => s.action) })
   for (const sample of samples) expect(tool.inputSchema.safeParse(sample).success).toBe(true)
@@ -151,6 +152,11 @@ test('the provider object schema matches the strict actions and rejects permissi
     { action: 'follow', target: { kind: 'issue', value: 'a/b', host: 'elsewhere' } },
     { action: 'resolve', ref: { ...event('source', 'a/b', 1).ref, kind: 'paper' } },
     { action: 'resolve', ref: { ...event('source', 'a/b', 1).ref, start: 9999 } },
+    { action: 'trace', subscriptionId: 'repo', generation: 2, head: 'main' },
+    { action: 'trace', subscriptionId: 'repo', generation: 2, host: 'other' },
+    { action: 'trace', subscriptionId: 'repo', generation: 2, path: '../root' },
+    { action: 'trace', subscriptionId: 'repo', generation: 2, parameter: '.*' },
+    { action: 'trace', subscriptionId: 'repo', generation: 2, runRevision: 'HEAD' },
   ]) expect(tool.inputSchema.safeParse(extra).success).toBe(false)
 })
 
@@ -164,6 +170,11 @@ test('existing permission pipeline asks even in bypass, honors denies and does n
   for (const mode of ['default', 'acceptEdits', 'auto', 'bypassPermissions'] as const) {
     expect(await decision(mode, sync)).toBe('ask')
     expect(await decision(mode, { action: 'list' })).toBe('ask')
+    const trace = { action: 'trace', subscriptionId: 'repo', generation: 1, head: 'f'.repeat(40) } as const
+    expect(await decision(mode, trace)).toBe('ask')
+    expect(await decision(mode, { ...trace, online: true }, ['GitHubIntelligence(trace)'])).toBe('deny')
+    expect(tool.isOpenWorld(trace)).toBe(false)
+    expect(tool.isOpenWorld({ ...trace, online: true })).toBe(true)
     expect(await decision(mode, { action: 'unfollow', subscriptionId: 'repo' })).toBe('ask')
     expect(await decision(mode, sync, ['GitHubIntelligence(sync)'])).toBe('deny')
     expect(await decision(mode, sync, [tool.name])).toBe('deny')

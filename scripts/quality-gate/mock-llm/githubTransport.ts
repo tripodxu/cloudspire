@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { getManagedFilePath, getManagedSettingsDropInDir } from '../../../src/utils/settings/managedPath'
-import { fixtureRuntime } from '../../../src/server/services/research/github/github.fixture'
+import { fixtureRuntime, installTraceFixture } from '../../../src/server/services/research/github/github.fixture'
 import { hostRuntime } from '../../../src/server/services/research/github/transport'
 
 // A temporary home alone does not isolate system-wide managed settings.
@@ -28,4 +28,9 @@ try {
   else process.env.CLAUDE_CODE_MANAGED_SETTINGS_PATH = original
 }
 
-Object.assign(hostRuntime, fixtureRuntime().runtime)
+const { runtime, state } = fixtureRuntime()
+installTraceFixture(state, new Map([
+  ['configs/model.yaml', 'analysis:\n  weight: 0.2\nforecast:\n  weight: 0.6\n'],
+  ['README.md', '# Verified version\nconfigs/model.yaml: forecast.weight = 0.5\n'],
+]))
+Object.assign(hostRuntime, runtime)
