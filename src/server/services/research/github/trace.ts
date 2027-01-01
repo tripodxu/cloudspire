@@ -10,11 +10,13 @@ import { counters, type GitHubConnection } from './transport.js'
 import type { Subscription } from './types.js'
 
 export type TraceInput = Extract<GitHubToolInput, { action: 'trace' }>
+type Recheck = 'same' | 'changed' | 'missing' | 'no-match' | 'not-checked' | 'partial' | 'limited' | 'stale' | 'access-failed'
 type Result = Partial<ReturnType<typeof inspectLines>> & {
   status: string; reason?: string; retryAt?: number
   repo?: string; repoId?: string; head?: string; generation?: number
   candidates?: string[]; next?: number; more?: boolean; mode?: 'cached' | 'pinned'
   documentationGap?: ReturnType<typeof failure>
+  recheck?: { source?: Recheck; readme?: Recheck }
   history?: { incomplete: boolean; sampled: number }
   run?: { status: string; verified: false; revision?: string }
 }
@@ -119,9 +121,23 @@ async function pinned(view: View, sub: Subscription, connection: GitHubConnectio
 
 function failure(error: unknown) {
   if (!(error instanceof SyncFailure)) throw error
-  const status = error.gap === 'rate' ? 'limited' : error.gap === 'drift' ? 'stale'
+  const status: Recheck = error.gap === 'rate' ? 'limited' : error.gap === 'drift' ? 'stale'
     : ['revoked', 'network', 'missing'].includes(error.gap) ? 'access-failed' : 'partial'
   return { status, reason: error.gap, ...(error.retryAt && { retryAt: error.retryAt }) }
+}
+
+// Keep the result for each previously cited side even when there is no
+// current excerpt to carry `previous`. Never copy an old anchor into a new tree.
+function recheck(input: TraceInput, source: Recheck, readme: Recheck = source) {
+  const prior = input.previous
+  if (!prior?.source && !prior?.readme) return {}
+  return { recheck: { ...(prior.source && { source }), ...(prior.readme && { readme }) } }
+}
+
+function current(excerpt: Result['source'], fallback: Recheck): Recheck {
+  if (!excerpt) return fallback
+  if (excerpt.previous === 'same' || excerpt.previous === 'changed') return excerpt.previous
+  return excerpt.status === 'no-match' ? 'no-match' : 'partial'
 }
 
 export async function traceSource(view: View, input: TraceInput, connection?: GitHubConnection): Promise<Result> {
@@ -132,10 +148,16 @@ export async function traceSource(view: View, input: TraceInput, connection?: Gi
   if (input.path && (!scoped(sub, input.path) || unsafe(input.path) || !sourcePath.test(input.path))) invalid()
   if (input.paper && !paperId(input.paper)) invalid()
   const project = sub.target.kind === 'project' ? paperId(sub.target.detail!) : undefined
-  if (input.generation !== sub.generation || (input.head && input.head !== sub.head)) return { status: 'stale' }
-  if (!input.head || !sub.head || !sub.repo || !sub.repoId) return { status: 'not-checked', reason: 'missing-head' }
+  if (input.generation !== sub.generation || (input.head && input.head !== sub.head)) {
+    return { status: 'stale', ...recheck(input, 'stale') }
+  }
+  if (!input.head || !sub.head || !sub.repo || !sub.repoId) {
+    return { status: 'not-checked', reason: 'missing-head', ...recheck(input, 'not-checked') }
+  }
   if (input.online && (!connection || connection.private || connection.host !== view.store.identity.host ||
-      view.store.identity.visibility !== 'public')) return { status: 'not-checked', reason: 'public-access-required' }
+      view.store.identity.visibility !== 'public')) {
+    return { status: 'not-checked', reason: 'public-access-required', ...recheck(input, 'not-checked') }
+  }
 
   const { head, repo, repoId, generation } = sub
   const page = await commitHistory(view, { subscriptionId: sub.id, generation, page: 1, online: false })
@@ -156,7 +178,18 @@ export async function traceSource(view: View, input: TraceInput, connection?: Gi
     const readme = markdown.find(p => !p.includes('/')) ??
       markdown.find(p => path?.startsWith(p.slice(0, p.lastIndexOf('/') + 1))) ??
       markdown.find(p => /^(?:docs|\.github)\/[^/]+$/.test(p))
-    const file = path ? await index.read(path) : undefined
+    let file: TraceFile | undefined, sourceGap: ReturnType<typeof failure> | undefined
+    if (path) {
+      try { file = await index.read(path) } catch (error) {
+        view.guard()
+        sourceGap = failure(error)
+        // Only a local failure to validate one file leaves the other
+        // eligible. Do not continue past a transport or authority failure.
+        if (!input.previous?.readme || !['redacted', 'malformed', 'partial'].includes(sourceGap.reason)) {
+          return { ...meta, ...sourceGap, ...recheck(input, sourceGap.status, 'not-checked') }
+        }
+      }
+    }
     let doc: TraceFile | undefined, missing: ReturnType<typeof failure> | undefined
     if (readme) {
       try { doc = await index.read(readme) } catch (error) {
@@ -168,12 +201,15 @@ export async function traceSource(view: View, input: TraceInput, connection?: Gi
     const { host } = view.store.identity
     const identity = hash(host, repoId, sub.id, sub.target)
     const lines = inspectLines('https://' + host + '/' + repo + '/blob/' + head, identity, input, file, doc, project)
+    const absent = !input.online ? 'not-checked' : index.incomplete ? 'partial' : 'missing'
     const status = lines.source?.status === 'located' ? 'ok' : lines.source?.status ??
       (!input.online || !path && candidates.length ? 'not-read' : index.incomplete ? 'partial' : 'no-match')
     return {
       ...meta, mode: input.online ? 'pinned' : 'cached',
       candidates: candidates.slice(offset, offset + 12), next, more: next !== undefined || index.incomplete,
-      ...lines, ...(missing && { documentationGap: missing }), status,
+      ...lines, ...(missing && { documentationGap: missing }), status, ...sourceGap,
+      ...recheck(input, current(lines.source, sourceGap?.status ?? (path ? absent : 'not-checked')),
+        current(lines.readme, missing?.status ?? absent)),
       run: {
         status: !input.runRevision ? 'unreported' : input.runRevision === head ? 'declared-match' : 'version-conflict',
         verified: false, revision: input.runRevision,
@@ -181,6 +217,7 @@ export async function traceSource(view: View, input: TraceInput, connection?: Gi
     }
   } catch (error) {
     view.guard()
-    return { ...meta, ...failure(error) }
+    const gap = failure(error)
+    return { ...meta, ...gap, ...recheck(input, gap.status) }
   }
 }

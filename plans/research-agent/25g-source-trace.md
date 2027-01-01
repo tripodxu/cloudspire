@@ -14,6 +14,8 @@ Agent 从 `list` 取订阅的 `id`、`generation` 和完整 `head`，按需调�
 4. 运行记录缺失时返回 `unreported`，同提交为 `declared-match`，不同提交为 `version-conflict`。三者都保留 `verified: false`。没有运行日志与产物核验，不能宣称实验使用了此配置。
 5. 同步后再次用新版本和上轮的 `previous.source`、`previous.readme` 指纹检索。对同一问题重新核对两处引文，分别报告未变、已变或不可用。参数定位时仅平移行号不会撤销证据。按新链接引用，重新检查受影响的结论。指纹不覆盖文件其余部分，也不会自动改写旧报告。
 
+返回中的 `recheck.source` 与 `recheck.readme` 只列有旧指纹的一侧或两侧。只有 `same` 能沿用相应的证据，`changed` 要重审差异。完整在线目录确认为缺文件时为 `missing`，能读但没有对应项时为 `no-match`。本轮没有核对、目录不全、权限或网络失败、限流、订阅过期分别为 `not-checked`、`partial`、`access-failed`、`limited`、`stale`。发生限流后不继续取另一份文件。配置已不可解析时，哪怕文本行还在，也不能再拿它证明参数值。旧版参数指纹首次跨版本核验时需要重新确认。
+
 ## 证据边界
 
 [版本与访问校验](../../src/server/services/research/github/trace.ts) 复用已授权会话、网络读取预算和[本地提交历史](../../src/server/services/research/github/history.ts)。默认只取同一仓库、同一提交、同一路径的完整缓存快照。补丁只能提供候选文件名。私有会话仍遵守既有身份复核要求，新增在线源码读取限已授权公开仓库且须明确请求。

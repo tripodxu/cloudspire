@@ -171,8 +171,11 @@ test('incomplete documentation and revision disagreements leave current implemen
     files.set('README.md', readme)
     state.override = url => url.pathname.endsWith('/git/blobs/' + blob(readme).sha)
       ? new Response(null, { status: 429 }) : remote(url)
-    const result = await trace()
-    expect(result).toMatchObject({ status: 'ok', source: { status: 'located' }, documentationGap: { status: 'limited' } })
+    const result = await trace({ previous: { source: first.source!.fingerprint, readme: first.readme!.fingerprint } })
+    expect(result).toMatchObject({
+      status: 'ok', source: { status: 'located' }, documentationGap: { status: 'limited' },
+      recheck: { source: 'same', readme: 'limited' },
+    })
     expect(result.readme).toBeUndefined()
   } finally { store.close() }
 })
@@ -191,6 +194,86 @@ test('ambiguous preprint versions and disappeared settings do not carry forward 
       comparison: { status: 'unresolved' }, paper: { status: 'version-unconfirmed', candidates: [
         { id: 'arXiv:2407.01234v1' }, { id: paper },
       ] },
+    })
+  } finally { store.close() }
+})
+
+test('withdraws disappeared files independently without treating an incomplete tree or missing cache as a deletion', async () => {
+  const { store, trace, files, state, remote, sync } = await fixture()
+  try {
+    const first = await trace()
+    const previous = { source: first.source!.fingerprint, readme: first.readme!.fingerprint }
+    state.head = 'c'.repeat(40)
+    state.override = undefined
+    state.time += 10_000
+    await sync()
+    state.override = remote
+    files.delete(path)
+    const deleted = await trace({ previous })
+    expect(deleted).toMatchObject({
+      status: 'no-match', recheck: { source: 'missing', readme: 'same' }, comparison: { status: 'unresolved' },
+    })
+    expect(deleted.source).toBeUndefined()
+    expect(JSON.stringify(deleted)).not.toContain('0.01')
+    files.set(path, 'train:\n  rate: 0.12\n')
+    files.delete('README.md')
+    const revised = await trace({ previous })
+    expect(revised).toMatchObject({
+      status: 'ok', recheck: { source: 'changed', readme: 'missing' }, paper: { status: 'not-read' },
+    })
+    expect(revised.readme).toBeUndefined()
+    state.override = url => url.pathname.includes('/git/trees/') ? Response.json({ sha: tree, truncated: true, tree: [] }) : remote(url)
+    expect(await trace({ previous })).toMatchObject({ recheck: { source: 'partial', readme: 'partial' } })
+    state.requests.length = 0
+    const cached = await trace({ previous: { source: previous.source }, online: false })
+    expect(cached.recheck).toEqual({ source: 'not-checked' })
+    expect(await trace({ previous, head })).toMatchObject({ recheck: { source: 'stale', readme: 'stale' } })
+    expect(state.requests).toHaveLength(0)
+  } finally { store.close() }
+})
+
+test('a rejected blob cannot erase the other recheck or trigger a further request after throttling', async () => {
+  const { store, trace, files, state, remote } = await fixture()
+  try {
+    const first = await trace()
+    const previous = { source: first.source!.fingerprint, readme: first.readme!.fingerprint }
+    files.set(path, yaml + '# Bearer private_content')
+    const blocked = await trace({ previous })
+    expect(blocked).toMatchObject({
+      status: 'partial', reason: 'redacted', recheck: { source: 'partial', readme: 'same' },
+      comparison: { status: 'unresolved' },
+    })
+    expect(blocked.source).toBeUndefined()
+    expect(JSON.stringify(blocked)).not.toContain('private_content')
+    files.set(path, yaml)
+    state.requests.length = 0
+    state.override = url => url.pathname.endsWith('/git/blobs/' + blob(yaml).sha)
+      ? new Response(null, { status: 429, headers: { 'Retry-After': '60' } }) : remote(url)
+    const failed = await trace({ previous })
+    expect(failed).toMatchObject({
+      status: 'limited', retryAt: state.time + 60_000, recheck: { source: 'limited', readme: 'not-checked' },
+    })
+    expect(failed.readme).toBeUndefined()
+    expect(state.requests).toHaveLength(4)
+    expect((await trace({ previous })).status).toBe('limited')
+    expect(state.requests).toHaveLength(4)
+  } finally { store.close() }
+})
+
+test('when a key loses its unambiguous setting the same text cannot renew a configuration citation', async () => {
+  const { store, trace, files } = await fixture()
+  try {
+    files.set(path, 'rate: 0.01\n')
+    files.set('README.md', path + ': rate = 0.05')
+    const first = await trace({ parameter: 'rate' })
+    expect(first.source?.match).toBe('config')
+    files.set(path, 'rate: 0.01\ninvalid: [\n')
+    const result = await trace({ parameter: 'rate', previous: {
+      source: first.source!.fingerprint, readme: first.readme!.fingerprint,
+    } })
+    expect(result).toMatchObject({
+      source: { match: 'term', previous: 'changed' }, comparison: { status: 'unresolved' },
+      recheck: { source: 'changed', readme: 'same' },
     })
   } finally { store.close() }
 })

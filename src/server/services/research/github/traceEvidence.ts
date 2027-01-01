@@ -87,7 +87,10 @@ function excerpts(root: string, identity: string, file: TraceFile | undefined,
     if (!key || line || parsed) break
   }
   const status = incomplete ? 'partial' : anchors.length ? 'located' : 'no-match'
-  const fingerprint = status === 'located' ? hash(identity, kind, path, key, line, anchors.map(item => item.text)) : undefined
+  // The same line in a broken configuration is now a text hit, not a
+  // verified value. Preserve line-move tolerance while binding that distinction.
+  const focus = kind === 'source' && key ? [key, parsed ? 'config' : 'term', parsed?.value] : key
+  const fingerprint = status === 'located' ? hash(identity, kind, path, focus, line, anchors.map(item => item.text)) : undefined
   const prior = input.previous?.[kind]
   return {
     status, path, anchors, blob, eventRevision, fingerprint,
