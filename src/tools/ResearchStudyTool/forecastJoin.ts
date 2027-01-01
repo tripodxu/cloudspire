@@ -1,8 +1,8 @@
-import { missing, observationNumber, table, type TableSample } from './columns.js'
+import { table, type TableSample } from './columns.js'
 import { decisionKey, forecastClockRole, sourceTime } from './measurementKeys.js'
 import type { MeasurementSpec } from './measurements.js'
-import { seriesDimension } from './seriesDimension.js'
 import { usable, type StudySource, type StudySources } from './sources.js'
+import { spatialColumn, spatialRows } from './spatialRows.js'
 import { TimeCoverageError } from './timeAxis.js'
 
 type Columns = NonNullable<TableSample['columns']>
@@ -22,31 +22,10 @@ function role(field: string, value: string): Role | undefined {
   return forecastClockRole(name)
 }
 
-const spatialName = (key: string) => key.toLowerCase().replace(/[ _-]/g, '')
-const latitude = (key: string) => /^(?:lat|latitude|纬度|緯度)$/u.test(spatialName(key))
-const longitude = (key: string) => /^(?:lon|longitude|经度|經度)$/u.test(spatialName(key))
-const cell = (key: string) => /^(?:(?:grid)?cell|grid)(?:id|index|no)?$/u.test(spatialName(key))
-
-// Supplemental coordinates must match, but cannot make a duplicated station
-// or cell look unique. Never coerce a station identifier to a number.
-function spatialIdentity(keys: string[], field: Field) {
-  if (field.space?.support === 'station') {
-    const station = keys.find(key => seriesDimension(key) === 'site' && !/name|名/iu.test(key))
-    if (station) return [station]
-  }
-  if (field.space?.support === 'grid') {
-    const id = keys.find(cell)
-    if (id) return [id]
-    const lat = keys.find(latitude), lon = keys.find(longitude)
-    if (lat && lon) return [lat, lon]
-  }
-  throw new TimeCoverageError('Use a common station ID or grid cell key. A station name alone cannot align observations.')
-}
-
 const clocks = { issued: 'init_time', available: 'available_at', inputs: 'inputs_available_at',
   revision: 'revised_at', lead: 'lead_hours', start: 'window_start' } as const
 
-function readProduct(source: StudySource, value: string, field: Field, keys: string[], identity: string[],
+function readProduct(source: StudySource, value: string, field: Field, keys: string[],
   alias: string, extra: string[] = []) {
   const { fields, records, cells } = table(source.text, [value, ...keys, ...extra])
   const forecast = field.kind === 'forecast'
@@ -57,7 +36,7 @@ function readProduct(source: StudySource, value: string, field: Field, keys: str
       requireCoverage(!index.has(key) && ![value, ...keys, ...extra].includes(name),
         'Use distinct, unambiguous source columns for units, decision and forecast clocks.')
       index.set(key, i)
-    } else if (seriesDimension(name) || latitude(name) || longitude(name) || cell(name)) {
+    } else if (spatialColumn(name)) {
       requireCoverage(keys.includes(name), 'Include all station, cell, location and level identifiers in the common keys.')
     }
   }
@@ -72,32 +51,12 @@ function readProduct(source: StudySource, value: string, field: Field, keys: str
   const retained = forecast ? Object.entries(clocks).filter(([key]) => index.has(key as Clock)) : []
   const columns = [alias, ...extra, ...retained.map(([, name]) => alias + '_' + name)]
   const measurement = [value, ...extra].map(name => fields.indexOf(name))
-  const keyIndices = keys.map(name => fields.indexOf(name))
-  const unique = identity.map(name => fields.indexOf(name))
-  const lat = fields.findIndex(latitude), lon = fields.findIndex(longitude)
-  const seen = new Set<string>(), locations = new Set<string>()
+  const identify = spatialRows(fields, keys, field.space, 'join')
   const rows = new Map<string, { ordinal: number, keys: string[], valid: string, decision?: string, values: string[] }>()
   for (const [i, row] of records.entries()) {
     const parts = cells(row)
     const get = (key: Role) => parts[index.get(key)!]?.trim()
-    const labels = keyIndices.map(n => parts[n]!.trim())
-    const id = JSON.stringify(unique.map(n => parts[n]!.trim()))
-    requireCoverage(!labels.some(missing) && !seen.has(id), 'Missing or duplicate station or cell in a forecast comparison.')
-    seen.add(id)
-    if (lat >= 0 && lon >= 0) {
-      const y = observationNumber(parts[lat]!), x = observationNumber(parts[lon]!)
-      const west = field.space?.longitude === '0..360' ? 0 : -180
-      const east = field.space?.longitude === '-180..180' ? 180 : 360
-      requireCoverage(y !== null && x !== null && Math.abs(y) <= 90 && x >= west && x <= east,
-        'Check the latitude and longitude ranges of the selected rows.')
-      // Check duplicated cells, including the longitude seam, without
-      // silently rounding two source labels into a cross-file match.
-      const location = JSON.stringify([y, x < 0 ? x + 360 : x === 360 ? 0 : x])
-      if (field.space?.support === 'grid') {
-        requireCoverage(!locations.has(location), 'Duplicate coordinates on this grid. Check the longitude seam.')
-        locations.add(location)
-      }
-    }
+    const labels = identify(parts)
     requireCoverage(get('unit') === field.unit && (!index.has('variable') || get('variable') === field.variable) &&
       (!index.has('statistic') || get('statistic') === field.statistic),
     'Match the physical variable, statistic and exact source units before joining forecasts.')
@@ -131,12 +90,11 @@ export function joinForecasts(reference: StudySource, ids: { estimate: string, b
     right.kind === 'forecast' && left.unit === right.unit && left.statistic === right.statistic &&
     (left.statistic !== 'instant' || !left.start || sourceTime(left.start) === sourceTime(left.end)),
   'Use observations or analyses, two forecasts and spatial keys for one verification window in the same unit.')
-  const identity = spatialIdentity(keys, left)
   const columns = { ...selected, reference: '__reference', estimate: '__estimate', baseline: '__baseline' }
   const extras = [...quality ? [quality.column] : [], ...cellArea ? [cellArea] : []]
-  const refs = readProduct(reference, selected.reference, left, keys, identity, columns.reference, extras)
-  const model = readProduct(estimate, selected.estimate, right, keys, identity, columns.estimate)
-  const control = readProduct(baseline, selected.baseline, right, keys, identity, columns.baseline)
+  const refs = readProduct(reference, selected.reference, left, keys, columns.reference, extras)
+  const model = readProduct(estimate, selected.estimate, right, keys, columns.estimate)
+  const control = readProduct(baseline, selected.baseline, right, keys, columns.baseline)
   requireCoverage(refs.rows.size && refs.rows.size === model.rows.size && refs.rows.size === control.rows.size,
     'Use the same complete set of stations or cells in the three sources. No extra or absent rows can be dropped.')
   const line = (values: string[]) => {

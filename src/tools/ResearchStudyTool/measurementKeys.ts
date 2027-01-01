@@ -1,6 +1,7 @@
 import { table, type TableSample } from './columns.js'
 import type { MeasurementSpec } from './measurements.js'
 import { seriesDimension } from './seriesDimension.js'
+import { spatialRows } from './spatialRows.js'
 import { knownInstant, type TimeAxis } from './timeAxis.js'
 
 // Only give a clock a role when the selected key actually names it.
@@ -113,8 +114,11 @@ export function gridWindow(text: string, columns: Columns, pair: MeasurementSpec
   if (!columns.keys?.length || columns.keys.some(temporal) || temporal(columns.cellArea!)) {
     return { issue: 'Use only spatial cell keys and a separate area column. Keep clocks outside the cell identity.' }
   }
-  const valid = table(text).fields.filter(key => clockRole(key) === 'valid')
+  const { fields, records, cells } = table(text, columns.keys)
+  const valid = fields.filter(key => clockRole(key) === 'valid')
   if (valid.length !== 1) return { issue: 'Supply one common valid_time column for this grid window.' }
+  const check = spatialRows(fields, columns.keys, left.space, 'table')
+  for (const row of records) check(cells(row))
   return { validTime: valid[0]! }
 }
 

@@ -2713,6 +2713,47 @@ test('separate forecasts carry each observed cell area and refuse duplicate coor
   }
 })
 
+test('a repeated grid seam cannot turn a negative area skill into an apparent improvement', () => {
+  function score(duplicate?: string, signed = false) {
+    const s = session()
+    s.run(plan)
+    const { input } = gridCase(s)
+    const { left, right } = input.comparison
+    const rows = [signed ? '10,-180,0,0,2.25,1' : '10,0,0,0,2.25,1', '10,5,0,3,0,1']
+    if (duplicate) rows.push(duplicate + ',0,0,2.25,1')
+    const csv = ['valid_time,lat,lon,obs,model,control,area', ...rows.map(row => left.end + ',' + row)].join('\n')
+    const coverage = { valid: rows.length, expected: rows.length }
+    const space = signed ? { ...left.space, longitude: '-180..180' } : left.space
+    return s.run({ ...input, source: s.readTable('seam', csv), columns: { ...gridColumns, keys: ['lat', 'lon'] },
+      comparison: { left: { ...left, coverage, space }, right: { ...right, coverage, space } } })
+  }
+  expect(score()).toMatchObject({ status: 'computed', statistics: { byArea: { mseSkill: -7 / 9 } } })
+  expect(score(undefined, true).status).toBe('computed')
+  expect(score('10,180', true).status).toBe('revise')
+  for (const extra of ['10,360', '10.0,-0', '91,10', '10,-1']) {
+    const result = score(extra)
+    expect(result.status).toBe('revise')
+    expect(result).not.toHaveProperty('statistics')
+  }
+})
+
+test('a distinct label, ensemble member or vertical layer cannot conceal a repeated horizontal cell', () => {
+  function score(keys: string[], a: string, b: string, selected = keys) {
+    const s = session()
+    s.run(plan)
+    const { csv, input } = gridCase(s)
+    const table = csv.replace('cell,', keys.join(',') + ',').replace('\nA,', '\n' + a + ',').replace('\nB,', '\n' + b + ',')
+    return s.run({ ...input, source: s.readTable('cells', table), columns: { ...gridColumns, keys: selected } })
+  }
+  expect(score(['cell', 'lat', 'lon'], 'A,0,5', 'B,0.0,5.0', ['cell']).status).toBe('revise')
+  expect(score(['cell', 'member'], 'A,1', 'A,2').status).toBe('revise')
+  expect(score(['cell', 'height'], 'A,10', 'A,20').status).toBe('revise')
+  expect(score(['cell', 'height'], 'A,10', 'B,10').status).toBe('computed')
+  expect(score(['region', 'cell'], 'E,1', 'W,1').status).toBe('computed')
+  expect(score(['region', 'cell', 'lat', 'lon'], 'E,1,20,0', 'W,1,20,360').status).toBe('revise')
+  expect(score(['region', 'i', 'j', 'height'], 'E,1,2,10', 'W,1,2,10').status).toBe('computed')
+})
+
 test('listed area skill warns of a ranking reversal and keeps the metric through replay', () => {
   const s = session()
   s.run(plan)
