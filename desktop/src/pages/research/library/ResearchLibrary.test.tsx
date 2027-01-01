@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectionSignal } from '@/api/connectionScope'
 import type { Selection, LibraryGrant } from '@/components/research/library/libraryApi'
 import { translate } from '@/i18n/catalog'
+import { getSelectionScope } from '@/stores/selectionScope'
 import ResearchLibrary from './ResearchLibrary'
 
 type Session = { id: string; workDir: string; title: string; workDirExists?: boolean; archived?: boolean }
@@ -51,7 +52,8 @@ vi.mock('@/pages/research/library/LibraryWorkspace', () => ({
       {onBack && <button onClick={onBack}>Back to composer</button>}
       {onUseSelection && <button onClick={() => onUseSelection(selection('beta'))}>Stage selection</button>}
       <button onClick={() => onSelection?.(selection('alpha'))}>Clear sharing</button>
-      {onChat && <button onClick={() => onChat({ ...selection('alpha'), chatId: 'paired-chat' })}>Pair chat</button>}
+      {onChat && <button onClick={() => onChat({ ...selection('alpha'), chatId: 'paired-chat', paperScope: crypto.randomUUID(),
+        picks: [{ id: 'p', sourceId: 'p', revision: 'rev' }] })}>Pair chat</button>}
     </div>
   ),
 }))
@@ -380,6 +382,7 @@ describe('ResearchLibrary lifetime', () => {
     const signal = await activate()
     fireEvent.click(button('Pair chat'))
     expect(host.openTab).toHaveBeenCalledExactlyOnceWith('paired-chat', translate('en', 'research.library.chat'), 'session')
+    expect(getSelectionScope('paired-chat')).toMatchObject({ ownerId: 'alpha', active: true, count: 1 })
     rerender(page(false, 'paired-chat'))
     expect(screen.queryByTestId('workspace')).toBeNull()
     expect(host.close).not.toHaveBeenCalled()
@@ -403,6 +406,7 @@ describe('ResearchLibrary lifetime', () => {
     rerender(page(false, 'paired-chat'))
     rerender(page(true, 'paired-chat'))
     fireEvent.click(button('Clear sharing'))
+    expect(getSelectionScope('paired-chat')?.active).toBe(false)
     rerender(page(false, 'paired-chat'))
     await waitFor(() => expect(host.close).toHaveBeenCalledExactlyOnceWith(selection('alpha'), base, 'close-1'))
     expect(signal.aborted).toBe(true)

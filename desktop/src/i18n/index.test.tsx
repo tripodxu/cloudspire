@@ -34,6 +34,13 @@ describe('useTranslation', () => {
     expect(result.current).not.toBe(initial)
   })
 
+  it('keeps a reviewed Chinese question in its own language without changing the UI locale', () => {
+    useSettingsStore.setState({ locale: 'en' })
+    const { result } = renderHook(() => [useTranslation('zh'), useTranslation()])
+    expect(result.current[0]!('research.library.chat')).toBe(zh['research.library.chat'])
+    expect(result.current[1]!('research.library.chat')).toBe(en['research.library.chat'])
+  })
+
   it('resolves every registered locale to its own translation', () => {
     expect(translate('en', 'common.save')).toBe('Save')
     expect(translate('zh', 'common.save')).toBe('保存')

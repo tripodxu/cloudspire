@@ -1,6 +1,7 @@
 import '@/components/research/library/abortSignalAny.testHelpers'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { getSelectionScope } from '@/stores/selectionScope'
 import { getBaseUrl } from '@/api/client'
 import { connectionSignal } from '@/api/connectionScope'
 import { sessionsApi } from '@/api/sessions'
@@ -28,7 +29,9 @@ const paired: library.Selection = {
 const target = { ...session, id: 'paired', messageCount: 0 }
 const tabs = () => useTabStore.getState()
 
+let sequence = 0
 function setup() {
+  paired.paperScope = 'round-' + ++sequence
   window.desktopHost = { ...browserHost, kind: 'electron', isDesktop: true }
   useSessionStore.setState({ sessions: [session, target] })
   useServerConnectionStore.setState({ activeMode: 'local', switching: false })
@@ -37,7 +40,7 @@ function setup() {
   const watch = deferred<void>()
   const state = vi.fn().mockResolvedValue(paired)
   const chat = vi.fn().mockResolvedValue(paired)
-  const initial = { ...paired, chatId: undefined }
+  const initial = { ...paired, chatId: undefined, paperScope: undefined }
   const open = vi.spyOn(library, 'openLibrary').mockResolvedValue({
     base: getBaseUrl(), state: { ...initial, owner: connectionSignal(), selectionRevision: 'global' },
   })
@@ -68,6 +71,9 @@ it.each(['lost socket', 'target revoked'])('drops the reader on %s even if the o
   const listen = vi.spyOn(wsManager, 'onMessage').mockReturnValue(detach)
   await openPairedChat(paired, lease.api.signal, 'Reader')
   owner.abort()
+  expect(getSelectionScope('paired')).toEqual({
+    active: true, ownerId: 'owner', count: 1, paperScope: paired.paperScope,
+  })
   useChatStore.getState().queueComposerPrefill('paired', { text: 'Check the legend', mode: 'replace' },
     { restoreMissingSession: true })
   expect(useChatStore.getState().sessions.paired?.composerPrefill?.text).toBe('Check the legend')
@@ -77,6 +83,7 @@ it.each(['lost socket', 'target revoked'])('drops the reader on %s even if the o
   expect(listen).toHaveBeenCalledWith('paired', expect.any(Function))
   const receive = listen.mock.calls[0]![1]
   receive({ type: 'system_notification', subtype: 'unrelated' })
+  receive({ type: 'system_notification', subtype: 'paper_library_revoked', paperScope: 'older' })
   expect(close).not.toHaveBeenCalled()
   if (action === 'lost socket') {
     useChatStore.setState({ sessions: { paired: { ...fresh, connectionState: 'reconnecting' } } })
@@ -85,6 +92,7 @@ it.each(['lost socket', 'target revoked'])('drops the reader on %s even if the o
   }
   expect(close).toHaveBeenCalledOnce()
   expect(detach).toHaveBeenCalledOnce()
+  expect(getSelectionScope('paired')?.active).toBe(false)
 })
 
 it('keeps the reviewed automatic library live across the tab handoff only after explicit consent', async () => {
@@ -134,11 +142,12 @@ it.each(['switch', 'close owner', 'close chat', 'archive', 'disconnect', 'revoke
     if (action === 'disconnect') useServerConnectionStore.setState({ switching: true })
     if (action === 'revoke') watch.resolve()
     await waitFor(() => expect(close).toHaveBeenCalledOnce())
+    expect(getSelectionScope('paired')?.active).toBe(false)
     expect(open).toHaveBeenCalledOnce()
   },
 )
 
-it.each(['chat', 'revision', 'edition', 'focus', 'owner', 'workspace'])(
+it.each(['chat', 'binding', 'revision', 'edition', 'focus', 'owner', 'workspace'])(
   'never opens from a stale %s and releases the extra reader', async change => {
     const { state, close } = setup()
     const owner = new AbortController()
@@ -156,6 +165,7 @@ it.each(['chat', 'revision', 'edition', 'focus', 'owner', 'workspace'])(
     pending.resolve({
       ...paired,
       ...(change === 'chat' && { chatId: 'other' }),
+      ...(change === 'binding' && { paperScope: 'another' }),
       ...(change === 'revision' && { revision: 'r2' }),
       ...(change === 'edition' && { picks: [{ ...pick('alpha'), sourceRevision: 'other' }] }),
     })

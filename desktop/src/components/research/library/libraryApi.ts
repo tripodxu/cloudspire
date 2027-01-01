@@ -23,7 +23,7 @@ export type Detail = Paper & {
 export type Catalog = { records: Entry[]; previous?: number; next?: number; incomplete: boolean; indexed: boolean; total: number }
 export type Selection = {
   sessionId: string; revision: string; version: 1; selection: ResearchSelection
-  available: string[]; picks: SourceSelection[]; chatId?: string
+  available: string[]; picks: SourceSelection[]; chatId?: string; paperScope?: string
 }
 export type Anchor = {
   page: number; paragraph: number; section: string; method?: 'ocr' | 'text'; minOcrConfidence?: number; pageWidth?: number; pageHeight?: number
@@ -77,7 +77,7 @@ function validate(state: Selection, sessionId: string, enabled?: boolean) {
   if (state?.version !== 1 || state.sessionId !== sessionId || state.selection?.version !== 1 ||
       typeof state.selection.papers !== 'boolean' || !validId(state.revision) ||
       resolveResearchSelection(state.selection).papers !== state.selection.papers ||
-      state.chatId !== undefined && !validId(state.chatId) ||
+      (state.chatId === undefined ? state.paperScope !== undefined : !validId(state.chatId) || !validId(state.paperScope)) ||
       !Array.isArray(state.available) || !state.available.includes('papers') || !Array.isArray(state.picks) ||
       state.picks.length > 64 || state.picks.some(p => !validId(p?.id) || !validId(p?.sourceId) || !validId(p?.revision) ||
         (p.id === p.sourceId ? p.sourceRevision !== undefined : !validId(p.sourceRevision))) ||
@@ -131,8 +131,8 @@ export function localLibraryAvailable(base = getBaseUrl()) {
 export type LibraryGrant = Selection & { selectionRevision: string; owner: AbortSignal }
 
 function paperSelection(raw: SelectionState & Selection, id: string, enabled?: boolean) {
-  const { version, sessionId, selection, available, picks, chatId, moduleRevisions } = raw
-  return validate({ version, sessionId, selection, available, picks, chatId, revision: moduleRevisions.papers }, id, enabled)
+  const { version, sessionId, selection, available, picks, chatId, paperScope, moduleRevisions } = raw
+  return validate({ version, sessionId, selection, available, picks, chatId, paperScope, revision: moduleRevisions.papers }, id, enabled)
 }
 
 export async function openLibrary(sessionId: string, signal: AbortSignal) {

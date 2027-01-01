@@ -1,4 +1,6 @@
 import { AgentProfileControl, type AgentProfileControlHandle } from '@/components/chat/AgentProfileControl'
+import { getSelectionScope, useSelectionScope } from '@/stores/selectionScope'
+import { isSelectionQuestion } from '@/lib/selectionQuestion'
 import { useResearchComposer } from '@/pages/research/assistant/useResearchComposer'
 import { planResearch } from '@/pages/research/assistant/intent'
 import { withResearchGuidance } from '@/lib/researchRequest'
@@ -16,7 +18,7 @@ import { pendingMemoryChange, watchMemoryWrites } from '@/api/sessionMemoryChang
 import { useState, useRef, useEffect, useCallback, useMemo, useId, useContext, useSyncExternalStore } from 'react'
 import { SwiftMode } from '@/components/layout/workspaceMode'
 import { useShallow } from 'zustand/react/shallow'
-import { ArrowUp, CornerDownRight, Cpu, Feather, Gauge, Pencil, Plus, ShieldCheck, Square, Trash2 } from 'lucide-react'
+import { ArrowUp, BookOpen, CornerDownRight, Cpu, Feather, Gauge, Pencil, Plus, ShieldCheck, Square, Trash2 } from 'lucide-react'
 import { useDismissable } from '@/hooks/useDismissable'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -214,7 +216,6 @@ function insertComposerTokenAtRange(value: string, start: number, end: number, t
 }
 
 export function ChatInput({ variant = 'default', compact = false, sessionId, visible = true }: ChatInputProps) {
-  const t = useTranslation()
   const isMobileComposer = useMobileViewport() && !isDesktopRuntime()
   const swift = useContext(SwiftMode) && !isMobileComposer && !compact
   // The shell, not the panel inside it: the panel's own `max-w` changes with
@@ -309,6 +310,11 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   })))
   const selectedTabId = useTabStore((s) => s.activeTabId)
   const activeTabId = sessionId ?? selectedTabId
+  const paper = useSelectionScope(activeTabId)
+  const t = useTranslation(paper?.language)
+  const source = useSessionStore(state => paper && !paper.active
+    ? state.sessions.find(item => item.id === paper.ownerId && !item.archived)
+    : undefined)
   const savingMemory = useSyncExternalStore(watchMemoryWrites, () =>
     !!activeTabId && !!pendingMemoryChange(activeTabId))
   currentChatRef.current = activeTabId
@@ -319,6 +325,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     const cur = activeTabId ? s.sessions[activeTabId] : undefined
     if (!cur) return undefined
     return {
+      paperConnected: !paper || cur.connectionState === 'connected',
       repositoryLaunchDraft: cur.repositoryLaunchDraft,
       warmOnInput: cur.warmOnInput,
       chatState: cur.chatState,
@@ -546,7 +553,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const hasWorkspaceReferences = !isMemberSession && workspaceReferences.length > 0
   const isHeroComposer = variant === 'hero' && !isMemberSession && !compact
   const resolvedWorkDir = activeSession?.workDir || gitInfo?.workDir || undefined
-  const showLaunchControls = !isMemberSession && !sideChat && messageCount === 0
+  const showLaunchControls = !paper && !isMemberSession && !sideChat && messageCount === 0
   const clearGeneration = sessionState?.clearGeneration ?? 0
   const agentTeamScopeKey = activeTabId ? formatAgentTeamScopeKey(activeTabId, clearGeneration) : '__none__'
   const isConfirmedEmptySession = Boolean(
@@ -559,6 +566,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const isEmptyNewSession = Boolean(
     activeTabId &&
     listedSession &&
+    !paper &&
     !isMemberSession &&
     !sideChat &&
     isConfirmedEmptySession &&
@@ -568,7 +576,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   )
   const applyPrefillAgentTeamRef = useRef<((armed: boolean, scopeKey?: string) => void) | null>(null)
   const transferAgentTeamScopeRef = useRef<((fromKey: string, toKey: string) => void) | null>(null)
-  const sideChatAvailable = !isLean && (Boolean(sideChat) || messageCount > 0)
+  const sideChatAvailable = !paper && !isLean && (Boolean(sideChat) || messageCount > 0)
   // `useCompactControls` is about room, so it asks the column how wide it is —
   // never "is a side panel open". Until a measurement lands (jsdom, first
   // paint) it defers to the caller's `compact`, which keeps the
@@ -578,7 +586,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const useCompactControls = isMobileComposer || !fitsAtLeast(TOOLBAR_LOCATION_MIN_WIDTH)
   const activeLaunchWorkDir = showLaunchControls ? (launchWorkDir || resolvedWorkDir || '') : (resolvedWorkDir || '')
   const research = useResearchComposer({
-    eligible: !!activeTabId && !!listedSession && !listedSession.archived && !isWorkspaceMissing &&
+    eligible: !paper && !!activeTabId && !!listedSession && !listedSession.archived && !isWorkspaceMissing &&
       !isMemberSession && !sideChat && !isLean && !isAntigravity && !activeTabId.startsWith('__'),
     sessionId: activeTabId, generation: String(clearGeneration), workDir: activeLaunchWorkDir,
     visible, runtime: runtimeSelection, compact: useCompactControls,
@@ -592,7 +600,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     projectPath: activeLaunchWorkDir || resolvedWorkDir || null,
     projectRoot: activeSession?.projectRoot ?? null,
     sessionEntries: sessionPromptHistoryEntries,
-    includeProjectHistory: !isMemberSession,
+    includeProjectHistory: !paper && !isMemberSession,
     getCurrentDraft: () => ({ text: inputRef.current, mentions: mentionsRef.current }),
     applyEntry: (entry, cursor) => {
       const nextMentions = entry.mentions ?? []
@@ -627,7 +635,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     () => ({ text: inputRef.current, mentions: mentionsRef.current }),
     [],
   )
-  const protectDraft = research.protectDraft(input, attachments)
+  const protectDraft = !!paper || research.protectDraft(input, attachments)
   const promptOptimize = usePromptOptimize({
     sessionId: !isMemberSession ? (activeTabId ?? null) : null,
     disabled: protectDraft || composerDisabled || dictationLive || (showLaunchControls && !launchReady),
@@ -680,7 +688,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const pendingSlashUiAction = isAntigravity && !ANTIGRAVITY_HOST_UI_SLASH_COMMANDS.has(pendingSlashCommandName)
     ? null
     : rawPendingSlashUiAction
-  const canSubmit = !isWorkspaceMissing && !research.busy &&
+  const paperReady = !paper || paper.active && sessionState?.paperConnected
+  const canSubmit = !!paperReady && !isWorkspaceMissing && !research.busy &&
     !launchTransitioning &&
     !isPreparingTurn &&
     (!showLaunchControls || launchReady || !!pendingSlashUiAction) &&
@@ -1192,13 +1201,14 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }, [])
 
   const handleComposerChange = (text: string, nextMentions: ComposerMention[]) => {
-    if (sessionState?.warmOnInput && visible && !isMobileComposer &&
+    if (!paper && sessionState?.warmOnInput && visible && !isMobileComposer &&
         activeTabId && activeTabType === 'session' && !isMemberSession && text.trim()) {
       useChatStore.getState().prewarmOnInput(activeTabId)
     }
     promptHistory.resetHistory()
     promptOptimize.notifyDraftChanged()
     setComposerInput(text, nextMentions)
+    if (paper) return
     const cursorPos = composerRef.current?.getSelectionOffsets().start ?? text.length
     if (isMemberSession) {
       // A command typed here goes to the member's own CLI as is; files and
@@ -1434,11 +1444,23 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
   }, [activeTabId, replaceEmptySession, t])
 
+  // Keep reviewed questions on the restricted socket, including edits and
+  // queued follow-ups. Never turn file mentions into a different request.
+  function blockedPaperQuestion(text: string, extra = false) {
+    if (!paper) return false
+    if (!paperReady || !activeTabId || getSelectionScope(activeTabId) !== paper ||
+        !visible || useTabStore.getState().activeTabId !== activeTabId) return true
+    if (!extra && isSelectionQuestion(text)) return false
+    useUIStore.getState().addToast({ type: 'info', message: t('research.library.readingOnly') })
+    return true
+  }
+
   const handleSubmit = async () => {
     // Belt and braces: the composer is disabled too, but every send path (Enter,
     // slash-Enter, programmatic) funnels through here.
     if (questionPending || research.busy || (activeTabId && pendingMemoryChange(activeTabId))) return
     const text = input.trim()
+    if (blockedPaperQuestion(text, attachments.length > 0 || mentions.length > 0 || hasWorkspaceReferences)) return
     if (isLean && resolvedPermissionMode === 'plan') {
       useUIStore.getState().addToast({ type: 'info', message: t('agentProfile.planUnavailable') })
       return
@@ -1536,7 +1558,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       displayAttachments: visibleAttachmentPayload,
     } = buildComposerPayload(input, mentions, attachments, workspaceReferences)
     const researchSources = [...attachments, ...attachmentPayload.slice(attachments.length)]
-    const route = research.plan(serializedText, researchSources, allSlashCommands, mentionDraft)
+    const route = paper ? undefined : research.plan(serializedText, researchSources, allSlashCommands, mentionDraft)
     if (route?.type === 'error' || (route?.type === 'local' && (sessionReferences.length ||
         workspaceReferences.some(item => item.kind === 'chat-selection') || chatState !== 'idle'))) {
       useUIStore.getState().addToast({
@@ -1549,8 +1571,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     // Never wrap leading slash commands (`/clear`, `/init`, `/plan`, etc.) so
     // server/CLI/Antigravity command dispatch still sees the command verbatim.
     const isSlashCommandInput = isLeadingSlashCommand(joinedContent)
-    const sendAsBrowserUse = capabilityMenu.browserUse.armed && !isMemberSession
-    const sendAsTeam = capabilityMenu.agentTeamArmed && !isMemberSession && !isSlashCommandInput
+    const sendAsBrowserUse = !paper && capabilityMenu.browserUse.armed && !isMemberSession
+    const sendAsTeam = !paper && capabilityMenu.agentTeamArmed && !isMemberSession && !isSlashCommandInput
     const contentWithBrowser = sendAsBrowserUse
       ? withBrowserUseRequest(joinedContent, capabilityMenu.browserUse.preferredTarget)
       : joinedContent
@@ -1680,13 +1702,14 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         return
       }
     } else if (!isMemberSession && targetChatState !== 'idle') {
-      queueUserMessage(targetSessionId, {
+      const queued = queueUserMessage(targetSessionId, {
         content: contentForModel,
         sessionReferences,
         attachments: attachmentPayload,
         displayContent,
         displayAttachments: visibleAttachmentPayload,
       })
+      if (!queued && paper) return
     } else {
       const sent = sendMessage(targetSessionId, contentForModel, attachmentPayload, {
         sessionReferences,
@@ -1699,7 +1722,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       }
     }
     if (!route && targetChatState === 'idle') clearResearch(targetSessionId, true)
-    if (text && route?.type !== 'local') {
+    if (!paper && text && route?.type !== 'local') {
       const targetSession = targetSessionId === activeTabId ? activeSession
         : useSessionStore.getState().sessions.find(session => session.id === targetSessionId)
       promptHistory.recordSubmission(
@@ -1889,6 +1912,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     if (files.length === 0) return false
 
     event.preventDefault()
+    if (paper) {
+      useUIStore.getState().addToast({ type: 'info', message: t('research.library.readingOnly') })
+      return true
+    }
     const pasteGeneration = pasteGenerationRef.current
     const pastedSessionId = activeTabId
     void filesToComposerAttachments(files)
@@ -1923,7 +1950,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }, [setComposerAttachments])
 
   const { isDragActive, dragHandlers } = useComposerFileDrop({
-    disabled: isMemberSession || composerDisabled,
+    disabled: !!paper || isMemberSession || composerDisabled,
     panelRef,
     onAttachments: appendAttachments,
     onError: (error) => {
@@ -1975,7 +2002,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     if (!activeTabId || !editingQueuedMessageId) return
     const nextContent = editingQueuedMessageText.trim()
     if (!nextContent) return
-    if (blockedQueueEdit(research.plan(nextContent, []))) return
+    if (paper ? blockedPaperQuestion(nextContent) : blockedQueueEdit(research.plan(nextContent, []))) return
     updateQueuedUserMessage(activeTabId, editingQueuedMessageId, nextContent)
     setEditingQueuedMessageId(null)
     setEditingQueuedMessageText('')
@@ -2005,13 +2032,15 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       attachmentsRef.current.length > 0 ||
       hasWorkspaceReferences
     if (hasDraft) {
+      if (blockedPaperQuestion(inputRef.current,
+        !!(attachmentsRef.current.length || mentionsRef.current.length || hasWorkspaceReferences))) return
       const payload = buildComposerPayload(
         inputRef.current,
         mentionsRef.current,
         attachmentsRef.current,
         workspaceReferences,
       )
-      const route = research.plan(payload.serializedText, [
+      const route = paper ? undefined : research.plan(payload.serializedText, [
         ...attachmentsRef.current, ...payload.attachments.slice(attachmentsRef.current.length),
       ], undefined, payload.mentionDraft)
       if (blockedQueueEdit(route)) return
@@ -2174,7 +2203,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }
 
   const capabilityMenu = useCapabilityMenu({
-    open: plusMenuOpen && !isMemberSession,
+    open: !paper && plusMenuOpen && !isMemberSession,
     cwd: referenceCwd,
     references: composerReferences,
     lean: isLean,
@@ -2228,7 +2257,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }, [activeTabId, capabilityMenu.browserUse.remoteHostName])
 
   const composerPlaceholder =
-    research.placeholder && !questionPending ? research.placeholder
+    paper && !questionPending ? t(paper.active ? 'research.library.readingPrompt' : 'research.library.readingEnded')
+      : research.placeholder && !questionPending ? research.placeholder
       : capabilityMenu.agentTeamArmed && !isWorkspaceMissing && !questionPending && !isMemberSession
       ? t('chat.capabilities.teamPlaceholder')
       : isHeroComposer
@@ -2403,7 +2433,16 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
           onBlurCapture={handlePanelBlurCapture}
           {...dragHandlers}
         >
-          {research.notice}
+          {!paper && research.notice}
+          {paper && !paper.active && (
+            <div role="status" className="flex flex-wrap items-center gap-2 px-3 pt-2 text-xs text-[var(--color-text-secondary)]">
+              <span>{t('research.library.readingEnded')}</span>
+              {source ? <Button size="sm" variant="ghost"
+                onClick={() => useTabStore.getState().openTab(source.id, source.title, 'session')}>
+                {t('research.library.readingBack')}
+              </Button> : <span>{t('research.library.readingAgain')}</span>}
+            </div>
+          )}
           {isDragActive && (
             <ComposerDropOverlay
               testId="chat-input-drop-overlay"
@@ -2574,7 +2613,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
             the trailing group (`min-w-0 flex-1`) gives up model-name width
             cleanly via ellipsis when horizontal space tightens.
           */}
-          {isMobileComposer && !isMemberSession && !dictationLive && (capabilityMenu.agentTeamArmed || capabilityMenu.browserUse.armed) ? (
+          {!paper && isMobileComposer && !isMemberSession && !dictationLive && (capabilityMenu.agentTeamArmed || capabilityMenu.browserUse.armed) ? (
             <div
               data-testid="chat-input-mobile-chips"
               className="flex flex-wrap items-center gap-1.5 pt-1.5"
@@ -2605,7 +2644,13 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
               hidden={dictationLive}
               className="flex shrink-0 items-center gap-1"
             >
-              {!isMemberSession && (
+              {paper?.active && (
+                <span role="status" className="inline-flex items-center gap-1.5 px-1 text-xs text-[var(--color-text-secondary)]">
+                  <BookOpen aria-hidden size={15} strokeWidth={1.75} />
+                  {paperReady ? t('research.library.readingCount', { count: paper.count }) : t('status.connecting')}
+                </span>
+              )}
+              {!paper && !isMemberSession && (
                 <>
                   <div ref={plusMenuRef} className="relative shrink-0">
                     {/*
@@ -2687,7 +2732,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
               hidden={dictationLive}
               className="flex min-w-0 flex-1 items-center justify-end gap-1"
             >
-              {!isMobileComposer ? permissionSelector : null}
+              {!paper && !isMobileComposer ? permissionSelector : null}
               {visible && !swift && activeTabId && (!isMemberSession || memberCliSessionId) && (
                 <ContextUsageIndicator
                   ref={contextUsageRef}
@@ -2706,7 +2751,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                   }
                 />
               )}
-              {isMobileComposer && (
+              {!paper && isMobileComposer && (
                 <AgentProfileControl
                   ref={agentProfileRef}
                   value={isLean ? 'lean' : 'standard'}
@@ -2751,7 +2796,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                 />
               )}
               {!swift && !questionPending && <VoiceInputButton dictation={dictation} blocked={composerDisabled} mobile={isMobileComposer} />}
-              {(!swift || promptOptimize.isOptimizing) && !isMemberSession && activeTabId && (
+              {!paper && (!swift || promptOptimize.isOptimizing) && !isMemberSession && activeTabId && (
                 <PromptOptimizeButton
                   controller={promptOptimize}
                   canOptimize={canOptimizePrompt}
@@ -2768,11 +2813,11 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                 shape="key"
                 onClick={showStopAction ? () => stopGeneration(activeTabId!) : handleSubmit}
                 disabled={!showStopAction && (!canSubmit || savingMemory)}
-                aria-label={showStopAction ? t('common.stop') : isMemberSession ? t('common.send') : t('common.run')}
+                aria-label={showStopAction ? t('common.stop') : isMemberSession || paper ? t('common.send') : t('common.run')}
                 title={
                   showStopAction
                     ? t('chat.stopTitle')
-                    : isMemberSession
+                    : isMemberSession || paper
                       ? t('common.send')
                       : t('common.run')
                 }

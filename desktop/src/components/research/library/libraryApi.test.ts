@@ -211,6 +211,9 @@ describe('library desktop control and project binding', () => {
       { ...enabled, picks: [{ id: 'paper', revision: 'current', sourceId: 'pdf' }] },
       { ...enabled, picks: [null] },
       { ...enabled, chatId: '../other' },
+      { ...enabled, chatId: 'target' },
+      { ...enabled, paperScope: 'orphan' },
+      { ...enabled, chatId: 'target', paperScope: 'not/a/receipt' },
     ]) {
       fetchFixture.mockResolvedValueOnce(respond({ ...active, ...bad }))
       await expect(openLibrary('s1', new AbortController().signal)).rejects.toMatchObject({ status: 503 })
@@ -268,10 +271,10 @@ describe('library desktop control and project binding', () => {
 
   it('sends exact edition and source revisions on consent and never replays to a replacement revision', async () => {
     const picks = [{ id: 'paper', revision: 'v2', sourceId: 'pdf', sourceRevision: 'r3' }]
-    fetchFixture.mockResolvedValueOnce(respond({ ...enabled, picks, chatId: 'target' }))
+    fetchFixture.mockResolvedValueOnce(respond({ ...enabled, picks, chatId: 'target', paperScope: 'binding-1' }))
     const client = instance()
     const linked = await client.chat('target', picks)
-    expect(linked.chatId).toBe('target')
+    expect(linked).toMatchObject({ chatId: 'target', paperScope: 'binding-1' })
     expect(JSON.parse(String(fetchFixture.mock.calls[0]![1]?.body))).toEqual({
       targetSessionId: 'target', expectedPicks: picks, shareWithModel: true, requestId: expect.any(String),
     })

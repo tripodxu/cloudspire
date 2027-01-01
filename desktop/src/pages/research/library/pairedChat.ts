@@ -7,13 +7,14 @@ import { ANTIGRAVITY_ACP_PROVIDER_ID } from '@/constants/antigravityAcp'
 import { isSideChatSession } from '@/lib/sideChatSessions'
 import { useChatStore } from '@/stores/chatStore'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
+import { expireSelectionScope } from '@/stores/selectionScope'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useTabStore } from '@/stores/tabStore'
-import { matches } from './selectionChat'
+import { matches, requireSelectionScope } from './selectionChat'
 
 // A stop or a selection change can revoke the paired CLI while the original
 // library remains open. Observe only this chat, never create a socket here.
-function watchChat(chatId: string, release: () => void) {
+function watchChat(chatId: string, paperScope: string, release: () => void) {
   let detach: (() => void) | undefined
   const stop = useChatStore.subscribe((state, previous) => {
     const status = state.sessions[chatId]?.connectionState
@@ -22,7 +23,8 @@ function watchChat(chatId: string, release: () => void) {
     if (status === before || (!before && status === 'disconnected')) return
     if (status === 'connected') {
       detach ??= wsManager.onMessage(chatId, message => {
-        if (message.type === 'system_notification' && message.subtype === 'paper_library_revoked') release()
+        if (message.type === 'system_notification' && message.subtype === 'paper_library_revoked' &&
+            (message.paperScope === undefined || message.paperScope === paperScope)) release()
       })
     } else if (status !== 'connecting') release()
   })
@@ -36,9 +38,9 @@ function watchChat(chatId: string, release: () => void) {
 // The automatic workspace goes away as soon as its paired chat takes focus.
 export async function openPairedChat(selection: Selection, ownerSignal: AbortSignal, title: string): Promise<void> {
   ownerSignal.throwIfAborted()
-  const { sessionId, chatId } = selection
+  const { sessionId, chatId, paperScope } = selection
   const changed = () => new ApiError(409, 'Selection changed')
-  if (!chatId || chatId === sessionId || !selection.picks.length || !selection.selection.papers ||
+  if (!chatId || !paperScope || chatId === sessionId || !selection.picks.length || !selection.selection.papers ||
       isSideChatSession(sessionId) || isSideChatSession(chatId)) throw changed()
 
   const session = (id: string) => useSessionStore.getState().sessions.find(s =>
@@ -69,9 +71,12 @@ export async function openPairedChat(selection: Selection, ownerSignal: AbortSig
 
   const unsubscribe = [
     useTabStore.subscribe(check), useSessionStore.subscribe(check), useServerConnectionStore.subscribe(check),
-    watchChat(chatId, release),
+    watchChat(chatId, paperScope, release),
   ]
-  signal.addEventListener('abort', () => unsubscribe.forEach(stop => stop()), { once: true })
+  signal.addEventListener('abort', () => {
+    unsubscribe.forEach(stop => stop())
+    expireSelectionScope(chatId, paperScope)
+  }, { once: true })
   ownerSignal.addEventListener('abort', release, { signal })
   try {
     check()
@@ -82,10 +87,11 @@ export async function openPairedChat(selection: Selection, ownerSignal: AbortSig
     reader.subscribe(release)
     if (reader.state.revision !== selection.revision) throw changed()
     const current = await reader.api.state()
-    if (current.chatId !== chatId || !matches(current, selection)) throw changed()
+    if (current.chatId !== chatId || current.paperScope !== paperScope || !matches(current, selection)) throw changed()
     signal.throwIfAborted()
     // The switch synchronously unmounts the previous reader. Only the new
     // reference survives, and only while both tabs and the grant remain valid.
+    requireSelectionScope(current)
     ownerSignal.removeEventListener('abort', release)
     opened = true
     useTabStore.getState().openTab(chatId, title, 'session')

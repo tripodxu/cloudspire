@@ -135,6 +135,7 @@ vi.mock('./TerminalSettings', () => ({
 
 import { ActiveSession } from './ActiveSession'
 import { installFakeBrowserGuests, isBrowserPageShown } from '../test/fakeBrowserGuests'
+import { bindSelectionScope, expireSelectionScope } from '@/stores/selectionScope'
 import { useResearchChannel } from '@/pages/research/assistant/channel'
 import { createDefaultSessionState, useChatStore } from '../stores/chatStore'
 import { useCLITaskStore } from '../stores/cliTaskStore'
@@ -450,6 +451,23 @@ describe('ActiveSession trajectory view', () => {
       patch.mockRestore()
       host.mockRestore()
     }
+  })
+
+  it('describes the reviewed sources and revocation on the empty session', async () => {
+    const id = 'reading-hero'
+    seedSession(id)
+    useSessionStore.setState(state => ({ sessions: [{ ...state.sessions[0]!, messageCount: 0 }] }))
+    useChatStore.setState(state => ({ sessions: { [id]: { ...state.sessions[id]!, messages: [] } } }))
+    bindSelectionScope(id, { ownerId: 'source', count: 3, paperScope: 'review', language: 'zh' })
+    render(<ActiveSession sessionId={id} />)
+    await act(async () => {})
+    const hero = screen.getByTestId('empty-session-hero')
+    expect(hero).toHaveTextContent('选集对话')
+    expect(hero).toHaveTextContent('已确认的 3 项')
+    expect(hero).not.toHaveTextContent(/edit code|run commands/i)
+    act(() => expireSelectionScope(id))
+    expect(hero).toHaveTextContent('分享已结束')
+    expect(hero).not.toHaveTextContent('已确认的 3 项')
   })
 
   it('skips composer renders for new deltas and clock ticks but updates on empty and active session transitions', async () => {

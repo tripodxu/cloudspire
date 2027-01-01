@@ -22,6 +22,7 @@ import {
 } from '../stores/tabStore'
 import { getSessionById, useSessionStore } from '../stores/sessionStore'
 import { useSessionRuntimeStore } from '../stores/sessionRuntimeStore'
+import { useSelectionScope } from '@/stores/selectionScope'
 import { useResearchChannel } from '@/pages/research/assistant/channel'
 import { ResearchPlan } from '@/pages/research/assistant/ResearchPlan'
 import { useUIStore } from '../stores/uiStore'
@@ -464,6 +465,8 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const runtimeProviderId = runtime?.providerId
   const isAntigravity = runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID || session?.runtimeProviderId === ANTIGRAVITY_ACP_PROVIDER_ID
   const isLean = session?.agentProfile === 'lean'
+  const paper = useSelectionScope(activeTabId)
+  const allowSideChat = !isLean && !paper
   const sessionMessageCount = Math.max(
     sessionState?.messages.length ?? 0,
     session?.messageCount ?? 0,
@@ -606,7 +609,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     fetchSessionTasks,
   ])
 
-  const t = useTranslation()
+  const t = useTranslation(paper?.language)
   const messages = sessionState?.messages ?? EMPTY_MESSAGES
   const isPreparingTurn = Boolean(sessionState?.isPreparingTurn)
   const backgroundTasks = useMemo(
@@ -1057,7 +1060,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
               dock="side"
               cwd={getSessionTerminalCwd(session) ?? ''}
               reviewUnavailableReason={workspaceIsGitRepo === false ? t('workspace.launcher.reviewNeedsGit') : null}
-              sideChatAvailable={!isEmpty && !isLean}
+              sideChatAvailable={!isEmpty && allowSideChat}
               visible={active}
             />
           </aside>
@@ -1070,7 +1073,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
             or fork, so it gets neither.
           */}
           {isMobileLayout && !isEmpty && (
-            (session && getSessionWorkspaceState(session) !== 'available') || !isLean
+            (session && getSessionWorkspaceState(session) !== 'available') || allowSideChat
           ) && (
             <div
               data-testid="mobile-session-subbar"
@@ -1100,7 +1103,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                   </span>
                 </div>
               )}
-              {!isLean && (
+              {allowSideChat && (
                 <IconButton
                   icon={<MessageCircleQuestion size={20} strokeWidth={1.75} aria-hidden="true" />}
                   label={t('sideChat.title')}
@@ -1131,12 +1134,14 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                 <h1
                   className={`mt-2 font-semibold leading-[1.3] tracking-tight text-[var(--color-text-primary)] ${compactEmptyHero ? 'text-[22px]' : 'text-[26px]'}`}
                 >
-                  {researching ? t('research.assistant.hero') : emptyHeroProject
+                  {paper ? t(paper.active ? 'research.library.chat' : 'research.library.readingEnded')
+                    : researching ? t('research.assistant.hero') : emptyHeroProject
                     ? t('empty.heroTitle', { project: emptyHeroProject })
                     : t('empty.heroTitleNoProject')}
                 </h1>
                 <p className="text-[14px] leading-6 text-[var(--color-text-tertiary)]">
-                  {t(researching ? 'research.assistant.heroHint' : isAntigravity ? 'empty.heroSubtitleAntigravity' : 'empty.heroSubtitle')}
+                  {paper ? t(paper.active ? 'research.library.readingHint' : 'research.library.readingAgain', { count: paper.count })
+                    : t(researching ? 'research.assistant.heroHint' : isAntigravity ? 'empty.heroSubtitleAntigravity' : 'empty.heroSubtitle')}
                 </p>
               </div>
             </div>
@@ -1157,7 +1162,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                       icon={docked ? <Maximize2 size={15} strokeWidth={1.75} aria-hidden /> : <PanelRight size={15} strokeWidth={1.75} aria-hidden />}
                       label={t(docked ? 'research.insights.expand' : 'research.insights.dock')}
                       onClick={() => setBesideChat(value => !value)} />}
-                    {!isLean && <IconButton icon={<MessageCircleQuestion size={16} strokeWidth={1.75} aria-hidden="true" />} label={t('sideChat.title')} size="sm"
+                    {allowSideChat && <IconButton icon={<MessageCircleQuestion size={16} strokeWidth={1.75} aria-hidden="true" />} label={t('sideChat.title')} size="sm"
                       pressed={sideChatOpen} onClick={() => void openSideChat(activeTabId)} />}
                   </>}
                 >
@@ -1322,7 +1327,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
 
           {showNewSessionStarter && activeTabId ? (
             <div className="flex min-h-0 flex-[1.3] flex-col items-center overflow-y-auto px-8 pb-8 pt-1">
-              {!researching && <NewSessionStarter
+              {!paper && !researching && <NewSessionStarter
                 projectPath={session ? getSessionProjectKey(session) : null}
                 projectLabel={emptyHeroProject}
                 excludeSessionId={activeTabId}

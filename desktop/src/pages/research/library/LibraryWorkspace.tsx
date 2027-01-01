@@ -267,8 +267,9 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
         const current = await api.state()
         if (!mounted.current || api.signal.aborted || epoch !== selectionEpoch.current) return
         acknowledge(current)
-        if (current.chatId === state.chatId && matches(current, state)) await onChat?.(current)
-        else toast({ type: 'error', message: t('research.library.changed') })
+        if (current.chatId === state.chatId && current.paperScope === state.paperScope && matches(current, state)) {
+          await onChat?.(current)
+        } else toast({ type: 'error', message: t('research.library.changed') })
         return
       }
       // Fetch only the labels for this exact grant, including off-page items.
@@ -333,7 +334,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
       // Stop offering the revoked chat and editions while the catalog reloads.
       selectionEpoch.current++
       setState(current => current && matches(current, sharing)
-        ? { ...current, chatId: undefined, picks: current.picks.filter(p => !changed.has(p.id)) }
+        ? { ...current, chatId: undefined, paperScope: undefined, picks: current.picks.filter(p => !changed.has(p.id)) }
         : current)
     }
     toast({ type: 'success', message: t('research.library.organized', { changed: changed.size, count: total }) })

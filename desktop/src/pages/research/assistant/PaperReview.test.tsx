@@ -45,7 +45,7 @@ function setup(localOnly = false, text = question) {
   const create = vi.spyOn(sessionsApi, 'create').mockResolvedValue({ sessionId: 'new' })
   const grant = new AbortController()
   const api = {
-    signal: grant.signal, state: vi.fn().mockResolvedValue(state), chat: vi.fn().mockResolvedValue({ ...state, chatId: 'new' }),
+    signal: grant.signal, state: vi.fn().mockResolvedValue(state), chat: vi.fn().mockResolvedValue({ ...state, chatId: 'new', paperScope: 'reviewed-session' }),
     post: vi.fn().mockResolvedValue([{ sourceId: source.sourceId, title: 'Study alpha', file: 'methods.pdf' }]),
     get: vi.fn(), update: vi.fn(), remove: vi.fn(), choose: vi.fn(), locate: vi.fn(), file: vi.fn(),
   } satisfies LibraryApi

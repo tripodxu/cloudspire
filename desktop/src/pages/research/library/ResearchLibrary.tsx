@@ -14,6 +14,8 @@ import { connectionSignal } from '@/api/connectionScope'
 import { sessionsApi } from '@/api/sessions'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
+import { expireSelectionScope } from '@/stores/selectionScope'
+import { requireSelectionScope } from './selectionChat'
 import { useTabStore } from '@/stores/tabStore'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { libraryError, localLibraryAvailable, type Selection } from '@/components/research/library/libraryApi'
@@ -127,6 +129,7 @@ function ManualLibrary({ active, sessionId, withGitHub, local }: Props & { local
     setOpened(undefined)
     setPending(false)
     if (!value) return
+    if (value.state.chatId) expireSelectionScope(value.state.chatId, value.state.paperScope)
     value.controller.abort()
     // A restarted local server can have another port. The old receipt cannot
     // confirm closure there, even when the user retries or leaves this page.
@@ -240,6 +243,17 @@ function ManualLibrary({ active, sessionId, withGitHub, local }: Props & { local
     }
   }
 
+  function rememberSelection(selection: Selection) {
+    const previous = current.current
+    if (!previous || previous.controller.signal.aborted || previous.controller !== opened?.controller) return
+    const { chatId, paperScope, picks } = selection
+    const last = previous.state
+    if (last.chatId && (chatId !== last.chatId || last.paperScope !== paperScope)) {
+      expireSelectionScope(last.chatId, last.paperScope)
+    }
+    current.current = { ...previous, state: { ...last, picks, chatId, paperScope } }
+  }
+
   if (!active || !local) return null
   return (
     <section aria-label={t('research.library.title')} className="absolute inset-0 z-[var(--z-raised)] flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-surface)] text-[var(--color-text-primary)]">
@@ -257,14 +271,11 @@ function ManualLibrary({ active, sessionId, withGitHub, local }: Props & { local
           subscribe={opened.subscribe}
           workDir={opened.workDir}
           onDisable={() => void close()}
-          onSelection={selection => {
-            if (!opened.controller.signal.aborted && current.current?.controller === opened.controller) {
-              current.current = { ...opened, state: { ...opened.state, picks: selection.picks, chatId: selection.chatId } }
-            }
-          }}
+          onSelection={rememberSelection}
           onChat={selection => {
-            if (opened.controller.signal.aborted || !selection.chatId || !current.current) return
-            current.current = { ...opened, state: { ...opened.state, picks: selection.picks, chatId: selection.chatId } }
+            if (opened.controller.signal.aborted || !selection.chatId || current.current?.controller !== opened.controller) return
+            requireSelectionScope(selection)
+            rememberSelection(selection)
             useTabStore.getState().openTab(selection.chatId, t('research.library.chat'), 'session')
           }}
         />

@@ -7,6 +7,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useTranslation } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
+import { useSelectionScope } from '@/stores/selectionScope'
 import { useServerConnectionStore } from '@/stores/serverConnectionStore'
 import { GITHUB_TAB_ID, PAPERS_TAB_ID, researchParent, useTabStore } from '@/stores/tabStore'
 import { useUIStore } from '@/stores/uiStore'
@@ -23,7 +24,8 @@ export function ResearchActions() {
   const sessionId = useTabStore(s => researchParent(s.tabs, foreground))
   const draft = useTabStore(s => !s.activeTabId)
   const source = foreground?.type === 'papers' || foreground?.type === 'github'
-  if (!getDesktopHost().isDesktop || !local || (!draft && !source && !sessionId)) return null
+  const reading = useSelectionScope(sessionId)
+  if (reading || !getDesktopHost().isDesktop || !local || (!draft && !source && !sessionId)) return null
   return <Shortcuts key={JSON.stringify([profile, sessionId])} sessionId={sessionId} draft={draft} tab={foreground?.type} />
 }
 

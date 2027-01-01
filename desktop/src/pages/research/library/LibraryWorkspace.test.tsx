@@ -26,6 +26,7 @@ const catalog: Catalog = {
 function receipt(picks: SourceSelection[], chatId?: string): Selection {
   return {
     version: 1, sessionId: 'library', revision: 'grant-1', available: ['papers'], picks, chatId,
+    paperScope: chatId && 'round-' + chatId,
     selection: { version: 1, papers: true, memory: 'standard', insights: false, github: false, brainstorm: false },
   }
 }

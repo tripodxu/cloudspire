@@ -8,7 +8,7 @@ import type { TranslationKey } from '@/i18n'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useTabStore } from '@/stores/tabStore'
-import { researchTopics } from '../../../../../src/shared/researchTopics'
+import { isSelectionQuestion } from '@/lib/selectionQuestion'
 import { openPairedChat } from '../library/pairedChat'
 import { bindSelectionChat, selectionNames, type PendingChat } from '../library/selectionChat'
 import { useResearchLanguage, useResearchTranslation } from '../tree/treeLanguage'
@@ -23,7 +23,7 @@ type Props = { reader: Reader; result: PaperFigureResult; question: string; loca
 // the same review as the library and a fresh, separately bound chat.
 export function PaperReview({ reader, result, question, localOnly }: Props) {
   const t = useResearchTranslation(useResearchLanguage(question))
-  const draft = !!question.trim() && researchTopics(question.normalize('NFKC')).status !== 'restricted'
+  const draft = isSelectionQuestion(question)
   const { api, sessionId, picks } = reader
   const workDir = useSessionStore(s => s.sessions.find(item => item.id === sessionId &&
     !item.archived && item.workDirExists !== false)?.workDir)
@@ -68,7 +68,7 @@ export function PaperReview({ reader, result, question, localOnly }: Props) {
       if (action === 'confirm') {
         if (!workDir || !names) return
         const title = t('research.library.chat')
-        const selection = await bindSelectionChat(api, reader, workDir, title, pending, active)
+        const selection = await bindSelectionChat(api, reader, workDir, title, pending, active, undefined, t.language)
         if (!selection?.chatId || !active()) return
         await openPairedChat(selection, api.signal, title)
         const chat = useChatStore.getState()

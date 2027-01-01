@@ -17,8 +17,8 @@ export { ensureLocaleLoaded, isLocaleLoaded, preloadAllLocales, translate }
  * React hook that returns a `t()` function bound to the current locale.
  * Re-renders when the locale changes or its async dictionary finishes loading.
  */
-export function useTranslation() {
-  const locale = useSettingsStore((s) => s.locale)
+export function useTranslation(override?: Locale) {
+  const locale = useSettingsStore((s) => override ?? s.locale)
   const [loadedRevision, setLoadedRevision] = useState(() => (isLocaleLoaded(locale) ? 0 : getLocaleCatalogRevision()))
 
   useEffect(() => {

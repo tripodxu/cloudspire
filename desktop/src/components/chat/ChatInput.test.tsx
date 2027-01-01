@@ -9,6 +9,7 @@ import { registerSideChatSession, unregisterSideChatSession } from '@/lib/sideCh
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom'
+import { bindSelectionScope, expireSelectionScope } from '@/stores/selectionScope'
 import { promptHistoryApi } from '@/api/promptHistory'
 import * as apiClient from '@/api/client'
 import { connectionSignal } from '@/api/connectionScope'
@@ -161,6 +162,7 @@ vi.mock('../../api/websocket', () => ({
     onMessage: vi.fn(() => () => {}),
     clearHandlers: vi.fn(),
     send: mocks.wsSend,
+    isConnected: () => true,
   },
 }))
 
@@ -529,6 +531,52 @@ describe('ChatInput file mentions', () => {
     afterEach(() => {
       const active = useResearchChannel.getState().active
       if (active) act(() => clearResearch(active.sessionId))
+    })
+
+    function openSelection(id: string) {
+      useTabStore.setState({ activeTabId: id, tabs: [{ sessionId: id, title: 'Reader', type: 'session', status: 'idle' }] })
+      useSessionStore.setState(s => ({ sessions: [{ ...s.sessions[0]!, id, messageCount: 0 }], activeSessionId: id }))
+      useChatStore.setState(s => ({ sessions: { [id]: { ...s.sessions[sessionId]!, messages: [] } } }))
+      bindSelectionScope(id, { ownerId: 'source', paperScope: 'reviewed', count: 2 })
+      render(<ChatInput compact />)
+    }
+
+    it('sends plain selection questions through the reviewed chat without project tools or prompt history', async () => {
+      const id = 'selected-questions'
+      openSelection(id)
+      expect(screen.getByText('Selected sources · 2')).toBeVisible()
+      expect(screen.queryByRole('switch', { name: 'Research Brainstorm' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Open composer tools' })).toBeNull()
+      const content = '只根据我提供的论文，图 2 的单位是 mm/h 吗？'
+      setComposerText(content)
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      await waitFor(() => expect(mocks.wsSend).toHaveBeenCalledWith(id, {
+        type: 'user_message', content, paperScope: 'reviewed', attachments: [],
+      }))
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expect(mocks.create).not.toHaveBeenCalled()
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
+    })
+
+    it('keeps restricted drafts from side chat and local routes, then locks a revoked review', async () => {
+      const id = 'expired-questions'
+      openSelection(id)
+      await act(async () => {})
+      for (const draft of ['/btw Compare the curves', '只在本机查看', '请结合 Q:\\private\\secret.txt 分析图 2']) {
+        setComposerText(draft, draft.length)
+        fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+        expect(getComposerText()).toBe(draft)
+      }
+      setComposerText('Check Table 1')
+      act(() => expireSelectionScope(id))
+      expect(screen.getByText(/Sharing ended/)).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+      fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+      expect(getComposerText()).toBe('Check Table 1')
+      expect(mocks.sideOpen).not.toHaveBeenCalled()
+      expect(mocks.wsSend).not.toHaveBeenCalledWith(id, expect.objectContaining({ type: 'user_message' }))
+      expect(mocks.researchRun).not.toHaveBeenCalled()
+      expect(promptHistoryApi.append).not.toHaveBeenCalled()
     })
 
     it.each([true, false])('uses the same question editor with the research switch set to %s', async enabled => {

@@ -1,6 +1,8 @@
 import { ApiError } from '@/api/client'
 import { sessionsApi } from '@/api/sessions'
+import { bindSelectionScope, getSelectionScope } from '@/stores/selectionScope'
 import { useSessionStore } from '@/stores/sessionStore'
+import type { Locale } from '@/i18n'
 import type { LibraryApi, Selection } from '@/components/research/library/libraryApi'
 
 type Review = Pick<Selection, 'sessionId' | 'revision' | 'picks'>
@@ -28,11 +30,18 @@ export function selectionNames(
   })
 }
 
+export function requireSelectionScope({ chatId, paperScope, sessionId, picks }: Selection, language?: Locale) {
+  if (!chatId || !paperScope || !picks.length || sessionId === chatId) throw new ApiError(409, null)
+  bindSelectionScope(chatId, { ownerId: sessionId, paperScope, count: picks.length, language })
+  if (!getSelectionScope(chatId)?.active) throw new ApiError(409, null)
+}
+
 // Opening a tab before the server has bound its limited tool set would start
 // an ordinary agent. Only return the exact reviewed, server-bound selection.
 export async function bindSelectionChat(
   api: LibraryApi, sharing: Review, workDir: string, title: string,
   pending: { current?: PendingChat }, active: () => boolean, acknowledge?: (selection: Selection) => void,
+  language?: Locale,
 ) {
   if (!active()) return
   let selection = await api.state()
@@ -64,6 +73,7 @@ export async function bindSelectionChat(
   if (!active()) return
   acknowledge?.(selection)
   if (selection.chatId !== target.sessionId || !matches(selection, sharing)) throw new ApiError(409, null)
+  requireSelectionScope(selection, language)
   pending.current = undefined
   const now = new Date().toISOString()
   const directory = target.workDir ?? workDir
