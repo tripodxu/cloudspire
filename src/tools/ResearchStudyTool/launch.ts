@@ -1,5 +1,4 @@
-import { launchPauseMessage } from '../../shared/researchLaunch.js'
-import { maxRepairs, maxTrials } from './experiments.js'
+import { launchPauseMessage, maxRepairs, maxTrials } from '../../shared/researchLaunch.js'
 import { invokedProgram } from './programPath.js'
 import { verifiedStudyPlan } from './publications.js'
 import { collectStudyReceipts, dependencyKey, type StudyReceipt } from './receipts.js'

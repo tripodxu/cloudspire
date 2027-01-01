@@ -1,3 +1,8 @@
+// Shared by pre-launch reservations and post-run review. Keep this module
+// independent of the evidence schemas, which themselves load the query loop.
+export const maxTrials = 8
+export const maxRepairs = 2
+
 // The native launcher returns plain errors. Only a complete, known error
 // from a failed shell call can be projected as a localized plan notice.
 const reasons = {

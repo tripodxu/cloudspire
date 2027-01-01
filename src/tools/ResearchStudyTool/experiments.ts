@@ -1,4 +1,5 @@
 import { z } from 'zod/v4'
+import { maxRepairs, maxTrials } from '../../shared/researchLaunch.js'
 import { sharedTableSample, type TableSample } from './columns.js'
 import { measurementConflict, type MeasuredTable } from './measurements.js'
 import type { SeriesSpec } from './series.js'
@@ -40,8 +41,6 @@ export type Trials = Map<string, { entry: Entry, index: number }>
 type Sample = TableSample & { expired?: boolean, event?: EventCase, series?: SeriesSpec, measurement?: MeasuredTable }
 type Context = { plan: { purpose: string }, index: number, trials: Trials, sources: StudySources,
   samples: ReadonlyMap<string, Sample> }
-export const maxTrials = 8
-export const maxRepairs = 2
 
 function mismatch(text: string, hash: string, path: string, expected: number): Mismatch | undefined {
   let output: z.infer<typeof report>

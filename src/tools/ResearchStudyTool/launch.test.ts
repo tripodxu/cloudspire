@@ -61,6 +61,17 @@ test('a poll must identify the launch and prove completion, polling does not con
   expect(await gate()!('Bash', { command })).toBeUndefined()
 })
 
+test('an initial failure allows two repairs, then only a different input can run', async () => {
+  const { add, gate } = study()
+  for (let attempt = 0; attempt < 3; attempt++) {
+    expect(await gate()!('Bash', { command })).toBeUndefined()
+    add('Bash', { command }, 'invalid observations', { interrupted: false, stderr: 'invalid observations' }, true)
+  }
+  const decide = gate()!
+  expect(await decide('Bash', { command })).toContain('Two repairs')
+  expect(await decide('Bash', { command: command.replace('a.csv', 'b.csv') })).toBeUndefined()
+})
+
 test('charge unregistered launches, but not ordinary shell inspection, and share the remaining slot', async () => {
   const { add, gate } = study()
   for (let i = 0; i < 7; i++) add('Bash', { command: command + ' ' + i }, 'completed', { interrupted: false, stdout: 'completed' })

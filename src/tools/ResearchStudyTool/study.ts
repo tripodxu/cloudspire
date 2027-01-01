@@ -34,18 +34,18 @@ const criterion = z.strictObject({
   metric: evidenceLink.shape.metric.unwrap().describe('Same outcome path in both results, e.g. change.delta or paired.mae.'),
   op: z.enum(['gt', 'gte', 'lt', 'lte']),
   value: z.number(),
-}).describe('Analysis only. Register a quantitative prediction on a computed outcome before testing. Both cases must use this exact metric and cutoff. Omit for open exploration and event skill.')
+}).describe('Analysis only. Predict before testing. Use the same outcome and cutoff for both cases. Omit for exploration or event skill.')
 const plan = z.strictObject({
   action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
-    .describe('literature: verify published evidence, including arithmetic from reported figures alone. analysis: test data or run an experiment. design: propose a protocol.'),
+    .describe('literature: check papers or compute from reported figures. analysis: test data or experiment. design: propose a protocol.'),
   deliverable: z.enum(['program', 'document', 'data', 'figure']).optional()
-    .describe('Only if the user requested a file, identify the primary output. Omit for chat or read-only work.'),
+    .describe('Primary file requested by the user. Omit for chat or read-only work.'),
   objectives: z.array(z.strictObject({
     id: objective, question: note, test: note, alternative: note,
     searches: z.array(plannedSearch).min(1).max(4).optional()
-      .describe('Literature only, if public search is permitted. Plan distinct public queries, up to eight overall. Never include private terms. No searches are executed here.'),
+      .describe('Literature only, with public search permission. Plan up to 8 distinct queries total. No private terms. Planning does not run them.'),
     criterion: criterion.optional(),
-    event: eventSpec.optional().describe('Analysis only. Predeclare event skill for a common forecast window, one station or cell per row.'),
+    event: eventSpec.optional().describe('Analysis only. Declare event skill on a shared window, one station or cell per row.'),
     matchFields: z.boolean().optional().describe('True when comparing physical measurements or forecasts'),
   })).min(1).max(8),
 })
