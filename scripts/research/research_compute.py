@@ -3,6 +3,7 @@
 import argparse
 import csv
 import hashlib
+import importlib.util
 import itertools
 import json
 import math
@@ -17,6 +18,8 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
+from functools import lru_cache
+from pathlib import Path
 
 
 ENGINE = "cloudspire-compute-v1"
@@ -87,12 +90,73 @@ def local_path(path):
         check(":" not in os.path.splitdrive(path)[1], "path")
 
 
+@lru_cache(maxsize=1)
+def grid_worker():
+    # The isolated interpreter ignores the working directory, including any
+    # Python files next to the data. Only load our adjacent grid implementation.
+    path = Path(__file__).resolve().with_name("research_grid.py")
+    check(path.is_file(), "missing-grid-worker")
+    spec = importlib.util.spec_from_file_location("research_grid", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def grid_result(sample, digest, deadline, replay):
+    grid = grid_worker()
+    def tick():
+        remaining(deadline)
+
+    try:
+        recipe = document(sample, 65_536, digest)
+        sources = grid.inputs(sample, recipe)
+        before = grid.signature(sources)
+        grid.fingerprint(recipe, sources, source, digest, tick)
+        info, common, weighted, total = grid.evaluate(recipe, sources, tick, replay)
+        check(before == grid.signature(sources), "changed-file")
+    except grid.InvalidGrid as error:
+        raise Rejected(str(error)) from error
+    overall, by_area = errors(common), errors(weighted)
+    by_area.update(count=overall["count"], missing=overall["missing"])
+    matched = weighted[0]
+    with localcontext() as ctx:
+        ctx.prec = 60
+        coverage = decimal(Decimal(matched) / total)
+    def rank(row, name):
+        return Decimal(row["baseline" + name]) - Decimal(row["candidate" + name])
+
+    change = bool(matched) and any(rank(overall, name) * rank(by_area, name) < 0 for name in ("Mae", "Rmse"))
+    check((coverage != "0" or not matched) and (coverage != "1" or matched == total), "grid-coverage-resolution")
+    info.update(byArea=by_area, coverage=coverage, orderChanged=change,
+                matchedWeight=str(matched), totalWeight=str(total))
+    label = (info["standardName"], "grid", info["validTime"])
+    result, brief = regional_report(recipe["unit"], overall, {label: overall})
+    result["grid"] = info
+    mode = "declared cutoff " + info["decision"]["cutoff"] if "decision" in info else "retrospective"
+    brief = f"{info['standardName']} {info['validTime']}, {mode}. Equal cells: {brief}."
+    brief += f" Area ({info['weighting']}), coverage {coverage}."
+    if matched:
+        brief += (f" MAE {by_area['baselineMae']} -> {by_area['candidateMae']} {recipe['unit']},"
+                  f" RMSE {by_area['baselineRmse']} -> {by_area['candidateRmse']} {recipe['unit']}.")
+    if change:
+        brief += " Ranking reverses with area weighting."
+    return result, brief
+
+
 def submission_binding(plan, paths):
     # The login node checks metadata only. Hash the input on the allocated worker.
     local_path(paths[1])
     info = os.stat(paths[1], follow_symlinks=False)
     check(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= SAFE_INT, "sample")
-    return hashlib.sha256(canonical([plan, paths, info.st_size, info.st_mtime_ns])).hexdigest()
+    binding = [plan, paths, info.st_size, info.st_mtime_ns]
+    if plan["method"] == "regional-errors" and paths[1].lower().endswith(".grid.json"):
+        grid = grid_worker()
+        try:
+            recipe = document(paths[1], 65_536)
+            binding.extend([recipe, grid.signature(grid.inputs(paths[1], recipe))])
+        except grid.InvalidGrid as error:
+            raise Rejected(str(error)) from error
+    return hashlib.sha256(canonical(binding)).hexdigest()
 
 
 @contextmanager
@@ -522,7 +586,9 @@ def execute(plan, sample, destination, *, replay, job, check_glpk=False):
         env = environment(job)
 
     digest = hashlib.sha256()
-    if method in ("regional-errors", "classification"):
+    if method == "regional-errors" and sample.lower().endswith(".grid.json"):
+        result, summary = grid_result(sample, digest, deadline, replay)
+    elif method in ("regional-errors", "classification"):
         result, summary = tabular(sample, method, digest, deadline, limits["storageBytes"], replay)
     else:
         data = document(sample, 65_536, digest)

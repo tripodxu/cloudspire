@@ -74,6 +74,33 @@ test('receipt shape is bounded and the outcome must belong to its method', () =>
   }
 })
 
+test('a grid import binds the common mask, weighted rank, operating clocks and coverage', () => {
+  const overall = { count: 4, missing: 0, baselineMae: '2', candidateMae: '1.5', baselineRmse: '2',
+    candidateRmse: '2.12132034356', maeReduction: '0.5' }
+  const byArea = { ...overall, candidateMae: '2.7', candidateRmse: '2.846049894152', maeReduction: '-0.7' }
+  const validTime = '2025-06-10T12:00:00Z'
+  const decision = { cutoff: '2025-06-10T03:00:00Z', candidateAvailable: '2025-06-10T03:00:00Z',
+    baselineAvailable: '2025-06-10T02:00:00Z' }
+  const grid = { standardName: 'air_temperature', validTime, forecastReferenceTime: '2025-06-10T00:00:00Z',
+    weighting: 'cell_area', coverage: '1', matchedWeight: '20000000', totalWeight: '20000000',
+    orderChanged: true, xarray: '2025.6.1', byArea, decision }
+  const groups = [{ ...overall, region: grid.standardName, station: 'grid', season: validTime }]
+  const accepted = (change: object = {}) => computeReceiptSchema.safeParse({
+    plan: { version: 1, site, treeId: 't', nodeId: 'a', ticketId: 'r1', method: 'regional-errors', resources },
+    summary: 'Review', sourceDigest: '1'.repeat(64), outputDigest: '2'.repeat(64),
+    result: { status: 'complete', overall, groups, unit: 'K', grid: { ...grid, ...change } },
+    environment: { system: 'linux', python: '3.11', jobId: '11', engine: 'cloudspire-compute-v1' },
+  }).success
+  expect(accepted()).toBe(true)
+  for (const change of [{ byArea: { ...byArea, count: 3 } }, { byArea: { ...byArea, candidateRmse: '2' } },
+    { byArea: { ...byArea, maeReduction: '0.5' } }, { matchedWeight: '19999999' }, { coverage: '0.9' },
+    { orderChanged: false }, { validTime: '2025-06-11T00:00:00Z' }, { weighting: 'weatherbenchX' },
+    { decision: { ...decision, baselineAvailable: '2025-06-10T03:00:01Z' } }, { forecastReferenceTime: undefined }]) {
+    expect(accepted(change)).toBe(false)
+  }
+  expect(accepted({ weighting: 'weatherbenchX', weightingSource: 'a'.repeat(64) })).toBe(true)
+})
+
 test('reconciles weighted errors and rounded values independently of the reported totals', () => {
   const valid = (method: string, result: unknown) => computeReceiptSchema.safeParse({
     plan: { version: 1, site, treeId: 't', nodeId: 'a', ticketId: 'r1', method, resources },

@@ -40,6 +40,17 @@ python3 -I -B -m unittest discover -s scripts/research -v
 
 **整数和多项式。** 输入为不超过 64 KiB 的 UTF-8 JSON。数值是绝对值最多 1,000,000 的整数。关系可用 `<=`、`=`、`>=`。整数规划按 `variables` 的顺序填写闭区间、目标系数和各条约束。可选 `baseline` 和 `candidate` 都必须是可行向量，脚本独立核算分数。支持最多 16 个变量、64 条约束、250,000 种组合，且组合数乘以变量数及约束数加一的乘积不超过 20,000,000。若站点已安装开源 GLPK，可在本机 `run` 或 `verify` 末尾加 `--check-glpk`，固定调用 `glpsol` 交叉核对最优目标值或不可行状态。多项式系数从常数项向高次项排列，最多 16 项，最多检查 1,000,000 个整数。有限区间内找不到反例不会被标成一般性证明。
 
+## 在原站点比较 NetCDF 网格
+
+获准的 `regional-errors` 工单可将输入换成 `.grid.json` 清单。把 `research_grid.py` 和 `research_compute.py` 放在同一目录，用 [格点复核说明](../../src/skills/bundled/extreme-weather-diagnosis/references/07_grid_verification.md) 生成清单、检查说明字段并在站点复算。仅这条路径需要 Python 3.10+、numpy、xarray 及文件所需的 scipy 或 netCDF4。正式使用 WeatherBench-X 面积权重时还需该站点已配置该包。没有安装时可以提供已核实的面积场。
+
+清单和所有源文件字节共同决定输入摘要。完全相同的文件内容、变量与切片不能同时作为参照与待测值。按块计算及独立十进制复算都只对三者共同有效的格点评分，报告两种权重、覆盖率和排名反转。登录节点只读小清单和文件元数据，不扫描整场。作业执行和复验各读一遍文件内容计算摘要，再按选定切片评分，需要为两次处理预留额度。
+
+```sh
+python3 -I -B research_compute.py run PLAN.json FIELD.grid.json NEW.json
+python3 -I -B research_compute.py verify PLAN.json FIELD.grid.json NEW.json
+```
+
 ## 在 Slurm 站点运行
 
 把 `research_slurm.py` 与 `research_compute.py` 放在同一目录。在能调用 `sbatch` 和 `sacct` 的 Linux 节点上操作。Python 路径、脚本、计划、输入和结果目录须对计算节点可见。站点、账户和队列沿用该环境现有的授权与默认配置。`site` 是项目的站点标识，无远程登录功能。

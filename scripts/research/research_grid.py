@@ -1,0 +1,316 @@
+"""Read a declared, already aligned CF grid at the compute site.
+
+Loaded only for *.grid.json by research_compute.py. No network loaders, arbitrary
+recipes, file discovery, regridding, unit conversions of the measured variable,
+or model execution. The scheduler can inspect dependencies without xarray.
+"""
+
+import hashlib
+import math
+import os
+import re
+import stat
+from contextlib import ExitStack
+from datetime import datetime
+from decimal import Decimal, ROUND_HALF_EVEN, localcontext
+from pathlib import Path
+
+BLOCK_CELLS = 32768
+MEASURED = ("reference", "baseline", "candidate")
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,79}")
+
+
+class InvalidGrid(ValueError):
+    pass
+
+
+def require(ok, reason):
+    if not ok:
+        raise InvalidGrid(reason)
+
+
+def timestamp(value):
+    require(isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value), "grid-time")
+    datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    return value
+
+
+def inputs(sample, spec):
+    """Resolve only named regular files under the recipe directory, before any I/O by a backend."""
+    required = {"version", "standardName", "unit", "validTime", *MEASURED}
+    require(isinstance(spec, dict) and required <= spec.keys() <= required | {"decision", "area", "weighting"} and
+            type(spec["version"]) is int and spec["version"] == 1, "grid-recipe")
+    require(NAME.fullmatch(spec["standardName"]) and re.fullmatch(r"[a-zA-Z0-9%°/+.^* _-]{1,64}", spec["unit"]) and
+            spec["unit"].strip() == spec["unit"], "variable-unit")
+    timestamp(spec["validTime"])
+    if "decision" in spec:
+        decision = spec["decision"]
+        require(isinstance(decision, dict) and decision.keys() == {"cutoff", "baselineAvailable", "candidateAvailable"},
+                "availability")
+        for value in decision.values():
+            timestamp(value)
+    require(("area" in spec and "weighting" not in spec) or
+            ("area" not in spec and spec.get("weighting") == "weatherbenchX"), "weighting")
+    root = Path(sample).resolve(strict=True).parent
+    sources = {}
+    for role in (*MEASURED, "area") if "area" in spec else MEASURED:
+        item = spec[role]
+        require(isinstance(item, dict) and {"path", "variable"} <= item.keys() <= {"path", "variable", "select"}
+                and NAME.fullmatch(item["variable"]), "grid-field")
+        select = item.get("select", {})
+        require(isinstance(select, dict) and len(select) <= 8 and
+                all(NAME.fullmatch(key) and type(i) is int and 0 <= i < 2**31 for key, i in select.items()), "selection")
+        name = item["path"]
+        require(isinstance(name, str) and len(name) <= 1024 and not any(char in name for char in "\\:\x00") and
+                all(part not in ("", ".", "..") and part.rstrip(" .") == part for part in name.split("/")) and
+                name.lower().endswith((".nc", ".nc4", ".cdf")), "grid-path")
+        path = root / name
+        # Reject links before resolving them. This also excludes Windows junctions that change the target.
+        parent = root
+        for part in name.split("/"):
+            parent = parent / part
+            require(not parent.is_symlink(), "grid-path")
+        require(path.resolve(strict=True) == path and stat.S_ISREG(path.lstat().st_mode), "grid-path")
+        sources[role] = path
+    return sources
+
+
+def signature(sources):
+    rows = []
+    for path in dict.fromkeys(sources.values()):
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size < 2**53, "grid-file")
+        rows.append((info.st_size, info.st_mtime_ns))
+    return rows
+
+
+def fingerprint(spec, sources, source, digest, tick):
+    hashes = {}
+    for path in dict.fromkeys(sources.values()):
+        current = hashlib.sha256()
+        with source(str(path)) as stream:
+            while chunk := stream.read(1024 * 1024):
+                tick()
+                current.update(chunk)
+        digest.update(current.digest())
+        hashes[path] = current.digest()
+    identities = {(hashes[sources[role]], spec[role]["variable"], tuple(sorted(spec[role].get("select", {}).items())))
+                  for role in MEASURED}
+    require(len(identities) == len(MEASURED), "same-grid-field")
+
+
+def axes(field, np):
+    require(len(field.dims) == 2 and field.dtype.kind in "fiu", "grid-dimension")
+    names = {}
+    for dim in field.dims:
+        require(dim in field.coords and field[dim].dims == (dim,), "coordinates")
+        axis = field[dim]
+        kind = axis.attrs.get("standard_name", {"lat": "latitude", "lon": "longitude"}.get(dim, dim))
+        require(kind in ("latitude", "longitude") and kind not in names, "coordinates")
+        names[kind] = dim
+        degrees = "north" if kind == "latitude" else "east"
+        require(axis.attrs.get("units") in ("degrees_" + degrees, "degree_" + degrees), "coordinate-units")
+        require(1 <= axis.size <= 4_000_000 and axis.dtype.kind in "fiu", "coordinates")
+        values = axis.values.astype("float64")
+        step = np.diff(values)
+        require(np.isfinite(values).all() and (np.all(step > 0) or np.all(step < 0)), "coordinates")
+        if kind == "latitude":
+            require(np.all(np.abs(values) <= 90), "latitude")
+        else:
+            require(values.min() >= -180 and values.max() <= 360 and
+                    (values.min() >= 0 or values.max() <= 180) and np.ptp(values) < 360, "longitude")
+    return field.rename({v: k for k, v in names.items() if k != v})
+
+
+def scalar_time(coord, np):
+    require(coord.ndim == 0 and coord.dtype.kind == "M" and not np.isnat(coord.values), "grid-time")
+    stamp = coord.values[()]
+    require(stamp == stamp.astype("datetime64[s]"), "grid-time")
+    return timestamp(np.datetime_as_string(stamp, unit="s") + "Z")
+
+
+def clocks(field, expected, np):
+    """Handle CF valid time or an explicit initial time plus a decoded forecast period."""
+    clocks_found = {}
+    level = {}
+    for name, coord in field.coords.items():
+        if name in ("latitude", "longitude"):
+            continue
+        kind = coord.attrs.get("standard_name", name)
+        if name in ("valid_time", "lead_time", "init_time"):
+            kind = name
+        if kind in ("forecast_period", "lead_time"):
+            require(coord.ndim == 0 and coord.dtype.kind == "m" and not np.isnat(coord.values), "forecast-lead")
+            lead = coord.values[()]
+            require(lead >= np.timedelta64(0, "s") and lead == lead.astype("timedelta64[s]") and
+                    "lead" not in clocks_found, "forecast-lead")
+            clocks_found["lead"] = lead
+        elif kind in ("forecast_reference_time", "init_time", "time", "valid_time"):
+            key = "init" if kind in ("forecast_reference_time", "init_time") else kind
+            require(key not in clocks_found, "grid-time")
+            clocks_found[key] = scalar_time(coord, np)
+        elif kind not in ("realization", "member", "ensemble", "number"):
+            require(coord.ndim == 0 and coord.dtype.kind in "iuf" and np.isfinite(coord.values) and
+                    kind not in level and coord.attrs.get("units"), "level")
+            level[kind] = (str(coord.values.item()), coord.attrs["units"], coord.attrs.get("positive"))
+    valid, init = clocks_found.get("valid_time"), clocks_found.get("init")
+    time, lead = clocks_found.get("time"), clocks_found.get("lead")
+    if lead is not None:
+        init = init or time
+        require(init and np.datetime64(init[:-1]) + lead == np.datetime64(expected[:-1]), "forecast-lead")
+        require(time in (None, init, expected), "valid-time")
+    else:
+        require((valid or time) and time in (None, expected), "valid-time")
+    require(valid in (None, expected) and (not init or init <= expected), "valid-time")
+    return init, level
+
+
+def select_fields(stack, sources, spec, xr, np):
+    datasets, arrays, levels, origins = {}, {}, {}, {}
+    for role, path in sources.items():
+        if path not in datasets:
+            with path.open("rb") as stream:
+                magic = stream.read(8)
+            require(magic[:4] in (b"CDF\x01", b"CDF\x02", b"CDF\x05") or magic == b"\x89HDF\r\n\x1a\n", "netcdf")
+            engine = "scipy" if magic[:4] in (b"CDF\x01", b"CDF\x02") else "netcdf4"
+            datasets[path] = stack.enter_context(xr.open_dataset(
+                path, engine=engine, cache=False, mask_and_scale=True, decode_times=True, decode_timedelta=True))
+        ds = datasets[path]
+        item = spec[role]
+        variable = item["variable"]
+        require(variable in ds.data_vars, "grid-variable")
+        field = ds[variable]
+        select = item.get("select", {})
+        require(all(k in field.dims and i < field.sizes[k] for k, i in select.items()), "selection")
+        field = axes(field.isel(select), np)
+        require(field.attrs.get("cell_methods", "").strip() in ("", "time: point"), "cell-method")
+        require("grid_mapping" not in field.attrs, "projected-grid")
+        if role == "area":
+            require(field.attrs.get("standard_name") == "cell_area" and field.attrs.get("units") in
+                    ("m2", "m^2", "km2", "km^2") and set(field.coords) == {"latitude", "longitude"}, "cell-area")
+        else:
+            require(field.attrs.get("units") == spec["unit"] and
+                    field.attrs.get("standard_name") == spec["standardName"], "variable-unit")
+            origins[role], levels[role] = clocks(field, spec["validTime"], np)
+        arrays[role] = field
+    require(levels["reference"] == levels["baseline"] == levels["candidate"], "level")
+    origin = origins["baseline"]
+    require(origin == origins["candidate"], "forecast-origin")
+    if "decision" in spec:
+        d = spec["decision"]
+        require(origin and origin <= min(d["baselineAvailable"], d["candidateAvailable"]) and
+                max(d["baselineAvailable"], d["candidateAvailable"]) <= d["cutoff"] < spec["validTime"], "availability")
+    try:
+        xr.align(*arrays.values(), join="exact", copy=False)
+    except ValueError as error:
+        raise InvalidGrid("coordinates") from error
+    return arrays, origin
+
+
+def benchmark_weights(field, np, info):
+    try:
+        from weatherbenchX import weighting
+    except ImportError as error:
+        raise InvalidGrid("weatherbenchX-unavailable") from error
+    lat = field.latitude.values.astype("float64")
+    lon = field.longitude.values.astype("float64")
+    require(len(lat) >= 2 and len(lon) >= 2 and
+            np.allclose(np.diff(lon), lon[1] - lon[0], rtol=1e-8, atol=1e-10), "weighting-grid")
+    info["weightingSource"] = hashlib.sha256(Path(weighting.__file__).read_bytes()).hexdigest()
+    weights = weighting.GridAreaWeighting().weights(field.assign_coords(latitude=lat))
+    require(weights.dims == ("latitude",) and weights.shape == lat.shape and
+            np.isfinite(weights.values).all() and np.all(weights.values > 0), "weighting-grid")
+    return weights.values
+
+
+def blocks(arrays, tick, np, info):
+    field = arrays["reference"]
+    ny, nx = field.sizes["latitude"], field.sizes["longitude"]
+    area = arrays.get("area")
+    if area is None:
+        weights = benchmark_weights(field, np, info)
+    width = min(nx, BLOCK_CELLS)
+    height = max(1, BLOCK_CELLS // width)
+    for y in range(0, ny, height):
+        for x in range(0, nx, width):
+            tick()
+            yi, xi = slice(y, y + height), slice(x, x + width)
+            chunks = {key: data.isel(latitude=yi, longitude=xi).transpose("latitude", "longitude").values
+                      for key, data in arrays.items()}
+            if area is None:
+                chunks["area"] = np.broadcast_to(weights[yi, None], chunks["reference"].shape)
+            require(np.isfinite(chunks["area"]).all() and (chunks["area"] > 0).all(), "cell-area")
+            for role in MEASURED:
+                values = chunks[role]
+                require(not np.isinf(values).any() and np.all(np.isnan(values) | (np.abs(values.astype("float64", copy=False)) < 1e12)), "measurement")
+                chunks[role] = values.ravel()
+            yield zip(*(chunks[key] for key in MEASURED), chunks["area"].ravel())
+
+
+def add(totals, a, b, weight):
+    totals[0] += weight
+    totals[2] += a * weight
+    totals[3] += a * a * weight
+    totals[4] += b * weight
+    totals[5] += b * b * weight
+
+
+def accumulate(arrays, tick, np, unit, replay, info):
+    area = arrays.get("area")
+    factor = 10**15 if area is None else (10**12 if area.attrs["units"].startswith("km") else 10**6)
+    total_area = 0
+    equal, weighted = [0] * 6, [0] * 6
+    quantum = Decimal("0.000001")
+    for block in blocks(arrays, tick, np, info):
+        for ref, base, cand, size in block:
+            weight = int((Decimal(str(size)) * factor).to_integral_value(ROUND_HALF_EVEN))
+            require(0 < weight <= 10**23, "cell-area")
+            total_area += weight
+            if unit == "K":
+                require(not any(v < 0 for v in (ref, base, cand)), "variable-unit")
+            if any(math.isnan(v) for v in (ref, base, cand)):
+                equal[1] += 1
+                continue
+            ref, base, cand = (Decimal(str(x)).quantize(quantum, rounding=ROUND_HALF_EVEN) for x in (ref, base, cand))
+            if replay:
+                # Independent reduction in native units, with no intermediate micro-unit conversion.
+                for totals, scale in ((equal, 1), (weighted, weight)):
+                    totals[0] += scale
+                    for i, forecast in ((2, base), (4, cand)):
+                        residual = forecast - ref
+                        totals[i] += abs(residual) * scale
+                        totals[i + 1] += residual ** 2 * scale
+            else:
+                obs, baseline, candidate = (int(x * 10**6) for x in (ref, base, cand))
+                a, b = abs(baseline - obs), abs(candidate - obs)
+                add(equal, a, b, 1)
+                add(weighted, a, b, weight)
+    if replay:
+        for totals in (equal, weighted):
+            for i in range(2, 6):
+                totals[i] = int(totals[i] * (10**6 if i % 2 == 0 else 10**12))
+    return equal, weighted, total_area
+
+
+def evaluate(spec, sources, tick, replay):
+    try:
+        import numpy as np
+        import xarray as xr
+    except ImportError as error:
+        raise InvalidGrid("xarray-unavailable") from error
+    try:
+        with ExitStack() as stack, localcontext() as ctx:
+            ctx.prec = 90
+            tick()
+            arrays, origin = select_fields(stack, sources, spec, xr, np)
+            info = dict(standardName=spec["standardName"], validTime=spec["validTime"],
+                        weighting=spec.get("weighting", "cell_area"), xarray=xr.__version__)
+            if origin:
+                info["forecastReferenceTime"] = origin
+            if "decision" in spec:
+                info["decision"] = spec["decision"]
+            return info, *accumulate(arrays, tick, np, spec["unit"], replay, info)
+    except ImportError as error:
+        raise InvalidGrid("netcdf-backend-unavailable") from error
+    except (IndexError, RuntimeError, AssertionError, AttributeError) as error:
+        raise InvalidGrid("grid-read") from error

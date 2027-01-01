@@ -13,6 +13,8 @@ import { formatBytes } from '@/lib/formatBytes'
 import { downloadTextFile } from '@/lib/sessionMarkdown'
 import skill from '../../../../../.agents/skills/research-tree/SKILL.md?raw'
 import compute from '../../../../../scripts/research/research_compute.py?raw'
+import gridWorker from '../../../../../scripts/research/research_grid.py?raw'
+import gridGuide from '../../../../../src/skills/bundled/extreme-weather-diagnosis/references/07_grid_verification.md?raw'
 import slurm from '../../../../../scripts/research/research_slurm.py?raw'
 import ocean from '../../../../../scripts/research/examples/ocean.csv?raw'
 import land from '../../../../../scripts/research/examples/land.csv?raw'
@@ -57,8 +59,9 @@ function ComputeGuide() {
   return <details className="space-y-2">
     <summary className={summary}>{t('research.resources.guide')}</summary>
     <p className={small}>{t('research.resources.guideText')}</p>
+    <p className={small}>{t('research.resources.gridGuide')}</p>
     <div className={row}>
-      {Object.entries({ 'research_compute.py': compute, 'research_slurm.py': slurm }).map(([name, script]) =>
+      {Object.entries({ 'research_compute.py': compute, 'research_grid.py': gridWorker, 'research_slurm.py': slurm }).map(([name, script]) =>
         <Button key={name} size="sm" variant="secondary" icon={<Download size={14} strokeWidth={1.75} aria-hidden />}
           onClick={() => downloadTextFile(script, name, 'text/x-python;charset=utf-8')}>
           {t('research.resources.download', { name })}
@@ -66,6 +69,10 @@ function ComputeGuide() {
       <Button size="sm" variant="secondary" icon={<Download size={14} strokeWidth={1.75} aria-hidden />}
         onClick={() => downloadTextFile(skill, 'SKILL.md', 'text/markdown;charset=utf-8')}>
         {t('research.resources.download', { name: 'SKILL.md' })}
+      </Button>
+      <Button size="sm" variant="secondary" icon={<Download size={14} strokeWidth={1.75} aria-hidden />}
+        onClick={() => downloadTextFile(gridGuide, '07_grid_verification.md', 'text/markdown;charset=utf-8')}>
+        {t('research.resources.download', { name: '07_grid_verification.md' })}
       </Button>
     </div>
     <pre className={command}>{'python3 -I -B research_compute.py run PLAN.json INPUT NEW.json\n' +
@@ -272,7 +279,7 @@ function compareMetric(baseline?: string, candidate?: string): Comparison | unde
   return { baseline, candidate, worse: metricUnits(candidate) > metricUnits(baseline) }
 }
 
-function groupRows(result: Groups, overallLabel: string) {
+function groupRows(result: Groups, overallLabel: string, areaLabel: string) {
   if ('overall' in result) {
     const metrics = (name: string, group: typeof result.overall): Group => ({
       name, count: group.count + ' / ' + group.missing,
@@ -281,7 +288,8 @@ function groupRows(result: Groups, overallLabel: string) {
     })
     return {
       overall: metrics(overallLabel, result.overall),
-      rows: result.groups.map(item => metrics([item.region, item.station, item.season].join(' / '), item)),
+      rows: result.grid ? [metrics(areaLabel, result.grid.byArea)] :
+        result.groups.map(item => metrics([item.region, item.station, item.season].join(' / '), item)),
     }
   }
   const errors = (name: string, count: number, baseline: number, candidate: number): Group => ({
@@ -299,25 +307,36 @@ function GroupTable({ result }: { result: Groups }) {
   const t = useTranslation()
   const [onlyWorse, filter] = useState(false)
   const [page, select] = useState(0)
-  const overallLabel = t('research.resources.overall')
-  const { rows, overall } = useMemo(() => groupRows(result, overallLabel), [result, overallLabel])
+  const grid = 'grid' in result ? result.grid : undefined
+  const overallLabel = t(grid ? 'research.resources.equalCells' : 'research.resources.overall')
+  const areaLabel = t('research.resources.areaWeighted')
+  const { rows, overall } = useMemo(() => groupRows(result, overallLabel, areaLabel), [result, overallLabel, areaLabel])
   const worse = rows.filter(item => item.primary?.worse || item.secondary?.worse)
   const selected = onlyWorse ? worse : rows
   const size = 24
   const pages = Math.ceil(selected.length / size)
   const regional = 'overall' in result
   const headers = regional
-    ? [t('research.resources.regional'), t('research.resources.paired'), 'MAE', 'RMSE']
+    ? [t(grid ? 'research.resources.weighting' : 'research.resources.regional'), t('research.resources.paired'), 'MAE', 'RMSE']
     : [t('research.resources.classification'), t('research.resources.test'), t('research.resources.errors')]
   const metric = (item?: Comparison) => item ? <span className={item.worse ? 'font-medium text-[var(--color-error)]' : undefined}>
     {item.baseline} → {item.candidate}
   </span> : '—'
   return <div className="min-w-0 space-y-2">
+    {grid && <div className="space-y-1">
+      <p className={small}>{grid.standardName} · {grid.validTime} · xarray {grid.xarray}</p>
+      <p className={small}>
+        {grid.forecastReferenceTime && <>{t('research.resources.forecastOrigin')} {grid.forecastReferenceTime} · </>}
+        {grid.decision ? <>{t('research.resources.decision')} {grid.decision.cutoff}</> : t('research.resources.retrospective')}
+      </p>
+      <p className={small}>{t('research.resources.gridCoverage', { coverage: grid.coverage })} · {grid.weighting}</p>
+      {grid.orderChanged && <Badge size="sm" wrap tone="warning">{t('research.resources.rankingChanges')}</Badge>}
+    </div>}
     {!regional && <p className={small}>
       {t('research.resources.split', { train: result.train, test: result.test })} · {t('research.resources.accuracy')}{' '}
       {result.baselineAccuracy} → {result.candidateAccuracy}
     </p>}
-    {worse.length > 0 && <Switch size="sm" checked={onlyWorse} label={t('research.resources.worseOnly', { count: worse.length })}
+    {!grid && worse.length > 0 && <Switch size="sm" checked={onlyWorse} label={t('research.resources.worseOnly', { count: worse.length })}
       onChange={value => { filter(value); select(0) }} />}
     <table className="w-full table-fixed text-start text-xs leading-5 tabular-nums">
       <caption className="pb-1 text-start font-medium">

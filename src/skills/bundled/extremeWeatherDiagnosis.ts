@@ -14,6 +14,10 @@ import selfcheck from './extreme-weather-diagnosis/scripts/selfcheck_wx_common.p
 import quicklook from './extreme-weather-diagnosis/scripts/data_quicklook.py' with { type: 'text' }
 import audit from './extreme-weather-diagnosis/scripts/audit_notes.py' with { type: 'text' }
 import report from './extreme-weather-diagnosis/scripts/check_report.py' with { type: 'text' }
+import comparison from './extreme-weather-diagnosis/references/07_grid_verification.md' with { type: 'text' }
+import compute from '../../../scripts/research/research_compute.py' with { type: 'text' }
+import grid from '../../../scripts/research/research_grid.py' with { type: 'text' }
+import slurm from '../../../scripts/research/research_slurm.py' with { type: 'text' }
 
 export function registerExtremeWeatherDiagnosisSkill(): void {
   const { content } = parseFrontmatter(instructions)
@@ -28,6 +32,10 @@ export function registerExtremeWeatherDiagnosisSkill(): void {
       'references/04_data_traps.md': traps,
       'references/05_report_blueprint.md': blueprint,
       'references/06_writing_and_evidence.md': writing,
+      'references/07_grid_verification.md': comparison,
+      'scripts/research_compute.py': compute,
+      'scripts/research_grid.py': grid,
+      'scripts/research_slurm.py': slurm,
       'scripts/wx_common.py': common,
       'scripts/selfcheck_wx_common.py': selfcheck,
       'scripts/data_quicklook.py': quicklook,

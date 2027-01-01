@@ -49,7 +49,18 @@ function measured(row: z.infer<typeof scores>) {
     [row.baselineMae, row.candidateMae, row.baselineRmse, row.candidateRmse, row.maeReduction]
       .every(value => (value !== undefined) === (row.count > 0))
 }
+const utc = z.iso.datetime({ precision: 0 })
+const weight = z.string().regex(/^(0|[1-9]\d{0,37})$/)
+const grid = z.strictObject({
+  standardName: z.string().regex(/^[A-Za-z_][A-Za-z0-9_.-]{0,79}$/), validTime: utc,
+  forecastReferenceTime: utc.optional(), xarray: z.string().regex(/^[A-Za-z0-9.+_-]{1,80}$/),
+  decision: z.strictObject({ cutoff: utc, baselineAvailable: utc, candidateAvailable: utc }).optional(),
+  weighting: z.enum(['cell_area', 'weatherbenchX']), weightingSource: digest.optional(),
+  coverage: accuracy, matchedWeight: weight, totalWeight: weight,
+  orderChanged: z.boolean(), byArea: scores.refine(measured),
+})
 const regional = z.strictObject({
+  grid: grid.optional(),
   status: z.enum(['complete', 'incomplete']), unit: groupLabel, overall: scores.refine(measured),
   groups: z.array(scores.extend({ region: groupLabel, station: groupLabel, season: groupLabel }).refine(measured))
     .min(1).max(1024),
@@ -102,6 +113,34 @@ export function metricUnits(value: string) {
 }
 function distance(a: bigint, b: bigint) { return a > b ? a - b : b - a }
 
+function agreesWithGrid({ grid, overall, groups }: z.infer<typeof regional>) {
+  if (!grid) return true
+  const { byArea, decision, validTime, forecastReferenceTime: init } = grid
+  if (groups.length !== 1 || groups[0]!.region !== grid.standardName || groups[0]!.station !== 'grid' ||
+    groups[0]!.season !== validTime || byArea.count !== overall.count || byArea.missing !== overall.missing ||
+    (grid.weighting === 'weatherbenchX') !== !!grid.weightingSource || (init && init > validTime)) return false
+  if (decision && (!init || decision.cutoff >= validTime || [decision.baselineAvailable, decision.candidateAvailable]
+    .some(at => at < init || at > decision.cutoff))) return false
+  const part = BigInt(grid.matchedWeight)
+  const total = BigInt(grid.totalWeight)
+  const rate = metricUnits(grid.coverage)
+  const delta = 2n * distance(rate * total, part * scale)
+  if (!total || part > total || (part > 0n) !== !!overall.count || (part < total) !== !!overall.missing ||
+      delta > total || (delta === total && rate % 2n !== 0n)) return false
+  if (!overall.count) return !grid.orderChanged
+  const mae = metricUnits(byArea.baselineMae!) - metricUnits(byArea.candidateMae!)
+  if (distance(mae, metricUnits(byArea.maeReduction!)) > 1n) return false
+  for (const key of ['baseline', 'candidate'] as const) {
+    const mean = metricUnits(byArea[`${key}Mae`]!)
+    const rms = metricUnits(byArea[`${key}Rmse`]!)
+    if (mean > rms || (overall.count === 1 && (mean !== rms || mean !== metricUnits(overall[`${key}Mae`]!)))) return false
+  }
+  return grid.orderChanged === (['Mae', 'Rmse'] as const).some(suffix => {
+    const diff = (row: typeof overall) => metricUnits(row[`baseline${suffix}`]!) - metricUnits(row[`candidate${suffix}`]!)
+    return diff(overall) * diff(byArea) < 0n
+  })
+}
+
 function agreesWithGroups(result: z.infer<typeof resultSchema>) {
   if (!('groups' in result)) return true
   const { groups } = result
@@ -117,6 +156,7 @@ function agreesWithGroups(result: z.infer<typeof resultSchema>) {
       return error < count || (error === count && rate % 2n === 0n)
     })
   }
+  if (!agreesWithGrid(result)) return false
   const { overall } = result
   const measured = result.groups.filter(row => row.count)
   if (!overall.count) return true

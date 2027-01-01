@@ -111,6 +111,24 @@ it('keeps site applications local and lets the operator export only the selected
   expect(screen.getByRole('button', { name: 'Reserve experiment' })).toBeDisabled()
 })
 
+it('shows the two rankings and the measured coverage when a grid receipt is reopened', async () => {
+  const overall = { count: 4, missing: 0, baselineMae: '2', candidateMae: '1.5', baselineRmse: '2',
+    candidateRmse: '2.12132034356', maeReduction: '0.5' }
+  const byArea = { ...overall, candidateMae: '2.7', candidateRmse: '2.846049894152', maeReduction: '-0.7' }
+  const validTime = '2025-06-10T12:00:00Z'
+  const grid = { standardName: 'air_temperature', validTime, forecastReferenceTime: '2025-06-10T00:00:00Z',
+    weighting: 'cell_area', coverage: '1', matchedWeight: '20000000', totalWeight: '20000000',
+    orderChanged: true, xarray: '2025.6.1', byArea } as const
+  const groups = [{ ...overall, region: grid.standardName, station: 'grid', season: validTime }]
+  openSaved(makeReceipt('regional-errors', { status: 'complete', unit: 'K', groups, overall, grid }))
+  expect(await screen.findByText(/Ranking changes/)).toBeInTheDocument()
+  expect(screen.getByText('Area weighted')).toBeInTheDocument()
+  expect(screen.getByText('Equal cells')).toBeInTheDocument()
+  expect(screen.getByText(/Coverage 1 · cell_area/)).toBeInTheDocument()
+  expect(screen.getByText('2 → 2.7')).toBeInTheDocument()
+  expect(screen.getByText('2 → 1.5')).toBeInTheDocument()
+})
+
 function handoff() {
   const receipt = makeReceipt('classification', classification)
   const record = { actualSeconds: 29, exitCode: 0, jobId: '21', outputDigest: receipt.outputDigest, signal: 0, state: 'COMPLETED' }

@@ -38,6 +38,7 @@ test('the weather skill ships its complete kit and extracts it once, on first us
       const heading = 'Base directory for this skill: ' + root
       expect(first.text).toStartWith(heading)
       expect(first.text).toContain('scripts/selfcheck_wx_common.py')
+      expect(first.text).toContain('references/07_grid_verification.md')
       const instructions = first.text.slice(heading.length).split('## 用户请求')[0]!
       checkNeutral(instructions, 'prompt')
       expect(instructions).toContain('未知')
@@ -52,7 +53,12 @@ test('the weather skill ships its complete kit and extracts it once, on first us
     const files = readdirSync(source, { recursive: true, withFileTypes: true })
       .filter(item => item.isFile() && /\.(md|py)$/.test(item.name))
     expect(files.filter(file => file.name.endsWith('.py'))).toHaveLength(5)
-    expect(files.filter(file => file.name.endsWith('.md'))).toHaveLength(8)
+    expect(files.filter(file => file.name.endsWith('.md'))).toHaveLength(9)
+    for (const script of ['research_compute.py', 'research_grid.py', 'research_slurm.py']) {
+      const extracted = readFileSync(join(root, 'scripts', script), 'utf8')
+      expect(extracted).toBe(readFileSync(join(import.meta.dir, '../../../scripts/research', script), 'utf8'))
+      checkNeutral(extracted, script)
+    }
     for (const file of files) {
       const full = join(file.parentPath, file.name)
       const dest = join(root, full.slice(source.length + 1))

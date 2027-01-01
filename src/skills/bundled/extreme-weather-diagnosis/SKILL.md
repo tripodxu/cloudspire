@@ -1,6 +1,6 @@
 ---
 name: extreme-weather-diagnosis
-description: 对台风、极端降水和其他极端天气过程做可复现的观测诊断、来源核验、数据检查和报告审计。适用于个例研究，不用于数值模拟或一般科普。
+description: 对台风、极端降水和其他天气过程做可复现诊断、来源核验、观测检查与报告审计。支持同一时刻的 NetCDF 格点评分、预报可比性检查和站点作业复验，不自动训练或运行预报模型。
 compatibility: 数据工具使用 Python 3.10+、numpy、pandas，网格读取另需 xarray 和相应后端，绘图可用 matplotlib，中文 PDF 可用 XeLaTeX 和 ctex。缺依赖时按实际能力交付。
 ---
 
@@ -39,6 +39,8 @@ compatibility: 数据工具使用 Python 3.10+、numpy、pandas，网格读取�
 在 `experiments/00_common/CONVENTIONS.md` 记录参数值、证据位置、适用条件与未知项。区域须核对经度制、纬度顺序和边界。记录原始时区和日历，转换依据明确后再对齐时间。当地日界、累计区间和季年分别记录。
 
 实验脚本共享 `scripts/wx_common.py`。需要修改时复制到工作区，给读取函数传入已核准的本地文件模板。运行 `python -I -B scripts/selfcheck_wx_common.py "<共用模块目录>"`，检查全部 16 项并存日志。改动算子后重跑。解析场仅验证实现，还要用真实小样与独立算法或来源值比对。
+
+比较已有格点预报时读 `references/07_grid_verification.md`。从文件元数据生成清单，在获准的计算环境用 `scripts/research_compute.py` 读取并复验。并列报告等权、面积权重、覆盖率和排序翻转。缺业务到报证据时仅作事后检验。
 
 ### 4　选择实验
 
