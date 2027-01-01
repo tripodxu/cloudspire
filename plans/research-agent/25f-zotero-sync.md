@@ -24,7 +24,7 @@ $env:CLOUDSPIRE_ZOTERO_API_KEY = (Get-Credential -UserName 'Zotero' -Message '�
 bun --no-env-file $entry zotero-sync pull @scopeArgs --out papers-01.json
 ```
 
-检查返回的 `count`、`omitted` 和 `removed`。`count` 大于零时，在当前项目文献库选择导入，选中 `papers-01.json`。桌面端按[扩展名识别 Zotero JSON](../../desktop/src/components/research/library/PaperImport.tsx#L39-L50)，服务端[解析书目](../../src/server/services/research/library/bibliographyFormats.ts#L159-L200)后，交给现有[导入及版本处理](../../src/server/services/research/library/ingest.ts#L141-L222)。保留这份文件作为下一次拉取的参照。直接拉取不会写本地数据库。
+检查返回的 `count`、`omitted` 和 `removed`。`count` 大于零时，在当前项目文献库选择导入，选中 `papers-01.json`。桌面端按[扩展名识别 Zotero JSON](../../desktop/src/components/research/library/PaperImport.tsx#L39-L50)，服务端[解析书目](../../src/server/services/research/library/bibliographyFormats.ts#L177-L219)后，交给现有[导入及版本处理](../../src/server/services/research/library/ingest.ts#L141-L222)。保留这份文件作为下一次拉取的参照。直接拉取不会写本地数据库。
 
 ```powershell
 bun --no-env-file $entry zotero-sync pull @scopeArgs --after papers-01.json --out papers-02.json
@@ -53,6 +53,8 @@ $preview | ConvertTo-Json -Depth 12
 | `unchanged` | 目标条目已经具备所需属性，不写。 |
 | `review` | 标识、版本、题名、文献类型、回收站状态或重复候选需要复核，跳过此项。 |
 
+**书目类型与版次分别核对。** [预演和回读](../../src/server/services/research/library/zoteroSync.ts#L70-L85)要求条目类型也一致。新增期刊文章要有 DOI，新增预印本要有 arXiv 编号。会议论文只能增补已匹配的同版会议条目。书、章节、论文集和报告即使带有 DOI、刊名或预印本链接，也不能作为期刊文章或预印本写回。遇到类型冲突时，先查原始题录。旧交换文件若已丢失原始类别，应从原库重新导出。
+
 确认待写行和目标无误后方可执行。以下操作会修改 Zotero。输入上一步显示的 `approve`。项目、账号、文件内容、标签、集合或远端版本变化后，旧摘要失效，重新预演。
 
 ```powershell
@@ -60,7 +62,7 @@ $approval = Read-Host '确认写回后输入刚核对的 approve 摘要'
 bun --no-env-file $entry zotero-sync apply @scopeArgs @selection --approve $approval
 ```
 
-`verified` 表示写回后已按条目键核对题名、标识、版本、集合和标签。`conflict`、`failed`、`unverified`、`skipped` 分别表示版本冲突、远端拒绝该项、尚未核实、后续写入已停。批量操作可能部分成功。先在 Zotero 检查相关键，再重新预演剩余项。程序不会在响应丢失后自动重复创建。返回码 0 表示当前操作完成，1 表示无法执行，2 表示有待核项或集合移出记录。
+`verified` 表示写回后已按条目键核对题名、类型、标识、版本、集合和标签。`conflict`、`failed`、`unverified`、`skipped` 分别表示版本冲突、远端拒绝该项、尚未核实、后续写入已停。批量操作可能部分成功。先在 Zotero 检查相关键，再重新预演剩余项。程序不会在响应丢失后自动重复创建。返回码 0 表示当前操作完成，1 表示无法执行，2 表示有待核项或集合移出记录。
 
 ```powershell
 Remove-Item -LiteralPath Env:\CLOUDSPIRE_ZOTERO_API_KEY
@@ -77,5 +79,5 @@ Remove-Item -LiteralPath Env:\CLOUDSPIRE_ZOTERO_API_KEY
 [命令入口测试](../../src/entrypoints/zoteroSync.test.ts)启动真实源码 CLI 验证帮助与缺密钥退出，再把模拟 Zotero 响应经命令写成 JSON，交给临时 Cloudspire SQLite 库连续导入两次。[协议测试](../../src/server/services/research/library/zoteroSync.test.ts)拦截 HTTP 请求，检查目标地址、请求头、条件写入、回读、权限和冲突。未连真实账号或写真实 Zotero 库。
 
 ```powershell
-bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file test --max-concurrency=1 ./src/entrypoints/zoteroSync.test.ts ./src/server/services/research/library/zoteroSync.test.ts
+bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file test --max-concurrency=1 ./src/server/services/research/library/bibliography.test.ts ./src/server/services/research/library/zoteroSync.test.ts ./src/entrypoints/zoteroSync.test.ts
 ```
