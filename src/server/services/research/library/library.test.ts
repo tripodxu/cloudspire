@@ -13,7 +13,7 @@ import { type Paper, type SourceSelection } from './model.js'
 import { libraryNavigation } from './navigation.js'
 import { executePaperTool } from './operations.js'
 import * as pdf from './pdf.js'
-import { createSyntheticPdf } from './pdfFixture.js'
+import { createFigurePdf, createSyntheticPdf } from './pdfFixture.js'
 import { addNote, annotationRef, catalog, details, grantedPaperSource, paperOverview, paperRun, readSection, resolvePageWithAnchors, resolveWithAnchor, selectedCatalog, visibleNotes, type PaperAccess } from './reading.js'
 import { comparePapers } from './relationships.js'
 import { PaperStore } from './storage.js'
@@ -523,6 +523,103 @@ test('figures respect the serialized response budget without dropping a row or c
   expect(item.mentions[0]!.quote).not.toContain(term)
   const hit = item.continuations![0]!
   expect(await resolveWithAnchor(l.op, hit.ref)).toMatchObject({ status: 'verified', quote: term })
+})
+
+test('inspectFigure locates one bitmap and renders its displayed pixels only, excluding private margins', async () => {
+  using l = library()
+  const crops: string[] = []
+  for (const variant of ['single', 'single', 'reverse'] as const) {
+    const id = 'edition' + crops.length
+    const paper = await l.add(id, '10.1234/' + id, createFigurePdf('Private ' + id, variant))
+    const found = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(paper) }))
+    if (!('figures' in found)) throw Error('Missing figure')
+    const { label, caption } = found.figures[0]!
+    const target = { action: 'inspectFigure', ref: label.ref }
+    const locate = await executePaperTool(l.op, paperToolRequestSchema.parse(target))
+    expect(locate).toMatchObject({ status: 'located', page: 1, bounds: { x: 85, y: 192, width: 320, height: 160 } })
+    expect(JSON.stringify(locate)).not.toMatch(/Private|iVBORw0/)
+    if (!('region' in locate) || !locate.region) throw Error('Missing region')
+    const crop = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...target, region: locate.region }))
+    if (!('png' in crop) || !crop.png) throw Error('Missing crop')
+    crops.push(crop.png)
+    const pixels = await (await import('sharp')).default(Buffer.from(crop.png, 'base64')).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    expect(pixels.info.width).toBe(pixels.info.height * 2)
+    const left = (Math.floor(pixels.info.height / 2) * pixels.info.width + 24) * 3
+    expect([...pixels.data.subarray(left, left + 3)]).toEqual(variant === 'reverse' ? [0, 0, 255] : [255, 0, 0])
+    const right = left + (pixels.info.width - 48) * 3
+    expect([...pixels.data.subarray(right, right + 3)]).toEqual(variant === 'reverse' ? [255, 0, 0] : [0, 0, 255])
+    for (const change of [{ region: 'not-bound' }, { ref: caption.ref }]) {
+      const response = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...target, region: locate.region, ...change }))
+      expect(response).not.toHaveProperty('png')
+    }
+    l.pick()
+    await expect(executePaperTool(l.op, paperToolRequestSchema.parse({ ...target, region: locate.region }))).rejects.toThrow('unavailable')
+  }
+  expect(crops[0]).toBe(crops[1])
+  expect(crops[1]).not.toBe(crops[2])
+})
+
+test('inspectFigure never substitutes the entire page for ambiguous or missing image geometry', async () => {
+  using l = library()
+  for (const variant of ['pair', 'blank', 'clipped'] as const) {
+    const paper = await l.add(variant, undefined, createFigurePdf('Private margin', variant))
+    const found = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(paper) }))
+    if (!('figures' in found)) throw Error('Missing figure')
+    const response = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'inspectFigure', ref: found.figures[0]!.label.ref }))
+    expect(response).toMatchObject({ status: 'review', page: 1 })
+    expect(response).not.toHaveProperty('region')
+    expect(response).not.toHaveProperty('png')
+  }
+})
+
+test('inspectFigure rechecks the renderer and the original after an external preview', async () => {
+  using l = library()
+  let bytes = createFigurePdf()
+  l.op.external = async () => bytes
+  const result = await importPaper(l.op, importSchema.parse({
+    requestId: 'outside', pdf: { storage: 'external', relative: 'approved.pdf' },
+  }))
+  const paper = l.store.require(result.items[0]!.id)
+  const sourceIds = l.pick(paper)
+  const found = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds }))
+  if (!('figures' in found)) throw Error('Missing figure')
+  const target = { action: 'inspectFigure', ref: found.figures[0]!.label.ref }
+  const preview = await executePaperTool(l.op, paperToolRequestSchema.parse(target))
+  if (!('region' in preview) || !preview.region) throw Error('Missing region')
+  const render = paperToolRequestSchema.parse({ ...target, region: preview.region })
+  const override = process.env.NAPI_RS_NATIVE_LIBRARY_PATH
+  try {
+    process.env.NAPI_RS_NATIVE_LIBRARY_PATH = 'unsupported'
+    const response = await executePaperTool(l.op, render)
+    expect(response).toMatchObject({ status: 'review', reason: 'renderer-unavailable', page: 1 })
+    expect(response).not.toHaveProperty('png')
+  } finally {
+    if (override === undefined) delete process.env.NAPI_RS_NATIVE_LIBRARY_PATH
+    else process.env.NAPI_RS_NATIVE_LIBRARY_PATH = override
+  }
+  bytes = createFigurePdf('replaced', 'reverse')
+  expect(await executePaperTool(l.op, render)).toEqual({ status: 'unavailable' })
+  l.op.external = async () => {
+    l.op.external = async () => bytes
+    return createFigurePdf()
+  }
+  expect(await executePaperTool(l.op, render)).toEqual({ status: 'unavailable' })
+})
+
+test('inspectFigure shrinks only the authorized region when full resolution exceeds the bridge limit', async () => {
+  using l = library()
+  const paper = await l.add('dense', undefined, createFigurePdf('Hidden margin', 'dense'))
+  const found = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(paper) }))
+  if (!('figures' in found)) throw Error('Missing figure')
+  const target = { action: 'inspectFigure', ref: found.figures[0]!.label.ref }
+  const preview = await executePaperTool(l.op, paperToolRequestSchema.parse(target))
+  if (!('region' in preview) || !preview.region) throw Error('Missing region')
+  const result = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...target, region: preview.region }))
+  if (!('png' in result) || !result.png) throw Error('Missing scaled crop')
+  const encoded = Buffer.from(result.png, 'base64')
+  expect(encoded.readUInt32BE(16)).toBeLessThan(640)
+  expect(encoded.readUInt32BE(20)).toBeLessThan(320)
+  expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(PAPER_TOOL_RESULT_BYTES)
 })
 
 test('every evidence path distinguishes recognized text from a native text layer', async () => {

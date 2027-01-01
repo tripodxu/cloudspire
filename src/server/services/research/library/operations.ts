@@ -7,6 +7,7 @@ import { type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/inp
 import { importRecords, importPaper, importSchema, type PdfImport } from './ingest.js'
 import { type PaperAccess, addNote, discoverPapers, paperRun, selected, selectedCatalog, visibleNotes, readSection, resolveWithAnchor } from './reading.js'
 import { figureEvidence } from './figures.js'
+import { inspectFigure } from './figureImage.js'
 import { fingerprint } from './model.js'
 import { type PaperHost } from './host.js'
 import { comparePapers, paperReferences, relatedPapers } from './relationships.js'
@@ -33,6 +34,8 @@ export async function executePaperTool(op: PaperAccess, input: PaperToolRequest)
       return discoverPapers(op, input)
     case 'figures':
       return figureEvidence(op, input)
+    case 'inspectFigure':
+      return inspectFigure(op, input)
     case 'resolve': {
       const result = await resolveWithAnchor(op, input.ref)
       if (result.status !== 'verified') return result

@@ -1,5 +1,5 @@
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
-import { PAPER_TOOL_RESULT_BYTES, type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/input.js'
+import { PAPER_TOOL_RESULT_BYTES, printedLabels as labels, type Label, type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/input.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
 import { printedRows, printedUnit, textBounds, type Span, type TableRow } from './figureTables.js'
 import { fingerprint } from './model.js'
@@ -10,24 +10,10 @@ import { fullTextProjection, originalRange, searchableText } from './textMatch.j
 
 const excerptChars = 1536
 type Request = Extract<PaperToolRequest, { action: 'figures' }>
-type Label = { kind: 'figure' | 'table'; number: string; panel?: string; start: number; end: number }
 type Located = { unit: PaperUnit; label: Label; panelText?: Span; shared?: string }
 type Candidate = Located & {
   sourceId: string; revision: string; workId: string; mentions: PaperUnit[]
   queries: number[]; row?: TableRow; reason?: string; truncated: boolean; continuations: Span[]
-}
-
-function labels(text: string) {
-  const pattern = /(\b(?:fig(?:ure)?\.?|table)|图|表)\s{0,12}([a-z]?[0-9０-９]{1,6}(?:\.\d{1,5}){0,3}|[IVXLCDM]{1,10})(?:[（(]([a-z])[)）]|([a-z]))?(?![a-z0-9０-９])/giu
-  const result: Label[] = []
-  for (const match of text.matchAll(pattern)) {
-    const kind = /^(?:表|table)$/iu.test(match[1]!) ? 'table' : 'figure'
-    const number = match[2]!.normalize('NFKC').toUpperCase()
-    const panel = (match[3] ?? match[4])?.toLowerCase()
-    result.push({ kind, number, ...(panel && { panel }), start: match.index, end: match.index + match[0].length })
-    if (result.length > 1) break
-  }
-  return result
 }
 
 // Keep an unbroken caption as the authoritative context. A numbered panel
@@ -48,6 +34,16 @@ function panels(unit: PaperUnit, label: Label): Located[] {
     parts.push({ unit, label: { ...label, panel }, panelText: { unit, start, end: start + text.length }, shared })
   }
   return parts
+}
+
+// Region requests must start from the exact printed label, never an
+// arbitrary nearby paragraph, figure mention, table or inferred panel.
+export function isFigureLabel(unit: PaperUnit, start: number, end: number) {
+  const [label] = labels(unit.text)
+  if (!label || label.kind !== 'figure' || label.start !== start || label.end !== end ||
+      unit.text.slice(0, start).trim() || unit.method !== 'text' || panels(unit, label).length !== 1) return false
+  const rest = unit.text.slice(end).trimStart()
+  return /^[.:：。|—–]/u.test(rest) && !/^[-–—]\s*(?:\d|[a-z]\b)/iu.test(rest)
 }
 
 function key(label: Label) {

@@ -1,7 +1,7 @@
 import { type HistoryRow, isRecallPrompt, parts } from '../../services/research/context/history.js'
 import type { PaperToolInput } from './input.js'
 
-type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisibleInTranscriptOnly?: boolean }
+export type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisibleInTranscriptOnly?: boolean }
 
 function records(text: string) {
   // Leave record bodies unchanged, including comments and field boundaries.
@@ -21,23 +21,32 @@ function containsIdentifier(text: string, id: string) {
   return false
 }
 
-// An approval permits the write. It does not make model-generated metadata
-// user-supplied. Check provenance locally, without sending chat to the host.
-export function suppliedBibliography(rows: readonly Row[], request: Extract<PaperToolInput, { action: 'import' }>) {
+export function currentPaperPrompt(rows: readonly Row[]) {
   for (let i = rows.length - 1; i >= Math.max(0, rows.length - 4096); i--) {
     const row = rows[i]!
     if (row.type === 'system' && row.subtype === 'compact_boundary') break
     if (row.type !== 'user') continue
     if (row.isCompactSummary) break
-    if (row.isVirtual || row.isVisibleInTranscriptOnly || row.sourceToolAssistantUUID || row.sourceToolUseID ||
-        row.toolUseResult !== undefined || !isRecallPrompt(row)) continue
-    const text = records(parts(row).filter(b => b.type === 'text').map(b => b.text).join('\n'))
-    const input = records(request.input)
-    if (request.format === 'identifier' || (request.format === 'auto' && !/^(?:[@%[{]|TY\s+-)/iu.test(input))) {
-      const ids = input.split('\n').map(s => s.trim()).filter(Boolean)
-      return ids.length <= 1000 && ids.every(id => containsIdentifier(text, id))
-    }
-    return text.includes(input)
+    if (!isDirectPaperPrompt(row)) continue
+    return row
   }
-  return false
+}
+
+export function isDirectPaperPrompt(row: Row) {
+  return !row.isVirtual && !row.isVisibleInTranscriptOnly && !row.sourceToolAssistantUUID && !row.sourceToolUseID &&
+    row.toolUseResult === undefined && isRecallPrompt(row)
+}
+
+// An approval permits the write. It does not make model-generated metadata
+// user-supplied. Check provenance locally, without sending chat to the host.
+export function suppliedBibliography(rows: readonly Row[], request: Extract<PaperToolInput, { action: 'import' }>) {
+  const row = currentPaperPrompt(rows)
+  if (!row) return false
+  const text = records(parts(row).filter(b => b.type === 'text').map(b => b.text).join('\n'))
+  const input = records(request.input)
+  if (request.format === 'identifier' || (request.format === 'auto' && !/^(?:[@%[{]|TY\s+-)/iu.test(input))) {
+    const ids = input.split('\n').map(s => s.trim()).filter(Boolean)
+    return ids.length <= 1000 && ids.every(id => containsIdentifier(text, id))
+  }
+  return text.includes(input)
 }

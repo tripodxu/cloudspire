@@ -22,7 +22,7 @@
 4. [表格读取](../../src/server/services/research/library/figureTables.ts)同时支持默认解析的独立文本段和布局解析的制表符行。按同页坐标、列对齐、行间距、列数和数字行联合核查。每条记录对应一个印刷行，按列给出 `heading`、`value` 以及能从该列标题或数值直接定位的 `unit`。第一列也保留，避免读错行。所有符号、负号和数量级维持原样。
 5. 对准备引用的图号、图注、正文、表头、行标、取值和单位逐项调用 `resolve`。每个 `ref` 绑定授权范围、附件、修订号、段落、原文字符区间和摘要校验值。用 `audit` 复核所引证据。撤销授权、更换附件、内容变化或不能重新读出原件时，停止沿用旧引文。
 
-## 如何读结果
+## 如何读文字检索结果
 
 | 字段 | 允许据此陈述的内容 |
 | --- | --- |
@@ -33,15 +33,25 @@
 | `coverage` 与 `incomplete` | 区分题录、原件不可用、页面不完整和可读文本。失败页返回总数及前十六个页码。未检出不能证明论文中没有该图表。 |
 | `imageRead = false`、`rawDataRead = false` | 本操作仅核查文字与版面。结论需查看图像或原始数据时，要另取对应证据。 |
 
-这条链路只在文献库中本地解析，不新增上传请求。已授权对话依然会按原来的模型权限把返回的文字片段交给当前模型。涉及私有材料时，应使用满足数据边界的模型环境。
+文字检索在文献库内完成，不新增上传请求。已授权对话依旧按原有模型权限分享返回的文字片段。
+
+## 用户对图例、色标或读数提出疑问时
+
+例如“请核对原图里的色标方向，区分图上的读数和作者提供的数据。看不清就停在原页位置”。普通总结、检索或表格对照不会主动申请图像权限。
+
+1. Agent 先从 `figures` 取得准确的 `label.ref`，再请求 `inspectFigure`。[本地定位](../../src/server/services/research/library/figureImage.ts)重新核对授权附件、文件指纹、修订号、原文字段、PDF 复制权限及物理页。只接受能唯一对应到图注上方的内嵌位图。模型不能自选文件、页码、坐标、授权标记或整页截图。
+2. [图像授权](../../src/tools/ResearchLibraryTool/figureAccess.ts)核对本轮直接用户请求与图号。在已选账号的静态能力声明明确支持图像，或当前会话中同一模型已完成一次含用户图片的对话时，才允许发起单次确认。不会用论文图像试探模型。只支持文字、能力未知、绕过权限、自动批准、后台、拒绝、批准内容被改写、模型切换或授权失效时，不发送图片。
+3. 批准窗口说明模型、来源、图号、页码、区域和记录保留范围。只有用户批准本次区域后，才将可见版面的局部 PNG 交给当前会话模型。授权不扩展到其他区域。已产生的对话记录仍会保留，涉及私有材料时需使用符合本地数据边界的模型环境。
+4. [PDF.js 页面渲染](../../src/server/services/research/library/pdfEngine.ts)使用开发依赖目录或桌面应用 `app.asar.unpacked/node_modules` 内的 `@napi-rs/canvas` 1.0.9 及匹配平台的原生模块。裁片在内存中渲染，像素边界向内取整，不提取可能被遮盖的原始位图。PNG 超出工具预算时仅降低同一区域的分辨率，仍超限则保留本地定位。
+5. 缺少可信渲染器、多图并列、跨分图范围、仅有矢量图、旋转、裁切、注释遮挡或缺页均可能无法可靠定位。收到 `local-only` 时按页码和可用区域在本地查看。只有实际收到图片块才可描述可见内容，`region-prepared` 单独出现不能证明模型已看见图片。无法辨清图例、单位、坐标刻度时保留分歧。图上估读不能替代原始数据，也不能据此虚构精确数值。
 
 ## 离线复核
 
 在仓库根目录使用 Windows Bun 1.5.0。以下命令均使用临时用户目录。模拟文档只用于回归，不作为科研案例或演示结论。
 
 ```powershell
-bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file test --max-concurrency=1 --timeout=20000 ./src/tools/ResearchLibraryTool/ResearchLibraryTool.test.ts ./src/server/services/research/library/library.test.ts -t "figures |only host inputs"
+bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file test --max-concurrency=1 --timeout=20000 ./src/tools/ResearchLibraryTool/ResearchLibraryTool.test.ts ./src/server/services/research/library/library.test.ts -t "figures |inspectFigure|only host inputs"
 bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file scripts/quality-gate/mock-llm/index.ts --only mock-paper-library
 ```
 
-第一项覆盖两种 PDF 排版、中英文分图、相反图例、单位冲突、重复图号、外部文件撤权、OCR、缺页、续表和长段落分页。第二项由[现有离线场景](../../scripts/quality-gate/mock-llm/paperLibrary.ts)驱动真实本地服务和 CLI，检查授予的模型能看到所选表格与图注，不能读取未选文献。未以此推断真实视觉模型精度。
+第一项还检查裁片两端的实际像素、页眉页脚变化时图像字节保持一致、图内颜色反转、图片超限缩放、图号漂移、模型拒收图片、批准后换源和撤权。第二项由[现有离线场景](../../scripts/quality-gate/mock-llm/paperLibrary.ts)驱动真实本地服务和 CLI，先拒绝、再批准同一图像区域。测试核对模型实际收到的图片块与未选文献的隔离，未以此推断真实视觉模型的科研判读精度。

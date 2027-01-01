@@ -33,10 +33,11 @@ function localAssets() {
 
 const assets = localAssets()
 
-export function openPaper(bytes: Uint8Array) {
+export function openPaper(bytes: Uint8Array, CanvasFactory?: object) {
   return getDocument({
     // A transfer by PDF.js must not detach the original or its fingerprint.
     data: new Uint8Array(bytes),
+    ...(CanvasFactory && { CanvasFactory }),
     enableXfa: false,
     disableFontFace: true,
     useSystemFonts: false,
@@ -58,12 +59,17 @@ export function openPaper(bytes: Uint8Array) {
 // PDF.js may decode images while preparing operators. Keep this off the
 // ordinary text path, disable annotations and avoid rendering a second canvas.
 export async function hasPageImage(page: PDFPageProxy, viewport: PageViewport) {
+  return (await imageBoxes(page, viewport, true)).length > 0
+}
+
+export async function imageBoxes(page: PDFPageProxy, viewport: PageViewport, scan = false) {
   const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: AnnotationMode.DISABLE })
   // We already extracted a positioned number. An empty display list can
   // mean PDF.js rejected an oversized image, not that this is a text page.
   if (!fnArray.length) throw new Error('missing-page-operators')
   const { width, height } = viewport
-  const minArea = width * height * 0.5
+  const minArea = scan ? width * height * 0.5 : 0
+  const boxes: Array<{ x: number; y: number; width: number; height: number }> = []
   const stack: Array<{ matrix: number[]; clip: number[] | null }> = []
   let matrix = viewport.transform
   let clip: number[] | null = [0, 0, width, height]
@@ -86,7 +92,7 @@ export async function hasPageImage(page: PDFPageProxy, viewport: PageViewport) {
       }
     } else if (op === OPS.restore || op === OPS.paintFormXObjectEnd) {
       const saved = stack.pop()
-      if (!saved) return false
+      if (!saved) return []
       matrix = saved.matrix
       clip = saved.clip
     } else if (op === OPS.transform) {
@@ -95,14 +101,22 @@ export async function hasPageImage(page: PDFPageProxy, viewport: PageViewport) {
       // PDF.js places the clipping path's bounding box on constructPath.
       clip = fnArray[i + 1] === OPS.constructPath ? visibleBounds(argsArray[i + 1][2]) : null
     } else if (op === OPS.paintImageXObject && args[1] >= 128 && args[2] >= 128) {
-      // A bitmap paints a unit square. Require both the transformed area
+      // A bitmap paints a unit square. For scan detection, require both the transformed area
       // and its visible bounds to occupy at least half of the page.
       if (Math.abs(matrix[0]! * matrix[3]! - matrix[1]! * matrix[2]!) < minArea) continue
+      // A rotated, skewed or clipped image does not define a reliable
+      // rectangular figure. Never widen the region to a bounding rectangle.
+      if (!scan && (Math.abs(matrix[1]!) > 0.001 || Math.abs(matrix[2]!) > 0.001)) return []
       const visible = visibleBounds([0, 0, 1, 1])
-      if (visible && (visible[2]! - visible[0]!) * (visible[3]! - visible[1]!) >= minArea) return true
+      if (!scan && (!visible || Math.abs(visible[2]! - visible[0]! - Math.abs(matrix[0]!)) > 0.01 ||
+          Math.abs(visible[3]! - visible[1]! - Math.abs(matrix[3]!)) > 0.01)) return []
+      if (visible && (visible[2]! - visible[0]!) * (visible[3]! - visible[1]!) >= minArea) {
+        boxes.push({ x: visible[0]!, y: visible[1]!, width: visible[2]! - visible[0]!, height: visible[3]! - visible[1]! })
+        if (scan) return boxes
+      }
     }
   }
-  return false
+  return boxes
 }
 
 /**

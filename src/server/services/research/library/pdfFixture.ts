@@ -19,6 +19,36 @@ const hex = (value: number) => value.toString(16).padStart(4, '0')
 const utf16 = (value: string) => value.split('').map(char => hex(char.charCodeAt(0))).join('')
 const stream = (data: string) => ({ dict: '', data: new TextEncoder().encode(data) })
 
+// A real bitmap with contrasting halves. The synthetic header and footer
+// must not affect any bytes of a correctly cropped figure.
+export function createFigurePdf(margin = 'Private margin', variant: 'single' | 'pair' | 'blank' | 'reverse' | 'dense' | 'clipped' = 'single') {
+  const data = Buffer.alloc(320 * 160 * 3)
+  for (let i = 0; i < data.length / 3; i++) data[i * 3 + ((i % 320 < 160) !== (variant === 'reverse') ? 0 : 2)] = 255
+  if (variant === 'dense') {
+    let state = 42
+    for (let i = 0; i < data.length; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      data[i] = state >>> 24
+    }
+  }
+  const paint = (x: number, width: number) => 'q ' + width + ' 0 0 160 ' + x + ' 440 cm /Picture Do Q'
+  const image = variant === 'pair' ? paint(85, 148) + '\n' + paint(257, 148)
+    : variant === 'clipped' ? 'q 85 440 250 155 re W n ' + paint(85, 320) + ' Q'
+    : variant === 'blank' ? '' : paint(85, 320)
+  const text = (y: number, value: string) => 'BT /F1 12 Tf 85 ' + y + ' Td (' + value + ') Tj ET'
+  return buildPdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Picture 6 0 R >> >> /Contents 4 0 R >>',
+    stream([image, text(755, margin), text(420, 'Figure 3. Contrasting classes'), text(20, margin)].join('\n')),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    {
+      dict: '/Type /XObject /Subtype /Image /Width 320 /Height 160 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode',
+      data: deflateSync(data),
+    },
+  ])
+}
+
 /**
  * A fresh test PDF. Each input row is a line, a tab separates columns.
  * Empty pages carry a raster image without text. For multilingual extraction

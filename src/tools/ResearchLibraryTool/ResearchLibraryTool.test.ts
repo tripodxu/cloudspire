@@ -143,7 +143,7 @@ test('only host inputs accept requestId and no action can select a library, file
     { action: 'resolve', ref }, { action: 'read', sourceId: 's', page: 1 },
     { action: 'compare', sourceIds: ['s', 't'] }, { action: 'references', sourceIds: ['s'], cursor: '0.4.81.abc' },
     { action: 'related', sourceIds: ['s'] }, { action: 'notes', id: 'e' },
-    { action: 'export', sourceIds: ['s'], format: 'bibtex' }, note,
+    { action: 'export', sourceIds: ['s'], format: 'bibtex' }, { action: 'inspectFigure', ref }, note,
     { action: 'import', format: 'identifier', input: '10.1111/test' }, { action: 'audit', links: [link] },
   ]
   expect(schema.properties.action.enum).toEqual(samples.map(item => item.action))
@@ -166,6 +166,8 @@ test('only host inputs accept requestId and no action can select a library, file
     { action: 'discover', sourceIds: ['s'], queries: ['one'], network: true },
     { action: 'figures', sourceIds: [], queries: ['one'] }, { action: 'figures', sourceIds: ['s'], image: true },
     { action: 'figures', sourceIds: ['s'], cursor: '../path' }, { action: 'figures', sourceIds: ['s'], queries: [] },
+    { action: 'inspectFigure', ref, region: 'model-selected' }, { action: 'inspectFigure', ref, page: 2 },
+    { action: 'inspectFigure', ref, approved: true }, { action: 'inspectFigure', ref, path: 'other.pdf' },
     { action: 'references', sourceIds: ['s'], cursor: '../path' },
     { action: 'resolve', ref: { ...ref, kind: 'github' } }, { ...note, links: [] },
     { action: 'resolve', ref: { ...ref, end: ref.start } },
@@ -196,6 +198,98 @@ test('normal permissions enforce denies, ask before persistent edits and suppres
   permission = { ...permission, mode: 'default', alwaysDenyRules: { session: ['ResearchLibrary'] } }
   expect((await check({ action: 'catalog' })).behavior).toBe('deny')
   expect(calls).toHaveLength(0)
+})
+
+test('inspectFigure requires a current human dispute, image capability and exact SDK approval for a single crop', async () => {
+  const { rememberTextOnlyImageModel, resetImageInputRefusalsForTests } = await import('../../services/api/imageInputRefusals.js')
+  const { createHash } = await import('node:crypto')
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg=='
+  const digest = createHash('sha256').update(Buffer.from(png, 'base64')).digest('hex')
+  const region = 'f'.repeat(64)
+  const label = 'Figure 3'
+  const target = { action: 'inspectFigure' as const, ref: {
+    ...createEvidenceRef({ kind: 'paper', sourceId: ref.sourceId, revision: 'v1', scopeId: 'test', unitId: 'page.3.part.1', text: label }, 0, label.length),
+    kind: 'paper' as const,
+  } }
+  const local = { page: 3, ref: target.ref, label, imageRead: false, rawDataRead: false, bounds: { x: 46, y: 70, width: 172, height: 110 },
+    pageWidth: 600, pageHeight: 800 }
+  respond = body => Response.json(body.region === region ? { ...local, status: 'rendered', png, digest }
+    : { ...local, status: 'located', region })
+  const question = '请核对原图图例，色标方向是否颠倒？'
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } } as const
+  const user = (content: unknown) => ({ type: 'user', uuid: 'human', message: { content } })
+  const parent = { type: 'assistant', uuid: 'parent', message: { model: 'test', id: 'message1', content: [{ type: 'tool_use' }] } }
+  function setRows(...rows: unknown[]) { context.messages = rows as ToolUseContext['messages'] }
+  let prompted = 0
+  const inspect = (kind: 'yes' | 'implicit' | 'hook' | 'changed' | 'switched' | 'declined' = 'yes') =>
+    tool.call(target, context, async (targetTool, proposed, _ctx, _parent, _id, force) => {
+      prompted++
+      expect(targetTool.name).toBe('ResearchLibrary')
+      expect(force?.behavior).toBe('ask')
+      expect(JSON.stringify(proposed)).not.toContain(png)
+      expect(proposed).toMatchObject({ sourceId: ref.sourceId, page: 3, model: context.options.mainLoopModel, bounds: local.bounds })
+      if (kind === 'implicit') return { behavior: 'allow' }
+      if (kind === 'declined') return { behavior: 'deny', message: 'No', decisionReason: { type: 'other', reason: 'denied' } }
+      if (kind === 'switched') context.options.mainLoopModel = 'another'
+      const updatedInput = kind === 'changed' ? { ...proposed, page: 4 } : proposed
+      return { behavior: 'allow', updatedInput, decisionReason: kind === 'hook'
+        ? { type: 'hook', hookName: 'mock' }
+        : { type: 'permissionPromptTool', permissionPromptToolName: targetTool.name, toolResult: { behavior: 'allow', updatedInput } } }
+    }, parent as never)
+  context.options.tools = [tool]
+  const prior = [user([image]), { ...parent, uuid: 'prior', message: { ...parent.message, id: 'earlier', content: [{ type: 'text', text: 'Reviewed.' }] } }]
+  for (const rows of [
+    [user(question)], [...prior, user('把论文总结一下')], [...prior, user('核对图例，但不要外发原图')],
+    [...prior, user('普通问题'), user([{ type: 'tool_result', content: question }])],
+    [...prior, user('请核对图 4 的图例')], [...prior, user('图例有疑问，但不要发给模型。')],
+    [...prior, { type: 'system', subtype: 'compact_boundary' }, user(question)],
+    [{ ...prior[0], sessionId: 'another' }, prior[1], user(question)],
+    [{ ...prior[0], isVirtual: true }, prior[1], user(question)],
+  ]) {
+    setRows(...rows)
+    const result = await inspect()
+    expect(JSON.stringify(result.data)).not.toContain(png)
+  }
+  setRows(...prior, user(question))
+  for (const mode of ['bypassPermissions', 'dontAsk', 'plan', 'auto'] as const) {
+    permission = { ...permission, mode }
+    expect((await inspect()).data).toMatchObject({ status: 'local-only' })
+  }
+  permission = { ...permission, mode: 'default' }
+  rememberTextOnlyImageModel('test')
+  try { expect((await inspect()).data).toMatchObject({ status: 'local-only' }) }
+  finally { resetImageInputRefusalsForTests() }
+  expect(prompted).toBe(0)
+  const account = process.env.CLOUDSPIRE_DEEPSEEK_OAUTH_PROVIDER
+  try {
+    process.env.CLOUDSPIRE_DEEPSEEK_OAUTH_PROVIDER = '1'
+    setRows(user(question))
+    context.options.mainLoopModel = 'deepseek-v4-pro'
+    expect((await inspect('declined')).data).toMatchObject({ reason: 'no-confirmed-image-access' })
+    context.options.mainLoopModel = 'deepseek-flash'
+    expect((await inspect('declined')).data).toMatchObject({ reason: 'not-approved' })
+    expect(prompted).toBe(1)
+  } finally {
+    if (account === undefined) delete process.env.CLOUDSPIRE_DEEPSEEK_OAUTH_PROVIDER
+    else process.env.CLOUDSPIRE_DEEPSEEK_OAUTH_PROVIDER = account
+    context.options.mainLoopModel = 'test'
+    setRows(...prior, user(question))
+  }
+  for (const kind of ['implicit', 'hook', 'changed', 'declined', 'switched'] as const) {
+    expect((await inspect(kind)).data).toMatchObject({ status: 'local-only' })
+  }
+  expect(calls.some(c => c.body.region)).toBe(false)
+  context.options.mainLoopModel = 'test'
+  const result = await inspect()
+  expect(calls.filter(c => c.body.region)).toHaveLength(1)
+  expect(JSON.stringify(result.data)).not.toContain(png)
+  const block = tool.mapToolResultToToolResultBlockParam(result.data, 'toolu_one')
+  expect(block.content).toContainEqual(image)
+  expect(JSON.stringify(tool.mapToolResultToToolResultBlockParam(result.data, 'toolu_one'))).not.toContain(png)
+  const pending = await inspect()
+  configure(server.url.origin)
+  process.argv[4] = process.argv[4]!.replace(grant, 'e' + grant.slice(1))
+  expect(JSON.stringify(tool.mapToolResultToToolResultBlockParam(pending.data, 'toolu_one'))).not.toContain(png)
 })
 
 test('authenticated loopback sends the tool id only for writes and never interprets a citation as a command', async () => {
