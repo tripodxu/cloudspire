@@ -1,4 +1,4 @@
-import type { Message } from '../../types/message.js'
+import { launchPauseMessage } from '../../shared/researchLaunch.js'
 import { maxRepairs, maxTrials } from './experiments.js'
 import { invokedProgram } from './programPath.js'
 import { verifiedStudyPlan } from './publications.js'
@@ -49,46 +49,44 @@ async function inspection(tool: string, command: unknown) {
 
 // Scope to the current native study. This gate only *narrows* the normal
 // tool permissions after hooks and permission edits. It cannot grant a run.
-export function studyLaunchGate(rows: Message[], remaining: number) {
+export function studyLaunchGate(rows: Parameters<typeof collectStudyReceipts>[0], remaining: number) {
   const history = collectStudyReceipts(rows)
   const plan = history.checkpoints.find(verifiedStudyPlan)
   if (!plan || (plan.input as { purpose?: string }).purpose !== 'analysis') return
   const runs = attempts(history.receipts, plan.index)
   const limit = (plan.result as { objectives: string[] }).objectives.length * maxTrials
   const reserved = new Set<string>()
-  const unmatched = 'Study execution paused. '
   return async (tool: string, input: unknown) => {
     if (!input || typeof input !== 'object' || !('command' in input)) return
     const program = invokedProgram(tool, input.command)
     if (!program) {
       if (await inspection(tool, input.command)) return
-      return unmatched + 'Use read-only inventory, built-in calculations, or one traceable command with an absolute script path. ' +
-        'Generated code needs a complete Read and an isolated runner. Do not substitute inline code.'
+      return launchPauseMessage('trace')
     }
-    if (history.truncated || !history.available) return unmatched + 'Recover complete planning and execution records before running more programs.'
-    if (remaining < 3) return unmatched + 'Use the remaining requests to review existing evidence and answer.'
+    if (history.truncated || !history.available) return launchPauseMessage('history')
+    if (remaining < 3) return launchPauseMessage('review')
     const key = dependencyKey(program.script)
     const files = program.files.map(dependencyKey).sort()
     const branch = JSON.stringify([key, files])
     const prior = runs.filter(run => run.programKey === key &&
       JSON.stringify([...(run.argumentFiles ?? [])].sort()) === JSON.stringify(files))
     if (reserved.has(branch) || prior.some(run => run.state === 'pending')) {
-      return unmatched + 'The program and input are already in flight. Use TaskOutput for the existing job.'
+      return launchPauseMessage('pending')
     }
     if (prior.length > maxRepairs && prior.slice(-maxRepairs - 1).every(run => run.state === 'failed')) {
-      return unmatched + 'Two repairs already failed on this input. Record the blocker or test a different case.'
+      return launchPauseMessage('repairs')
     }
-    if (runs.length + reserved.size >= limit) return unmatched + 'The study run limit has been reached. Review the existing tests.'
+    if (runs.length + reserved.size >= limit) return launchPauseMessage('limit')
     const written = history.receipts.findLast(row => row.kind === 'write' && row.state !== 'failed' &&
       (row.fileKey === key || row.revisionKey === key))
     if (written) {
       const read = history.receipts.findLast(row => row.fileKey === key && row.kind === 'read')
       if (!read?.complete || read.state !== 'ok' || read.started <= written.index) {
-        return unmatched + 'Read the entire revised program before executing it.'
+        return launchPauseMessage('read')
       }
       const isolated = tool === 'Bash' && (require('../BashTool/shouldUseSandbox.js') as
         typeof import('../BashTool/shouldUseSandbox.js')).shouldUseSandbox(input as { command: string })
-      if (!isolated) return unmatched + 'Generated programs need an isolated runner. Use built-in calculations or report the missing runner.'
+      if (!isolated) return launchPauseMessage('isolation')
     }
     // Reserve synchronously, so two tools from one response cannot race.
     reserved.add(branch)

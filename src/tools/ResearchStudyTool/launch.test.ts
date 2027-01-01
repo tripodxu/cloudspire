@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import type { Message } from '../../types/message.js'
 import { studyLaunchGate } from './launch.js'
 
 function study(purpose = 'analysis') {
@@ -16,7 +15,7 @@ function study(purpose = 'analysis') {
   add('ResearchStudy', { action: 'plan', purpose, objectives: [
     { id: 'one', question: 'Which forecast?', alternative: 'Sampling effect', test: 'Recalculate held-out errors' },
   ] }, JSON.stringify({ action: 'plan', status: 'planned', objectives: ['one'] }))
-  return { add, gate: () => studyLaunchGate(messages as Message[], 8) }
+  return { add, gate: () => studyLaunchGate(messages as Parameters<typeof studyLaunchGate>[0], 8) }
 }
 
 const command = 'python3 /study/compare.py /data/a.csv'
