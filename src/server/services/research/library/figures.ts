@@ -67,8 +67,13 @@ function candidates(
   phrases: ReturnType<typeof phrase>[], failed: Set<number>,
 ) {
   const captions: Array<Located & { index: number; rows: TableRow[]; reason?: string }> = []
-  const counts = new Map<string, number>()
+  const declaredFigures = new Set<string>()
   const context = new Map<string, number[]>()
+  function mention(id: string, index: number) {
+    const refs = context.get(id) ?? []
+    refs.push(index)
+    context.set(id, refs)
+  }
   for (const [index, unit] of units.entries()) {
     if (unit.section === 'references') continue
     const found = labels(unit.text)
@@ -94,18 +99,29 @@ function candidates(
         : label.kind === 'table' && !rows.length ? 'uncertain-layout' : undefined
       for (const located of panels(unit, label)) {
         captions.push({ ...located, index, rows, reason })
-        const target = key(located.label)
-        counts.set(target, (counts.get(target) ?? 0) + 1)
+        if (!reason && label.kind === 'figure') declaredFigures.add(key(located.label))
       }
     } else if (found.length === 1 && !failed.has(unit.page)) {
-      const refs = context.get(id) ?? []
-      refs.push(index)
-      context.set(id, refs)
+      mention(id, index)
     }
   }
 
+  // A bare label at the start of a line is a fallback. Once the same
+  // figure and panel have an explicit caption in this attachment, preserve
+  // the line as a possible reference instead of inventing a second figure.
+  // Leave ambiguous table layouts out of this precedence rule.
+  const counts = new Map<string, number>()
+  const targets = captions.filter(({ unit, index, reason, label, panelText }) => {
+    const id = key(label)
+    if (reason === 'uncertain-label' && !panelText && declaredFigures.has(id)) {
+      if (labels(unit.text).length === 1) mention(id, index)
+      return false
+    }
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+    return true
+  })
   const items: Candidate[] = []
-  for (const { unit, label, panelText, shared, index, rows, reason } of captions) {
+  for (const { unit, label, panelText, shared, index, rows, reason } of targets) {
     const id = key(label)
     // No positional joins to neighboring prose. Require one explicit
     // reference and one target in this exact revision, including the panel.
@@ -198,6 +214,45 @@ function present(scopeId: string, candidate: Candidate) {
   }
 }
 
+// Only read text batches from this attachment. Yield between batches so a
+// cancellation, file replacement or revoked grant can interrupt both paths.
+async function* indexedUnits(op: PaperAccess, sourceId: string, count: number, check: () => void) {
+  for (let start = 0; start < count; start += 512) {
+    if (start) await new Promise<void>(resolve => setImmediate(resolve))
+    check()
+    const batch = op.store.units(sourceId, start, 512)
+    yield batch
+    if (batch.length < 512) break
+  }
+}
+
+// A direct label ref may have come from read/annotate without ever calling
+// figures. Never trust the caller's choice between competing printed captions.
+export async function uniquePrintedFigure(
+  op: PaperAccess, sourceId: string, count: number, target: PaperUnit, check: () => void,
+) {
+  const [label] = labels(target.text)
+  if (!label || label.kind !== 'figure' || target.section === 'references') return false
+  let matched = false
+  let seen = 0
+  for await (const batch of indexedUnits(op, sourceId, count, check)) {
+    seen += batch.length
+    for (const unit of batch) {
+      if (unit.unitId === target.unitId) {
+        matched = true
+        continue
+      }
+      if (unit.section === 'references') continue
+      const [other] = labels(unit.text)
+      if (other?.kind !== 'figure' || other.number !== label.number || unit.text.slice(0, other.start).trim()) continue
+      const rest = unit.text.slice(other.end).trimStart()
+      if (/^[.:：。|—–-]/u.test(rest) && !/^[-–—]\s*(?:\d|[a-z]\b)/iu.test(rest)) return false
+    }
+  }
+  check()
+  return matched && seen === count
+}
+
 // Page four attachments at a time. Within a page, alternate independent
 // works before spending the rest of the response on additional rows.
 export async function figureEvidence(op: PaperAccess, input: Request) {
@@ -238,18 +293,8 @@ export async function figureEvidence(op: PaperAccess, input: Request) {
       report.failedPageCount = attachment.failedPages.length
       report.failedPages = attachment.failedPages.slice(0, 16)
     }
-    // Read only the existing text index. Let cancellation and grant changes
-    // through between batches without holding a SQLite reader or PDF bytes.
     const units: PaperUnit[] = []
-    for (let start = 0; start < attachment.count; start += 512) {
-      if (start) {
-        await new Promise<void>(resolve => setImmediate(resolve))
-        check()
-      }
-      const batch = op.store.units(sourceId, start, 512)
-      units.push(...batch)
-      if (batch.length < 512) break
-    }
+    for await (const batch of indexedUnits(op, sourceId, attachment.count, check)) units.push(...batch)
     if (units.length !== attachment.count) { report.status = 'unavailable'; continue }
     const { workId } = paper
     const items = candidates(units, { sourceId, revision: attachment.revision, workId }, phrases, new Set(attachment.failedPages))

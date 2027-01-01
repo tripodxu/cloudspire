@@ -541,6 +541,73 @@ test('split prose and coordinated references do not masquerade as captions or su
   expect(answer.figures[6]).toMatchObject({ reason: 'uncertain-label', evidence: 'review' })
 })
 
+test('figures prefer a printed caption to unmarked mentions without losing lone, duplicate or panel labels', async () => {
+  using l = library()
+  const paper = await l.add('unmarked', undefined, createSyntheticPdf([
+    ['Figure S5 was omitted from the dry-season analysis.', '图 8 对应的假设未通过。', 'Figure 5 Without punctuation'],
+    ['Fig. S5: Regional results', '图 ８：风场', 'Figure 6a. Upper panel', 'Figure 6b Elevation'],
+    ['图 8 列出的站点有遗漏。', 'Figure S5 and Figure 6 disagree.', 'Figure 9. A', 'Figure 9: B'],
+    ['Figure 9 was later withdrawn.', 'Figure S5 needs revision for coastal stations.'],
+  ]))
+  const sourceIds = l.pick(paper)
+  async function find(queries?: string[]) {
+    const result = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds, queries, limit: 20 }))
+    if (!('figures' in result)) throw Error('Missing figures')
+    return result.figures
+  }
+  const items = await find()
+  expect(items.map(s => s.label.quote)).toEqual(['Figure 5', 'Fig. S5', '图 ８', 'Figure 6a', 'Figure 6b', 'Figure 9', 'Figure 9'])
+  expect(items[0]!.reason).toBe('uncertain-label')
+  expect(items[1]!.evidence).toBe('caption-only')
+  expect(items[1]!.mentions.map(m => m.quote)).toEqual(['Figure S5 was omitted from the dry-season analysis.'])
+  expect(items[2]!.mentions.map(m => m.quote)).toEqual(['图 8 对应的假设未通过。', '图 8 列出的站点有遗漏。'])
+  expect(items[4]!.reason).toBe('uncertain-label')
+  for (const repeated of items.slice(-2)) expect(repeated).toMatchObject({ reason: 'duplicate-label', mentions: [] })
+  expect(await find(['omitted'])).toEqual([{ ...items[1], queries: [1] }])
+  expect(await find(['coastal stations'])).toEqual([])
+  expect(await resolveWithAnchor(l.op, items[1]!.mentions[0]!.ref)).toMatchObject({
+    status: 'verified', quote: 'Figure S5 was omitted from the dry-season analysis.', anchor: { page: 1 },
+  })
+})
+
+test('inspectFigure checks repeated printed labels even when one exact caption has an isolated image', async () => {
+  using l = library()
+  for (const [name, margin, expected] of [
+    ['other', 'Figure 4. Other context', 'located'],
+    ['inline', 'Figure 3 did not resolve this disagreement.', 'located'],
+    ['repeated', 'Fig. 3: Different caption', 'review'],
+    ['repeatedPanel', 'Figure 3. Panel set (a) left (b) right', 'review'],
+  ] as const) {
+    const file = await l.add(name, '10.1234/' + name, createFigurePdf(margin))
+    const request = paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(file), limit: 20 })
+    const result = await executePaperTool(l.op, request)
+    if (!('figures' in result)) throw Error('Missing figure')
+    const label = result.figures.find(f => f.caption.quote.includes('Contrasting classes'))!.label
+    const preview = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'inspectFigure', ref: label.ref }))
+    expect(preview, name).toMatchObject({ status: expected, imageRead: false })
+    if (expected === 'review') {
+      expect(preview).not.toHaveProperty('region')
+      expect(preview).not.toHaveProperty('png')
+    }
+  }
+})
+
+test('inspectFigure rechecks a direct annotation even if the caption scan is incomplete', async () => {
+  using l = library()
+  const file = await l.add('partial', undefined, createFigurePdf('Outside'))
+  const [sourceId] = l.pick(file)
+  const spot = await annotationRef(l.op, { sourceId: sourceId!, unitId: 'page.1.part.2', start: 0, end: 'Figure 3'.length })
+  if (spot.status !== 'verified') throw Error('No reference')
+  const input = paperToolRequestSchema.parse({ action: 'inspectFigure', ref: spot.ref })
+  const truncated = spyOn(l.store, 'units').mockReturnValue([])
+  try {
+    const blocked = await executePaperTool(l.op, input)
+    expect(blocked).toMatchObject({ status: 'review', imageRead: false })
+    expect(blocked).not.toHaveProperty('region')
+  } finally { truncated.mockRestore() }
+  expect(await executePaperTool(l.op, input)).toMatchObject({ status: 'located', page: 1 })
+})
+
 test('a topic in a wrapped caption returns the source line and re-openable printed columns', async () => {
   using l = library()
   const paper = await l.add('wrapped', undefined, createWrappedTablePdf())

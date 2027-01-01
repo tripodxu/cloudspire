@@ -6,7 +6,7 @@ import { matchesEvidenceQuote } from '../../../../services/research/evidence.js'
 import { PAPER_TOOL_RESULT_BYTES, type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/input.js'
 import { isCompiledImageProcessorUrl } from '../../../../tools/FileReadTool/imageProcessor.js'
 import { isInBundledMode } from '../../../../utils/bundledMode.js'
-import { isFigureLabel } from './figures.js'
+import { isFigureLabel, uniquePrintedFigure } from './figures.js'
 import { textBounds } from './figureTables.js'
 import { fingerprint } from './model.js'
 import { selected, type PaperAccess } from './reading.js'
@@ -103,6 +103,10 @@ export async function inspectFigure(op: PaperAccess, input: Request) {
     op.check()
     selected(op, sourceId)
     if (op.store.readStamp() !== stamp) throw new Error('Library changed')
+  }
+  if (!await uniquePrintedFigure(op, sourceId, attachment.count, unit, check)) {
+    check()
+    return review
   }
   const bytes = await originalBytes(op.store, source, op.external, op.signal).catch(() => null)
   check()
