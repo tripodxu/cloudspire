@@ -15,7 +15,7 @@ const mismatch = { status: 'revise', issues: [{ code: 'coverage' }] }
 
 type Message = Parameters<typeof runStudyAction>[1][number]
 
-function session(event: boolean, interval = false) {
+function session(event: boolean, interval = false, reference: 'observation' | 'analysis' = 'observation') {
   const messages = [{ type: 'user', uuid: 'human', message: { content: 'Compare both forecasts.' } }] as Message[]
   function record(name: string, input: object, output: object, content = JSON.stringify(output)) {
     const id = String(messages.length)
@@ -44,7 +44,7 @@ function session(event: boolean, interval = false) {
       filePath, startLine: 1, numLines: rows.length, totalLines: rows.length, content: rows.join('\n'),
     } }, rows.map((line, i) => (i + 1) + '\t' + line).join('\n'))
     const receipts = runStudyAction({ action: 'inspect' }, messages).receipts as { id: string }[]
-    const left = { ...quantity, kind: 'observation', end: date(end), ...(interval && { start: date(later) }),
+    const left = { ...quantity, kind: reference, end: date(end), ...(interval && { start: date(later) }),
       level: { type: 'height', value: 10, unit: 'm' }, space: { support: 'station', id: 'network' },
       coverage: { expected: 2, valid: 2 } }
     const input = { action: 'analyze', objective: 'a', source: receipts[0]!.id,
@@ -127,6 +127,34 @@ test('an explicit target column carries the same window as the forecast, even wh
   expect(score({ ...available, control_issue_time: init })).toMatchObject(mismatch)
   expect(score({ ...available, forecast_cutoff: cutoff })).toMatchObject(mismatch)
   expect(score({ ...available, model_revised_at: '2031-08-01T22:00Z' })).toMatchObject(mismatch)
+})
+
+test('a positive lead cannot turn another forecast into the verifying observation in either scoring path', () => {
+  for (const event of [false, true]) {
+    for (const timing of [available, {}]) {
+      expect(score({ ...timing, obs_lead_hours: '6' }, event)).toMatchObject(mismatch)
+      expect(score({ ...timing, obs_init_time: init }, event)).toMatchObject(mismatch)
+      expect(score({ ...timing, obs_lead_hours: '0', obs_available_at: '2031-08-02T09:00Z',
+        other_lead_hours: '6' }, event).status).toBe('computed')
+    }
+    const same = { ...available, obs_init_time: '2031-08-02T14:00+08:00', obs_lead_hours: '0', obs_available_at: end }
+    expect(session(event, false, 'analysis').analyze(2, same, same).status).toBe('computed')
+    expect(session(event, false, 'analysis').analyze(2, same, { ...same, obs_init_time: init })).toMatchObject(mismatch)
+  }
+})
+
+test('a zero-lead analysis needs its own valid instant even in a multi-time hindcast', () => {
+  const left: MeasurementSpec['left'] = { variable: 'temperature', unit: 'K', statistic: 'instant',
+    start: later, end, kind: 'analysis' }
+  const pair: MeasurementSpec = { left, right: { ...left, kind: 'forecast', issuedAt: init } }
+  const columns = { reference: 'ana', estimate: 'fc' }
+  const check = (stamp: string, lead: string) => forecastTableTiming([
+    'valid_time,ana,fc,ana_init_time,ana_lead_hours,ana_available_at',
+    [later, 278, 280, stamp, lead, end].join(','), [end, 279, 281, end, 0, end].join(','),
+  ].join('\n'), columns, pair)
+  expect(check('2031-08-02T11:00+08:00', '0.0')).toEqual({ timing: 'retrospective' })
+  expect(check(end, '0')).toHaveProperty('issue')
+  for (const lead of ['1', '-1', '', 'unknown']) expect(check(later, lead)).toHaveProperty('issue')
 })
 
 test('product metadata cannot be used as a site identity in a single-window event', () => {

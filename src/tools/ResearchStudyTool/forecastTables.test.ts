@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { joinForecastTables } from './forecastTables.js'
+import { ForecastTimeError, joinForecastTables } from './forecastTables.js'
 import { scoreTable } from './columns.js'
 import { forecastTableTiming } from './measurementKeys.js'
 import type { MeasurementSpec } from './measurements.js'
@@ -38,6 +38,29 @@ test('the common view never drops an extra row, merges duplicate IDs or coerces 
   for (const rows of [['009,291'], ['009,291', '009,295'], ['009,291', '3,295'], ['009,291', '003,295', '004,288']]) {
     expect(() => joinForecastTables(obs, product('a', rows), product('b', ['009,292', '003,291']), columns, pair)).toThrow()
   }
+})
+
+test('a separate verification file cannot discard its own forecast lead or substitute a late origin for arrival', () => {
+  const estimate = product('one', ['003,295', '009,290'])
+  const baseline = product('two', ['009,292', '003,291'])
+  function join(header: string, a: string, b: string, kind: 'analysis' | 'observation' | 'reanalysis') {
+    const text = obs.text.split('\n').map((row, i) => row + ',' + [header, a, b][i]).join('\n')
+    return joinForecastTables({ ...obs, text }, estimate, baseline, columns, { ...pair, left: { ...left, kind } })
+  }
+  for (const header of ['lead_hours', 'value_lead_hours']) {
+    expect(() => join(header, '0', '3', 'observation')).toThrow(ForecastTimeError)
+    expect(() => join(header, 'NA', '0', 'analysis')).toThrow(ForecastTimeError)
+  }
+  const header = 'init_time,lead_hours,available_at'
+  const same = '2025-06-07T14:00+08:00,0.0,2025-06-07T09:00Z'
+  expect(() => join(header, same, same, 'observation')).toThrow(ForecastTimeError)
+  for (const kind of ['analysis', 'reanalysis'] as const) {
+    expect(() => join(header, same, issuedAt + ',0,' + end, kind)).toThrow(ForecastTimeError)
+    const joined = join(header, same, same, kind)
+    expect(forecastTableTiming(joined.text, joined.columns, { ...pair, left: { ...left, kind } }))
+      .toEqual({ timing: 'source-cutoff', decisionLeadHours: 6 })
+  }
+  expect(join('available_at', end, end, 'observation').joined.keys).toEqual(['station'])
 })
 
 test('the in-memory view retains every ordinal even when the CLI receipt would require smaller groups', () => {

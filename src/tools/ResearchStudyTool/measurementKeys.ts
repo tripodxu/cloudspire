@@ -122,8 +122,21 @@ export function gridWindow(text: string, columns: Columns, pair: MeasurementSpec
   return { validTime: valid[0]! }
 }
 
-type ForecastClock = Partial<Record<NonNullable<ReturnType<typeof forecastRole>>, number>>
+type Field = MeasurementSpec['left']
+type ForecastClock = Partial<Record<NonNullable<ReturnType<typeof forecastRole>>, number>> & { reference?: Field }
 type Timing = { issue: string } | { timing: 'retrospective' } | { timing: 'source-cutoff', decisionLeadHours: number }
+
+// The verifying product may arrive later. Its own lead and initialization
+// still have to identify an observation or a contemporaneous analysis.
+export function referenceTimeIssue(field: Field, valid: number | null | undefined, init?: string, lead?: string) {
+  if (lead !== undefined && !/^0+(?:\.0+)?$/.test(lead)) {
+    return 'The verifying reference declares a nonzero or invalid forecast lead. Check the original product before scoring.'
+  }
+  if (init !== undefined && ((field.kind !== 'analysis' && field.kind !== 'reanalysis') ||
+      valid == null || sourceTime(init) !== valid)) {
+    return 'Only an analysis initialized at its valid time can carry an initialization as the verifying reference.'
+  }
+}
 
 export function forecastTableTiming(text: string, columns: Columns,
   pair: MeasurementSpec, eventTime?: string, axis?: TimeAxis): Timing | undefined {
@@ -157,16 +170,13 @@ export function forecastTableTiming(text: string, columns: Columns,
   }))) return { issue: 'Use the valid time of the observation, not an initialization, arrival or decision time.' }
   for (const name of products) {
     if (!name) continue
-    const forecast = name === columns.estimate ? pair.right.issuedAt :
-      name === columns.reference ? pair.left.issuedAt : true
+    const product = name === columns.estimate ? pair.right : name === columns.reference ? pair.left : undefined
+    const forecast = !product || !!product.issuedAt
     const clock: ForecastClock = {}
     for (const [index, field] of fields.entries()) {
       const role = forecastRole(field, name)
       if (!role) continue
-      if (!forecast && role === 'issued' && cutoff !== undefined) {
-        return { issue: 'Match the forecast initialization to the selected forecast column, not the verifying observation.' }
-      }
-      if (!forecast && role !== 'start' && role !== 'end' && role !== 'valid') continue
+      if (!forecast && (role === 'available' || role === 'inputs' || role === 'revision')) continue
       if (clock[role] !== undefined) return { issue: 'Resolve duplicate forecast time columns for the same product.' }
       clock[role] = index
     }
@@ -181,7 +191,10 @@ export function forecastTableTiming(text: string, columns: Columns,
         return { issue: 'Bind the decision to a valid_time or product window end in the source.' }
       }
     }
-    if (Object.keys(clock).length) clocks.push(clock)
+    if (Object.keys(clock).length) {
+      if (!forecast) clock.reference = product
+      clocks.push(clock)
+    }
   }
   if (!clocks.length && common < 0) return { timing: 'retrospective' }
   let decision: number | undefined
@@ -202,7 +215,7 @@ export function forecastTableTiming(text: string, columns: Columns,
       return { issue: 'Match the source valid_time to the forecast target in UTC. Split distinct verification windows.' }
     }
     for (const clock of clocks) {
-      if (clock.issued !== undefined && time(clock.issued) !== issued) {
+      if (!clock.reference && clock.issued !== undefined && time(clock.issued) !== issued) {
         return { issue: 'Match the original forecast and baseline initialization and valid window in UTC. Split different runs or windows.' }
       }
       for (const index of [clock.valid, clock.end, clock.start]) {
@@ -222,6 +235,13 @@ export function forecastTableTiming(text: string, columns: Columns,
       last = Math.max(last, valid)
     }
     for (const clock of clocks) {
+      if (clock.reference) {
+        const issue = referenceTimeIssue(clock.reference, valid,
+          clock.issued === undefined ? undefined : row[clock.issued]!.trim(),
+          clock.lead === undefined ? undefined : row[clock.lead]!.trim())
+        if (issue) return { issue }
+        continue
+      }
       if (clock.lead !== undefined) {
         const hours = row[clock.lead]!.trim()
         if (valid === undefined || !/^\d+(?:\.\d+)?$/.test(hours) || Number(hours) !== (valid - issued) / 3_600_000) {

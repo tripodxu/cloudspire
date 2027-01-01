@@ -1,5 +1,5 @@
 import { table, type TableSample } from './columns.js'
-import { decisionKey, forecastClockRole, sourceTime } from './measurementKeys.js'
+import { decisionKey, forecastClockRole, referenceTimeIssue, sourceTime } from './measurementKeys.js'
 import type { MeasurementSpec } from './measurements.js'
 import { spatialColumn, spatialRows } from './spatialRows.js'
 import { TimeCoverageError } from './timeAxis.js'
@@ -52,8 +52,6 @@ function readProduct(source: Original, value: string, field: Field, keys: string
   if (forecast) {
     requireTime(index.has('issued') && index.has('decision') && index.has('available'),
       'Each forecast requires init_time, available_at and decision_time with UTC offsets.')
-  } else {
-    requireTime(!index.has('issued'), 'Do not use a forecast initialization as a verifying observation.')
   }
   const retained = forecast ? Object.entries(clocks).filter(([key]) => index.has(key as Clock)) : []
   const columns = [alias, ...extra, ...retained.map(([, name]) => alias + '_' + name)]
@@ -72,6 +70,10 @@ function readProduct(source: Original, value: string, field: Field, keys: string
       (!index.has('end') || sourceTime(get('end')!) === sourceTime(field.end)) &&
       (!index.has('start') || sourceTime(get('start')!) === sourceTime(field.start ?? field.end)),
     'The UTC valid time and interval boundaries must match in all three originals.')
+    if (!forecast) {
+      const issue = referenceTimeIssue(field, sourceTime(valid), get('issued'), get('lead'))
+      if (issue) throw new ForecastTimeError(issue)
+    }
     const values = [...measurement.map(n => parts[n]!), ...retained.map(([key]) => get(key as Clock)!)]
     rows.set(JSON.stringify(labels), { ordinal: i + 1, keys: labels, valid, decision: get('decision'), values })
   }
