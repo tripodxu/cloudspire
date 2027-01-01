@@ -242,6 +242,61 @@ def scalar_time(coord, np):
 
 
 MEMBERS = ("realization", "member", "ensemble", "number")
+PRESSURE_SCALE = {"Pa": 1, "hPa": 100, "mbar": 100, "millibar": 100, "kPa": 1000}
+GRIB_LEVELS = {
+    "isobaricInPa": ("air_pressure", "Pa"), "isobaricInhPa": ("air_pressure", "hPa"),
+    "heightAboveGround": ("height", "m"), "heightAboveSea": ("altitude", "m"),
+    "surface": ("surface", "1"), "meanSea": ("meanSea", "1"),
+}
+
+
+def vertical_position(kind, value, unit, positive=None, bounds=None):
+    """Compare both pressure centers and cell edges in Pa, never the measured variable."""
+    if kind in GRIB_LEVELS:
+        kind, declared = GRIB_LEVELS[kind]
+        require(unit == declared, "level")
+    if kind == "air_pressure" or (kind in ("plev", "level", "pressure") and unit in PRESSURE_SCALE):
+        require(unit in PRESSURE_SCALE and value > 0, "level")
+        scale = PRESSURE_SCALE[unit]
+        if bounds is not None:
+            require(bounds[0] >= 0, "level-bounds")
+            bounds = tuple(Decimal(str(edge)) * scale for edge in bounds)
+        require(positive in (None, "up", "down"), "level")
+        return "air_pressure", (Decimal(str(value)) * scale, "Pa", positive or "down", bounds)
+    return kind, (value, unit, positive, bounds)
+
+
+def check_grib_levels(ds, field, level, np):
+    """Converted files may retain vertical information only as GRIB attributes."""
+    declarations = []
+    for attrs in (ds.attrs, field.attrs):
+        types = [attrs[key] for key in ("GRIB_typeOfLevel", "typeOfLevel") if key in attrs]
+        require(all(isinstance(name, str) and name in GRIB_LEVELS for name in types), "grib-level")
+        declarations.append((types, attrs))
+    kinds = {name for types, _ in declarations for name in types}
+    if not kinds:
+        require(all("GRIB_level" not in attrs for _, attrs in declarations), "grib-level")
+        return
+
+    for types, attrs in declarations:
+        values = [attrs[key] for key in ("GRIB_level", "level") if key in attrs]
+        # Scope a bare level by the type on the file or variable only if unambiguous.
+        if values and not types:
+            require(len(kinds) == 1, "grib-level")
+        for name in types or kinds:
+            kind, unit = GRIB_LEVELS[name]
+            surface = name in ("surface", "meanSea")
+            for value in values or ([0] if surface else []):
+                scalar = np.asarray(value)
+                require(scalar.shape == () and scalar.dtype.kind in "iuf" and np.isfinite(value) and
+                        (not surface or value == 0), "grib-level")
+                key, position = vertical_position(kind, value, unit)
+                if level:
+                    require(key in level and level[key][:2] == position[:2], "grib-level")
+                else:
+                    level[key] = position
+    # A type without a value needs a matching, selected coordinate.
+    require(all(GRIB_LEVELS[name][0] in level for name in kinds), "grib-level")
 
 
 def scalar_support(ds, name, coord, select, field_dims, np, *, point=False):
@@ -310,8 +365,11 @@ def clocks(ds, field, select, expected, point, np, tick):
             require(coord.ndim == 0 and coord.dtype.kind in "iuf" and np.isfinite(coord.values) and
                     kind not in level and isinstance(unit, str) and unit.strip() and
                     "formula_terms" not in coord.attrs, "level")
-            level[kind] = (coord.values.item(), unit, coord.attrs.get("positive"),
-                           scalar_support(ds, name, coord, select, field_dims, np))
+            bounds = scalar_support(ds, name, coord, select, field_dims, np)
+            key, position = vertical_position(kind, coord.values[()], unit, coord.attrs.get("positive"), bounds)
+            require(key not in level, "level")
+            level[key] = position
+    check_grib_levels(ds, field, level, np)
     valid, init = clocks_found.get("valid_time"), clocks_found.get("init")
     time, lead = clocks_found.get("time"), clocks_found.get("lead")
     if lead is not None:
@@ -405,6 +463,7 @@ def check_coordinate_limits(packed, selected, select, np, tick):
 
 def select_fields(stack, sources, spec, xr, np, tick):
     datasets, arrays, levels, origins, support, limits = {}, {}, {}, {}, {}, {}
+    unbound = False
     for role, path in sources.items():
         if path not in datasets:
             with path.open("rb") as stream:
@@ -421,6 +480,14 @@ def select_fields(stack, sources, spec, xr, np, tick):
         variable = item["variable"]
         require(variable in ds.data_vars, "grid-variable")
         field = ds[variable]
+        raw = packed.variables[variable]
+        # decode_cf can silently discard a missing auxiliary coordinate or
+        # one on unrelated dimensions. Do this before selecting or renaming.
+        if "coordinates" in raw.attrs:
+            links = raw.attrs["coordinates"]
+            require(isinstance(links, str) and links.strip(), "coordinate-reference")
+            if any(name not in field.coords for name in links.split()):
+                unbound = True
         select = item.get("select", {})
         require(all(k in field.dims and i < field.sizes[k] for k, i in select.items()), "selection")
         # isel drops anonymous dimensions. Never let an index erase an
@@ -451,7 +518,6 @@ def select_fields(stack, sources, spec, xr, np, tick):
             check_area_source(ds, field, path, sources, spec)
             origins[role], levels[role] = clocks(ds, field, select, spec["validTime"], method is not None, np, tick)
         check_coordinate_limits(packed, selected, select, np, tick)
-        raw = packed.variables[variable]
         within = valid_mask(raw, np)
         if within is not None:
             limits[role] = raw.isel(select), within
@@ -463,6 +529,8 @@ def select_fields(stack, sources, spec, xr, np, tick):
     require(origins["reference"] in (None, spec["validTime"]), "reference-forecast")
     origin = origins["baseline"]
     require(origin is not None and origin == origins["candidate"], "forecast-origin")
+    # Keep the more specific missing-clock and layer diagnostics above.
+    require(not unbound, "coordinate-reference")
     if "decision" in spec:
         d = spec["decision"]
         require(origin <= min(d["baselineAvailable"], d["candidateAvailable"]) and

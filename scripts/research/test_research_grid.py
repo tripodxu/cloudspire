@@ -442,6 +442,92 @@ class GridTest(unittest.TestCase):
         self.save()
         self.assertEqual(self.run_worker()["result"]["status"], "complete")
 
+    def test_declared_coordinates_must_be_bound_to_the_decoded_field(self):
+        for dangling in ("missing_pressure", "unrelated_level"):
+            def change(ds):
+                ds.field.encoding["coordinates"] = "time forecast_reference_time " + dangling
+                if dangling == "unrelated_level":
+                    ds[dangling] = ("other_layer", [850], {"units": "hPa", "standard_name": "air_pressure"})
+
+            self.write("candidate", [[290, 290], [294, 294]])
+            self.edit("candidate", change)
+            with self.xr.open_dataset(self.root / "candidate.nc", engine="scipy", decode_cf=False) as packed:
+                self.assertIn(dangling, packed.field.attrs["coordinates"].split())
+                self.assertNotIn(dangling, self.xr.decode_cf(packed).field.coords)
+            with self.assertRaisesRegex(compute.Rejected, "coordinate-reference"):
+                self.run_worker()
+            self.assertFalse(self.receipt.exists())
+
+    def test_grib_level_only_fields_cannot_mix_pressure_height_and_missing_layers(self):
+        self.edit("reference", lambda ds: ds.attrs.update(GRIB_typeOfLevel="isobaricInhPa", GRIB_level=500))
+        self.edit("baseline", lambda ds: ds.field.attrs.update(GRIB_typeOfLevel="isobaricInPa", GRIB_level=50000))
+        for attrs in ({}, dict(GRIB_typeOfLevel="isobaricInhPa"), dict(GRIB_level=500),
+                      dict(GRIB_typeOfLevel="isobaricInhPa", GRIB_level=850),
+                      dict(GRIB_typeOfLevel="heightAboveGround", GRIB_level=500),
+                      dict(GRIB_typeOfLevel="isobaricInPa", GRIB_level=self.np.nan)):
+            self.write("candidate", [[290, 290], [294, 294]])
+            self.edit("candidate", lambda ds: ds.field.attrs.update(attrs))
+            with self.subTest(attrs=attrs), self.assertRaisesRegex(compute.Rejected, "level"):
+                self.run_worker()
+            self.assertFalse(self.receipt.exists())
+        self.edit("candidate", lambda ds: ds.field.attrs.update(GRIB_typeOfLevel="isobaricInhPa", GRIB_level=500))
+        result = self.run_worker()["result"]
+        self.assertEqual(result["overall"]["count"], 4)
+        self.assertEqual(self.run_worker(True)["result"], result)
+
+    def test_equivalent_cf_pressure_coordinates_require_matching_bounds_and_grib_hints(self):
+        for role in ("reference", "baseline", "candidate"):
+            scale = 100 if role == "candidate" else 1
+            pressure = self.xr.DataArray(500 * scale, attrs={
+                "units": "Pa" if scale == 100 else "hPa", "standard_name": "air_pressure", "positive": "down",
+            })
+            self.edit(role, lambda ds: ds.assign_coords(plev=pressure))
+            self.bounds(role, "plev", [450 * scale, 550 * scale])
+        self.edit("candidate", lambda ds: ds.field.attrs.update(GRIB_typeOfLevel="isobaricInhPa", GRIB_level=500))
+        self.edit("candidate", lambda ds: ds.attrs.update(GRIB_typeOfLevel="isobaricInPa", GRIB_level=85000))
+        with self.assertRaisesRegex(compute.Rejected, "level"):
+            self.run_worker()
+        self.edit("candidate", lambda ds: ds.attrs.update(GRIB_level=50000))
+        self.bounds("candidate", "plev", [45000, 54000])
+        with self.assertRaisesRegex(compute.Rejected, "level"):
+            self.run_worker()
+        self.assertFalse(self.receipt.exists())
+        self.bounds("candidate", "plev", [45000, 55000])
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+        self.edit("candidate", lambda ds: ds.field.attrs.update(GRIB_level=850))
+        with self.assertRaisesRegex(compute.Rejected, "level"):
+            self.run_worker(True)
+
+    def test_grib_hints_cannot_override_the_selected_cf_height(self):
+        for i, role in enumerate(("reference", "baseline", "candidate")):
+            self.write(role, [[290 + i, 290], [291, 291]], level=2)
+        self.edit("candidate", lambda ds: ds.field.attrs.update(GRIB_typeOfLevel="heightAboveGround", GRIB_level=10))
+        with self.assertRaisesRegex(compute.Rejected, "level"):
+            self.run_worker()
+        self.edit("candidate", lambda ds: ds.field.attrs.update(GRIB_level=2))
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+
+    def test_split_level_hints_are_bound_to_the_correct_variable_and_site(self):
+        for i, role in enumerate(("reference", "baseline", "candidate")):
+            self.write(role, [[290 + i, 290], [291, 291]], level=2)
+        self.edit("candidate", lambda ds: ds.attrs.update(typeOfLevel="heightAboveGround"))
+        self.edit("candidate", lambda ds: ds.field.attrs.update(level=10))
+        with self.assertRaisesRegex(compute.Rejected, "grib-level"):
+            self.run_worker()
+        self.edit("candidate", lambda ds: ds.field.attrs.update(level=2))
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+
+    def test_surface_and_mean_sea_declarations_cannot_be_interchanged(self):
+        for role in ("reference", "baseline", "candidate"):
+            self.edit(role, lambda ds: ds.field.attrs.update(GRIB_typeOfLevel="surface"))
+        for attrs in (dict(GRIB_typeOfLevel="meanSea"), dict(GRIB_typeOfLevel="hybrid"),
+                      dict(GRIB_typeOfLevel="surface", GRIB_level=2)):
+            self.edit("candidate", lambda ds: ds.field.attrs.update(attrs))
+            with self.subTest(attrs=attrs), self.assertRaisesRegex(compute.Rejected, "level"):
+                self.run_worker()
+        self.edit("candidate", lambda ds: ds.field.attrs.update(GRIB_level=0))
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+
     def test_equal_level_labels_cannot_hide_different_layer_support(self):
         for i, role in enumerate(("reference", "baseline", "candidate")):
             self.write(role, [[290 + i, 290], [291, 291]], level=2)
