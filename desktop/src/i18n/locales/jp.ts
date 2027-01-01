@@ -202,6 +202,7 @@ export const jp: Record<TranslationKey, string> = {
   "research.review.scoreReplaced": "入力表が変わったため、前のスコアを取り下げました。",
   "research.review.citationsReplaced": "文献索引または原文が変わったため、前の照合結果を取り下げました。",
   "research.review.observations": "観測",
+  "research.review.stationSample": "選択した観測行 {selected}/{total} · 観測所 ID",
   "research.review.times": "初期 {start} · 締切 {cutoff} · 検証 {end}",
   "research.review.limited": "現在の標本の誤差のみを表示します。高度、統計方法、格子範囲、有効範囲を確認してください。",
   "research.review.area": "有効面積率 {coverage}%。面積加重 RMSE は基準 {baseline}、候補 {estimate} です。",

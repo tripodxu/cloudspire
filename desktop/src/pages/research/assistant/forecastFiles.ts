@@ -20,6 +20,7 @@ export type ForecastComparison = { status: 'blocked', reason: Reason } | {
   triple: TripleResult
   sensitivity: ReturnType<typeof deletionExamples>
   sources: Record<Role, Origin>
+  selection?: { stations: string[], total: number }
   keys: string[]
   variable: string
   unit: string
@@ -158,7 +159,9 @@ function readProduct(file: FileData) {
   const area = areas[0]
   const source = { id: file.name, sourceHash: file.digest,
     text: [names, ...rows].map(row => row.join('\t')).join('\n') }
-  return { role, source, column, keys, unit, variable, statistic, level, area, first,
+  const site = names.indexOf('station')
+  const stations = role === 'reference' && site >= 0 ? rows.map(row => row[site]!.trim()) : undefined
+  return { role, source, column, keys, unit, variable, statistic, level, area, first, stations,
     areas: area && rows.map(row => row[names.indexOf(area)]!.trim()) }
 }
 
@@ -212,7 +215,28 @@ function deletionExamples(
   })
 }
 
-function compare(reference: Product, estimate: Product, baseline: Product): ForecastComparison {
+// The three sources must already agree on *all* keys and clocks before
+// narrowing the score. Subset ordinals are never sent back as source rows.
+function selectStations(text: string, stations: readonly string[], keys?: readonly string[]) {
+  const ids = new Set(stations)
+  requireField(keys && ids.size > 0 && ids.size === stations.length, 'support')
+  const rows: number[] = [], selected: string[] = []
+  for (const [i, id] of keys.entries()) {
+    if (ids.has(id)) {
+      rows.push(i + 1)
+      selected.push(id)
+    }
+  }
+  requireField(rows.length === ids.size, 'support')
+  const { fields, records } = table(text)
+  return {
+    text: [fields.join('\t'), ...rows.map(i => records[i - 1])].join('\n'),
+    rows, selection: { stations: selected, total: records.length },
+  }
+}
+
+function compare(reference: Product, estimate: Product, baseline: Product,
+  stations?: readonly string[], known?: Set<string>): ForecastComparison {
   const { keys, unit, variable, statistic, level, area } = reference
   const support = keys.includes('station') ? 'station' : 'grid'
   requireField(keys.includes('lat') === keys.includes('lon') &&
@@ -250,14 +274,29 @@ function compare(reference: Product, estimate: Product, baseline: Product): Fore
   requireField(!measurementKeyIssue(text, [...keys, 'valid_time'], pair), 'timing')
   const timing = forecastTableTiming(text, columns, pair)
   requireField(timing && 'timing' in timing && timing.timing === 'source-cutoff', 'timing')
-  const statistics = scoreTable(text, columns)
+  // Keep only the ID index in the local session, never the file or row values.
+  if (known && reference.stations) for (const id of reference.stations) known.add(id)
+  const subset = stations && selectStations(text, stations, reference.stations)
+  const sample = subset?.text ?? text
+  const statistics = scoreTable(sample, columns)
   // A grid can quantify coverage loss against the total listed area. For
-  // stations we have no declared exclusion policy, so require all triples.
+  // stations we have no declared exclusion policy, so require all requested triples.
   requireField(support === 'grid' || statistics.valid === statistics.rows, 'values')
-  const review = reviewBaseline(text, columns, statistics, true)
+  const review = reviewBaseline(sample, columns, statistics, true)
   requireField(review?.verified && review.absolute && statistics.paired && statistics.baseline, 'values')
-  const ordinals = statistics.valid === statistics.rows
-    ? joined.estimate.rows.map((_, i) => i + 1) : parseSample(text, columns).sample.ordinals
+  const sensitivity = deletionExamples(sample, columns, review)
+  if (subset) {
+    const sourceRow = (row: number) => subset.rows[row - 1]!
+    for (const deletion of [review.leaveOneOut, review.absolute.leaveOneOut]) {
+      if (deletion?.firstChangedRow) deletion.firstChangedRow = sourceRow(deletion.firstChangedRow)
+    }
+    if (statistics.differences) {
+      for (const edge of [statistics.differences.minimum, statistics.differences.maximum]) edge.row = sourceRow(edge.row)
+    }
+    for (const example of sensitivity) example.row = sourceRow(example.row)
+  }
+  const ordinals = subset?.rows ?? (statistics.valid === statistics.rows
+    ? joined.estimate.rows.map((_, i) => i + 1) : parseSample(text, columns).sample.ordinals)
   const origin = (input: typeof joined.reference, rows?: number[]): Origin => ({
     name: input.source, digest: input.sourceHash, column: input.column,
     rows: rows ? ordinals.map(row => rows[row - 1]!) : ordinals,
@@ -268,14 +307,14 @@ function compare(reference: Product, estimate: Product, baseline: Product): Fore
   statistics.paired.compare = sources.estimate.name
   statistics.baseline.compare = sources.baseline.name
   return { status: 'scored', sources, keys, variable, unit, statistic, level, support,
-    sensitivity: deletionExamples(text, columns, review),
+    sensitivity, ...(subset && { selection: subset.selection }),
     issuedAt, decisionTime, validTime, windowStart, decisionLeadHours: timing.decisionLeadHours,
-    limited: !statistic || !level || statistics.valid !== statistics.rows || support === 'grid',
+    limited: !statistic || !level || statistics.valid === 1 || statistics.valid !== statistics.rows || support === 'grid',
     triple: { reference: sources.reference.name, estimate: sources.estimate.name, baseline: sources.baseline.name,
       statistics, review, metrics: ['MAE', 'RMSE'] } }
 }
 
-export function compareForecastFiles(files: FileData[]): ForecastComparison {
+export function compareForecastFiles(files: FileData[], stations?: readonly string[], known?: Set<string>): ForecastComparison {
   try {
     requireField(files.length >= 3 && files.length <= 4 &&
       new Set(files.map(f => normalize(f.name))).size === files.length &&
@@ -290,7 +329,7 @@ export function compareForecastFiles(files: FileData[]): ForecastComparison {
     }
     const reference = roles.get('reference'), estimate = roles.get('estimate'), baseline = roles.get('baseline')
     requireField(reference && estimate && baseline, 'roles')
-    return compare(reference, estimate, baseline)
+    return compare(reference, estimate, baseline, stations, known)
   } catch (error) {
     return { status: 'blocked', reason: error instanceof Invalid ? error.reason :
       error instanceof ForecastTimeError ? 'timing' : error instanceof TimeCoverageError ? 'support' : 'values' }

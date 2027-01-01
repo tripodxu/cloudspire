@@ -56,6 +56,56 @@ describe('local comparison of complete forecast files', () => {
     expect(JSON.stringify(result)).not.toContain(calibration.digest)
   })
 
+  it('rescans the exact subset after alignment, preserving the original ordinals of every forecast', () => {
+    const result = compareForecastFiles(all, ['015', '004'])
+    expect(result).toMatchObject({
+      status: 'scored', selection: { stations: ['004', '015'], total: 3 },
+      sources: { reference: { rows: [2, 3] }, estimate: { rows: [3, 1] }, baseline: { rows: [1, 2] } },
+      triple: { statistics: { rows: 2, valid: 2, paired: { mae: 2.5 }, baseline: { mae: 2 } },
+        review: { verified: true, leaveOneOut: { firstChangedRow: 3 } } },
+      sensitivity: [{ row: 3, key: '015', metrics: ['MAE', 'MSE'] }],
+    })
+    expect(compareForecastFiles([model, base, obs], ['004', '015'])).toEqual(result)
+    expect(checkForecastQuestion(result, '比较站号 015、004 的风速')).toBe(result)
+    expect(checkForecastQuestion(result, 'Compare forecasts at stations 004 and 015.')).toBe(result)
+    for (const wrong of ['在共同站点上的风速', '站号 008、015', 'for stations 004 and 015 and 008',
+      '站号 004、015 或 008', '站号 004、015、未定', '站点 004、015 的气温', '站点 004、015，24 小时时效']) {
+      expect(checkForecastQuestion(result, wrong), wrong).toMatchObject({ status: 'blocked' })
+    }
+  })
+
+  it('supports a point error without extrapolating it or dropping ambiguous selected stations', () => {
+    const result = compareForecastFiles(all, ['015'])
+    expect(result).toMatchObject({
+      status: 'scored', limited: true, selection: { stations: ['015'], total: 3 }, sensitivity: [],
+      sources: { reference: { rows: [3] }, estimate: { rows: [1] }, baseline: { rows: [2] } },
+      triple: { statistics: { rows: 1, paired: { mae: 5 }, baseline: { mae: 2 } } },
+    })
+    expect(checkForecastQuestion(result, 'at station 015')).toBe(result)
+    for (const ids of [[], ['15'], ['015', '015'], ['015', '011']]) {
+      expect(compareForecastFiles(all, ids)).toMatchObject({ status: 'blocked', reason: 'support' })
+    }
+    const late = { ...base, text: base.text.replace(arrival, '2025-07-18T10:01Z') }
+    expect(compareForecastFiles([obs, model, late], ['015'])).toMatchObject({ status: 'blocked', reason: 'timing' })
+    const mismatch = edit(base, '004,', '099,')
+    expect(compareForecastFiles([obs, model, mismatch], ['015'])).toMatchObject({ status: 'blocked', reason: 'support' })
+  })
+
+  it('keeps exact alphanumeric codes and rejects unresolved station qualifiers or lists', () => {
+    const files = all.map(f => edit(edit(f, '008,', 'WEST,'), '015,', 'A-07,'))
+    const result = compareForecastFiles(files, ['A-07', 'WEST'])
+    expect(result).toMatchObject({ status: 'scored', selection: { stations: ['WEST', 'A-07'] } })
+    for (const question of ['站号 WEST 和站号 A-07 的风速误差', 'wind speed at station WEST and station A-07',
+      '站点 WEST、A-07，核对文献索引', 'at stations A-07, WEST']) {
+      expect(checkForecastQuestion(result, question), question).toBe(result)
+    }
+    const point = compareForecastFiles(files, ['WEST'])
+    for (const question of ['站点 WEST+ A-07', '站点 WEST & A-07', '站点 WEST / A-07', '站点 WEST、',
+      '站点 WEST 或者 A-07', 'stations WEST vs A-07', '站号 WEST 还有 A-07', 'station WEST in another region']) {
+      expect(checkForecastQuestion(point, question), question).toMatchObject({ status: 'blocked' })
+    }
+  })
+
   it('uses Chinese role columns with a declared variable and equivalent UTC clocks, retaining original names', () => {
     const files = all.map((original, i) => {
       const text = add(original, '变量', '风速').text.replace('wind_speed', ['观测值', '候选值', '基线值'][i]!)
@@ -192,6 +242,7 @@ describe('local comparison of complete forecast files', () => {
       '站点 XY01 的风速', '北京站点风速', '北京气象站的风速', '在 008 站的误差',
       '站号 008', 'station XY01', 'at XY01 station', 'at station 008', 'for stations 008 and 015',
       'at station Denver', 'from station "Boston"', '仅比较站点“甲”的风速', 'station: abc', 'site Denver',
+      'wind speed at station denver', 'at station north', '站点北京的风速', '请核对气象站香港的风速',
       'station xy01', 'XY01站气温', '在南京站的风速', 'at Bristol station', '站点编号 002',
     ]) expect(checkForecastQuestion(result, q), q).toEqual({ status: 'blocked', reason: 'support' })
   })

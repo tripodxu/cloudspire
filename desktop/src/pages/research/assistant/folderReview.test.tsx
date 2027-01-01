@@ -138,6 +138,27 @@ it('revalidates the requested date and station scope when the three file version
   expect(preview).toHaveBeenCalledTimes(2)
 })
 
+it('recomputes a different station selection while reusing identical scope and independent citations', async () => {
+  expect((await submit())?.folderReview?.forecast).toMatchObject({ status: 'scored', triple: { statistics: { rows: 3 } } })
+  expect((await submit(true, '站号 012、006 的气温'))?.folderReview).toMatchObject({
+    forecast: { status: 'scored', selection: { stations: ['006', '012'], total: 3 },
+      sources: { reference: { rows: [1, 3] }, estimate: { rows: [2, 1] }, baseline: { rows: [2, 3] } },
+      triple: { statistics: { rows: 2, paired: { mae: 1.5 } } } },
+    citations: [{ status: 'conflict' }],
+  })
+  expect(table).toHaveBeenCalledTimes(6)
+  expect((await submit(true, '站点 006 和 012 的气温'))?.folderReview?.forecast).toMatchObject({
+    status: 'scored', selection: { stations: ['006', '012'] },
+  })
+  expect(table).toHaveBeenCalledTimes(6)
+  expect((await submit(true, '站点 009 的气温'))?.folderReview?.forecast).toMatchObject({
+    status: 'scored', selection: { stations: ['009'] }, triple: { statistics: { rows: 1, paired: { mae: 0 } } },
+  })
+  expect((await submit())?.folderReview?.forecast).toMatchObject({ status: 'scored', triple: { statistics: { rows: 3 } } })
+  expect(table).toHaveBeenCalledTimes(12)
+  expect(preview).toHaveBeenCalledTimes(2)
+})
+
 it('replaces the previous calculation but keeps independently revalidated citations across explicit checks', async () => {
   const old = (await submit())?.folderReview
   expect(old?.forecast).toMatchObject({ status: 'scored', triple: { statistics: { mseSkill: -0.5 } } })

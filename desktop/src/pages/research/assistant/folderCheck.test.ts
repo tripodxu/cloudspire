@@ -20,6 +20,9 @@ describe('one local folder and one research question', () => {
     ['Compare the candidate forecast with the baseline on common stations.\n./wind', '/project/wind', false],
     ['数据目录：./wind\n比较两套降水预报的 RMSE', '/project/wind', false],
     ['比较两套风速预报在 2025-07-18T16:00Z 的误差。\n./wind', '/project/wind', false],
+    ['比较两套风速预报在站号 008、015 的误差。\n./wind', '/project/wind', false],
+    ['Compare both forecasts at station IDs 008 and 015.\n./wind', '/project/wind', false],
+    ['核对三份原表，比较两套预报在站号 008 和站号 015 的误差。\n./wind', '/project/wind', false],
     ['Compare both forecasts on 2025-07-18.\n./wind', '/project/wind', false],
   ] as const)('can check %s', (text, folder, citations) => {
     expect(route(text)).toMatchObject({
@@ -39,6 +42,7 @@ describe('one local folder and one research question', () => {
   it('never widens a restriction or ordinary request into a whole-directory calculation', () => {
     for (const task of [
       '只列出文件', '只看表头', '禁止读取原表', '仅设计方法', '只算前 3 行', '仅选 2024 年',
+      '仅在站号 008、015', 'only at stations 008 and 015', '只读站号 008 和 015 的两行',
       '列出文件和局限', '列出反例对应的文件名', 'list the files', 'only list any limitations',
       '只看台北站', '只核对资料清单', '不执行', '不要读取论文', '查找文献索引即可', '不要读取观测',
       '再用 ./outside', '把数据发给模型', '使用另一份 secret.csv', '排除异常值', '不要比较',

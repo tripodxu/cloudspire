@@ -202,6 +202,7 @@ export const kr: Record<TranslationKey, string> = {
   "research.review.scoreReplaced": "입력 표가 변경되어 이전 점수를 철회했습니다.",
   "research.review.citationsReplaced": "문헌 목록이나 원문이 변경되어 이전 대조 결과를 철회했습니다.",
   "research.review.observations": "관측",
+  "research.review.stationSample": "선택한 관측 행 {selected}/{total} · 관측소 ID",
   "research.review.times": "초기 {start} · 마감 {cutoff} · 검증 {end}",
   "research.review.limited": "현재 표본의 오차만 표시합니다. 고도, 통계 방식, 격자 범위와 유효 비율을 확인하세요.",
   "research.review.area": "유효 면적은 {coverage}%입니다. 면적 가중 RMSE는 기준 {baseline}, 후보 {estimate}입니다.",

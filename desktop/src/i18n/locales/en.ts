@@ -200,6 +200,7 @@ export const en = {
   "research.review.scoreReplaced": "The input tables changed. The previous score was withdrawn.",
   "research.review.citationsReplaced": "The bibliography or a source changed. The previous citation check was withdrawn.",
   "research.review.observations": "Observations",
+  "research.review.stationSample": "Selected observation rows {selected}/{total} · Station IDs",
   "research.review.times": "Issued {start} · Cutoff {cutoff} · Valid {end}",
   "research.review.limited": "Sample errors only. Verify the level, statistic, grid extent and coverage before comparing skill.",
   "research.review.area": "Area coverage {coverage}%. Area-weighted RMSE is {baseline} for the baseline and {estimate} for the candidate.",

@@ -202,6 +202,7 @@ export const zh: Record<TranslationKey, string> = {
   "research.review.scoreReplaced": "輸入表有變動，已撤回舊評分。",
   "research.review.citationsReplaced": "文獻索引或原文有變動，已撤回上次核對結果。",
   "research.review.observations": "觀測",
+  "research.review.stationSample": "所選觀測 {selected}/{total} 列 · 站號",
   "research.review.times": "起報 {start} · 截止 {cutoff} · 檢驗 {end}",
   "research.review.limited": "僅報告目前樣本的誤差。層次、統計口徑、網格範圍或有效覆蓋仍需核實。",
   "research.review.area": "有效面積占 {coverage}%。面積加權 RMSE 為基準 {baseline}、候選 {estimate}。",

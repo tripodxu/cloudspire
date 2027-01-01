@@ -4,6 +4,7 @@ import { checkFolderCitations, type FolderCitation } from './folderCitations'
 import { discoverFolder, type FolderDiscovery, type FolderResource } from './folderDiscovery'
 import { compareForecastFiles, type ForecastComparison } from './forecastFiles'
 import { checkForecastQuestion } from './forecastQuestion'
+import { sameStations, stationSelection } from './forecastStations'
 import type { ResearchRequest } from './intent'
 import { AssistantSourceError } from './sources'
 
@@ -23,7 +24,8 @@ const changed = { status: 'blocked', reason: 'changed' } as const
 const isTable = (row: FolderResource) => row.kind === 'table'
 const isNote = (row: FolderResource) => row.kind === 'note' || row.kind === 'analysis'
 
-async function verifyTables(root: string, found: FolderDiscovery, question: string, signal: AbortSignal): Promise<Forecast> {
+async function verifyTables(root: string, found: FolderDiscovery, question: string, signal: AbortSignal,
+  stations: string[] | undefined, known: Set<string>): Promise<Forecast> {
   const files = getDesktopHost().files
   const selected = found.resources.filter(isTable)
   if (!files.readResearchTableResource || found.more || !found.tablesOnly ||
@@ -41,7 +43,7 @@ async function verifyTables(root: string, found: FolderDiscovery, question: stri
         !item.text || item.text.length > researchTableBytes || item.text.includes('\0')) return changed
     inputs.push({ name, text: item.text.replace(/^\uFEFF/u, ''), digest: version })
   }
-  return checkForecastQuestion(compareForecastFiles(inputs), question)
+  return checkForecastQuestion(compareForecastFiles(inputs, stations, known), question)
 }
 
 // Only the current local session owns this receipt. It contains no raw
@@ -50,6 +52,7 @@ export type FolderReviewMemory = {
   previous?: {
     root: string
     tables?: string
+    stations?: Set<string>
     notes?: string
     answer: FolderReview
   }
@@ -81,9 +84,15 @@ export async function reviewFolder(
     ? reuse.answer.forecast : undefined
   const matched = reuse && notes && notes === reuse.notes && files.readResearchResource
     ? reuse.answer.citations : undefined
+  const stations = check.forecast ? stationSelection(question)?.ids : undefined
+  const cached = score?.status === 'scored' && (sameStations(score.selection?.stations, stations) ||
+    // Named but absent stations need no extra file reads. Rechecking the
+    // requested scope always rejects reuse of another subset's score.
+    stations?.some(id => !reuse?.stations?.has(id)))
+  const known = cached && reuse?.stations ? reuse.stations : new Set<string>()
   const [forecast, citations] = await Promise.all([
-    score?.status === 'scored' ? checkForecastQuestion(score, question)
-      : check.forecast ? verifyTables(root, found, question, signal) : undefined,
+    cached ? checkForecastQuestion(score, question)
+      : check.forecast ? verifyTables(root, found, question, signal, stations, known) : undefined,
     matched ?? (check.citations ? checkFolderCitations(root, found, signal) : undefined),
   ])
   signal.throwIfAborted()
@@ -105,6 +114,7 @@ export async function reviewFolder(
   if (!incomplete) {
     memory.previous = { root, answer,
       tables: answer.forecast?.status === 'scored' ? tables : undefined,
+      stations: answer.forecast?.status === 'scored' ? known : undefined,
       notes: !citationsChanged && citations?.length && !citations.some(row => row.status === 'unavailable') ? notes : undefined,
     }
   }

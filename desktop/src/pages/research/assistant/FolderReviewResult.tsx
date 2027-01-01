@@ -21,6 +21,10 @@ function ForecastResult({ result, t }: {
       <p className="text-xs text-[var(--color-text-secondary)]">
         {t('research.review.times', { start: issuedAt, cutoff: decisionTime, end: windowStart ? windowStart + ' – ' + validTime : validTime })}
       </p>
+      {result.selection && <p className="break-words text-xs">
+        {t('research.review.stationSample', { selected: sources.reference.rows.length, total: result.selection.total })}
+        {' · '}<bdi>{result.selection.stations.join(', ')}</bdi>
+      </p>}
       {result.limited && <p className="text-[var(--color-text-secondary)]">{t('research.review.limited')}</p>}
       {area && <div className="space-y-1">
         <p>{t('research.review.area', { coverage: numberLabel(100 * area.coverage),
