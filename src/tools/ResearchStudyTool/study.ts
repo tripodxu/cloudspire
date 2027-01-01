@@ -12,7 +12,7 @@ import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
 import { sampleRows } from './rowReferences.js'
-import { paperSampleKeys, paperScopeIssue } from './paperScope.js'
+import { paperSampleKeys, paperScopeIssue, paperStatements } from './paperScope.js'
 import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { comparisons } from './series.js'
@@ -713,9 +713,12 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       warn('reversal', 'Explain what changed and repeat the test with new evidence before reversing the verdict.')
     }
   }
+  const statements = state.plan.purpose === 'literature' && links.length === evidence.length
+    ? paperStatements(row.claim, links.map((link, index) => ({ ...link, identity: evidence[index]?.paper })), state.sources)
+    : undefined
   const cases = links.flatMap(link => state.samples.get(link.id)?.event?.summary ?? [])
   return { id: row.id, verdict: row.verdict, links: links.map(({ workKeys: _, ...link }) => link),
-    ...(synthesis && { synthesis }), ...(cases.length > 0 && { cases }) }
+    ...(statements && { statements }), ...(synthesis && { synthesis }), ...(cases.length > 0 && { cases }) }
 }
 
 export type ReviewedAssessment = ReturnType<typeof assess>
@@ -948,6 +951,9 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
       ? 'Use via on each link. Excerpts and observations show what was read. Only a calculation names a computed metric. A program links to an actual run. Only sameInputRun confirms agreement on that metric and input. Label other numbers unverified. ' +
         'Report the actual sample, transformation and validation split. Neither a non-detection nor a lack of predictive gain alone rules out a mechanism. '
       : '') + (citesRun ? resultCheck + ' ' : '') +
+      (assessments.some(row => row.statements)
+        ? 'statements checks claim sentences against body passages. Link indices start at zero. Distinguish exact wording, compatible measurements and your own interpretations. Recheck synthesis across passages. Do not report unlocated values as findings. '
+        : '') +
       (assessments.some(row => row.synthesis)
         ? 'Synthesis groups and leads use zero-based link indices. Relations are proposed. Compare methods, samples, baselines and uncertainty. Groups do not prove independence. '
         : '') +

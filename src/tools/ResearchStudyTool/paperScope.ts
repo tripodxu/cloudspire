@@ -396,6 +396,35 @@ export function paperConflicts(claim: string, groups: Fact[][], lead = '', requi
   })
 }
 
+// A match establishes a location or compatible measurements, never
+// semantic entailment. Only approved body offsets are eligible.
+export function paperStatements(claim: string, links: readonly Located[], sources: StudySources) {
+  const clean = (s: string) => s.normalize('NFC').replace(/\s+/gu, ' ').trim()
+  const passages = links.flatMap((link, index) => {
+    if (link.section !== 'body' || link.start === undefined || link.end === undefined) return []
+    const source = sources.get(link.id)
+    if (!source || source.superseded) return []
+    return [{ index, text: clean(source.text.slice(link.start, link.end)), facts: paperFacts(link, sources) }]
+  })
+  if (!passages.length) return
+  const sentences = claim.split(/(?<=[。！？!?;；])|(?<=\.)\s+|\r?\n+/u).map(clean).filter(Boolean)
+  const checks = sentences.map((statement, i) => {
+    const sentence = i + 1
+    const exact = passages.filter(p => statement.length >= 8 && p.text.includes(statement)).map(p => p.index)
+    if (exact.length) return { sentence, kind: 'verbatim', links: exact }
+    if (!facts(statement).length) return { sentence, kind: 'interpretation', links: [] }
+    const groups = passages.map(p => p.facts)
+    if (paperConflicts(statement, groups, '', true).length) return { sentence, kind: 'unlocated', links: [] }
+    const matches = passages.filter(p => p.facts.length &&
+      !paperConflicts(statement, [p.facts], '', true).length).map(p => p.index)
+    return { sentence, kind: matches.length ? 'measurement' : 'synthesis', links: matches }
+  })
+  // Keep warning positions even when the display cap omits individual details.
+  const unlocated = checks.filter(check => check.kind === 'unlocated').map(check => check.sentence)
+  return { checks: checks.slice(0, 8), ...(checks.length > 8 && { omitted: checks.length - 8 }),
+    ...(unlocated.length && { unlocated }) }
+}
+
 export function paperScopeIssue(claim: string, links: readonly Located[], sources: StudySources) {
   const [conflict] = paperConflicts(claim, links.map(link => paperFacts(link, sources)), '', true)
   if (conflict) return 'Check the reported quantity (' + conflict.reason + ') against the same body passage and its scopeQuote. ' +

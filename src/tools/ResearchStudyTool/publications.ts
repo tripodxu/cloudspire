@@ -471,9 +471,15 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
     let start = cursor
     for (const [index, part] of parts.entries()) {
       if (/\d/u.test(part)) {
-        const candidates = !index && previous?.kind === 'author' ? previous.matches
-          : index === parts.length - 1 && next?.kind === 'author' && text[next.start] === '(' ? next.matches
-          : papers
+        // A title, a resolver or a Markdown link can attribute a result
+        // just as directly as an author-year label. Never pool measurements
+        // from the next sentence or from a differently cited paper.
+        const source = (span: Span | undefined) => span &&
+          ['author', 'identifier', 'title', 'link'].includes(span.kind) && span.matches?.length ? span : undefined
+        const leading = !index && source(previous)
+        const trailing = index === parts.length - 1 && next &&
+          (text[next.start] === '(' || /[(（]\s*$/u.test(part)) && source(next)
+        const candidates = leading ? leading.matches : trailing ? trailing.matches : papers
         const readings = candidates?.map(paper => paper.facts ?? []) ?? []
         // An edition qualifier can precede the author, outside this gap.
         const lead = !index && previous?.kind === 'author' ? text.slice(Math.max(0, previous.start - 120), previous.start) : ''

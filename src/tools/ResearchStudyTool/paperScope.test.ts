@@ -112,6 +112,48 @@ test('a fabricated amount or incompatible check cannot pass as a common multi-pa
   expect(show(actual)).toBe(actual)
 })
 
+test('a number from a real but different paper fails even with a valid title, DOI or linked source', () => {
+  const s = comparison()
+  expect(s.review('The reported rainfall maxima depend on the sample.').status).toBe('reviewed')
+  const show = s.display()
+  const title = s.basis.paper.title
+  for (const lead of ['《' + title + '》', s.basis.paper.doi, '[' + title + '](https://doi.org/' + s.basis.paper.doi + ')']) {
+    const correct = lead + ' reports a maximum event rainfall of 82.4 mm.'
+    expect(show(correct)).toBe(correct)
+    expect(show(lead + ' reports a maximum event rainfall of 74 mm.')).toContain('unverified measurement scope')
+  }
+  const trailing = '最大单场降水为 74 毫米（' + s.basis.paper.doi + '）。'
+  expect(show(trailing)).toContain('量值口径未核验')
+  expect(s.report(trailing)).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
+  const independent = 'Field (2022) reports a maximum of 82.4 mm. Reader (2022) reports 74 mm.'
+  expect(show(independent)).toBe(independent)
+})
+
+test('each statement in a synthesis distinguishes body matches from interpretation without repeating text', () => {
+  const s = comparison()
+  const output = s.review('最大单场降水为 82.4 毫米。另一组最大单场降水为 74 毫米。差异可能源于抽样。', findings(s))
+  expect(output).toMatchObject({ status: 'reviewed', assessments: [{ statements: { checks: [
+    { sentence: 1, kind: 'measurement', links: [0] },
+    { sentence: 2, kind: 'measurement', links: [1] },
+    { sentence: 3, kind: 'interpretation', links: [] },
+  ] } }] })
+  expect(JSON.stringify(output)).not.toContain('差异可能源于抽样')
+  const swapped = s.review('The maximum single-event rainfall was 82.4 mm. A peak storm total of 74 mm was observed.',
+    { basis: s.check, check: s.basis })
+  expect(swapped).toMatchObject({ assessments: [{ statements: { checks: [
+    { sentence: 1, kind: 'verbatim', links: [1] }, { sentence: 2, kind: 'verbatim', links: [0] },
+  ] } }] })
+})
+
+test('a statement on a rejected finding cannot borrow a matching value from a different claim', () => {
+  const s = comparison()
+  const review = s.review('The event maximum was 999 mm. Another study measured 74 mm.',
+    { verdict: 'inconclusive', limitation: 'No common domain.' })
+  expect(review).toMatchObject({ status: 'partial', assessments: [{ statements: { checks: [
+    { sentence: 1, kind: 'unlocated', links: [] }, { sentence: 2, kind: 'measurement', links: [1] },
+  ] } }] })
+})
+
 test('equivalent pressure, distance and rate prefixes preserve the measurement and its denominator', () => {
   const s = comparison('The station measured rainfall of 1.27 cm.', 'The peak rainfall rate was 2.1 cm/h.', '')
   expect(s.review('The station measured rainfall of 12.7 mm.').status).toBe('reviewed')
