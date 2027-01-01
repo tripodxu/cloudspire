@@ -59,8 +59,8 @@ function PublicList({ index, onUsePaper, onUseRepository, t }: Props & { index: 
       <ol className={list}>{index.papers.map((item, i) => <li key={i} className="py-1">
         <p className={heading} dir="auto">{item.title}</p>
         <div className={actions}>
-          <span>{item.source === 'arxiv' ? 'arXiv' : 'Crossref'}{item.year && ' · ' + item.year}</span>
-          <External url={publicPaperUrl(item)} label={item.arxiv ?? 'DOI ' + item.doi} />
+          <span>{t(item.source === 'arxiv' ? 'research.sources.arxiv' : 'research.sources.crossref')}{item.year && ' · ' + item.year}</span>
+          <External url={publicPaperUrl(item)} label={item.arxiv ?? t('research.library.doi') + ' ' + item.doi} />
           {onUsePaper && <Button size="sm" variant="ghost" onClick={() => onUsePaper(item)}>
             {t('research.sources.usePaper')}
           </Button>}
@@ -70,7 +70,7 @@ function PublicList({ index, onUsePaper, onUseRepository, t }: Props & { index: 
       </li>)}</ol>
     </section>
     <section>
-      <h5 className={heading}>{t('research.sources.publicRepos')} · GitHub</h5>
+      <h5 className={heading}>{t('research.sources.publicRepos')} · {t('connectors.github.name')}</h5>
       <IndexStatus search={index.github} count={index.repositories.length} t={t} />
       <ol className={list}>{index.repositories.map((item, i) => <li key={i} className="py-1">
         <div className={actions}>

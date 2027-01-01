@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 import { webcrypto } from 'node:crypto'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ensureLocaleLoaded } from '@/i18n'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -82,7 +82,11 @@ it('shows the three originals and a conflicting bibliography without losing the 
   for (const label of ['本机复核', 'MAE', 'RMSE', 'candidate.csv', '2, 3, 1', '10.5555/first', '10.5555/second', '不一致']) {
     expect(panel).toHaveTextContent(label)
   }
-  const example = screen.getByText(/去掉 006/).closest('details')
+  const summary = screen.getByText(/去掉 006/)
+  fireEvent.click(summary)
+  const example = summary.closest('details')!
+  expect(within(example).getByRole('columnheader', { name: '平均绝对误差（MAE，K）' })).toHaveTextContent('MAE')
+  expect(within(example).getByRole('columnheader', { name: '均方根误差（RMSE，K）' })).toHaveTextContent('RMSE')
   expect(example).toHaveTextContent('obs.csv · 1')
   expect(example).toHaveTextContent('candidate.csv · 2')
   expect(example).toHaveTextContent('baseline.csv · 2')

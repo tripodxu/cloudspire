@@ -23,7 +23,7 @@ function AgentPlan({ path }: { path: StudyPath }) {
   const original = path.objectives.some(row =>
     [row.question, row.test, row.alternative].some(value => needsChineseTranslation(value, language)))
   return <>
-    <h3 className="text-base font-semibold" dir="auto">{path.question}</h3>
+    <h3 className="text-[15px] font-semibold" dir="auto">{path.question}</h3>
     {path.objectives.length > 0 && <section aria-label={t('research.brainstorm.subquestions')} className={section}>
       <div className="flex flex-wrap items-center gap-2">
         <h4 className="font-medium">{t('research.brainstorm.subquestions')}</h4>

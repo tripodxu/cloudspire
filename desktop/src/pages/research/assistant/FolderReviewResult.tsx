@@ -46,7 +46,8 @@ function ForecastResult({ result, t }: {
                 <tr>
                   <th scope="col" className="text-start">{t('research.review.origin')}</th>
                   <th scope="col">{t('research.review.raw')} ({unit})</th>
-                  <th scope="col">MAE</th><th scope="col">RMSE</th>
+                  <th scope="col" aria-label={t('research.review.maeLabel', { unit })}>{t('research.review.mae')}</th>
+                  <th scope="col" aria-label={t('research.review.rmseLabel', { unit })}>{t('research.review.rmse')}</th>
                 </tr>
               </thead>
               <tbody>

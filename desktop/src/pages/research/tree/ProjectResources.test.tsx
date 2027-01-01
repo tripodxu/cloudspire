@@ -122,6 +122,7 @@ it('shows the two rankings and the measured coverage when a grid receipt is reop
   const groups = [{ ...overall, region: grid.standardName, station: 'grid', season: validTime }]
   openSaved(makeReceipt('regional-errors', { status: 'complete', unit: 'K', groups, overall, grid }))
   expect(await screen.findByText(/Ranking changes/)).toBeInTheDocument()
+  expect(screen.getByText(/air_temperature · 2025-06-10T12:00:00Z · xarray 2025\.6\.1/)).toBeInTheDocument()
   expect(screen.getByText('Area weighted')).toBeInTheDocument()
   expect(screen.getByText('Equal cells')).toBeInTheDocument()
   expect(screen.getByText(/Coverage 1 · cell_area/)).toBeInTheDocument()

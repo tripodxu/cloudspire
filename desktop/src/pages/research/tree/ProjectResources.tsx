@@ -324,7 +324,7 @@ function GroupTable({ result }: { result: Groups }) {
   </span> : '—'
   return <div className="min-w-0 space-y-2">
     {grid && <div className="space-y-1">
-      <p className={small}>{grid.standardName} · {grid.validTime} · xarray {grid.xarray}</p>
+      <p className={small}>{grid.standardName} · {grid.validTime} · {t('research.resources.gridVersion', { version: grid.xarray })}</p>
       <p className={small}>
         {grid.forecastReferenceTime && <>{t('research.resources.forecastOrigin')} {grid.forecastReferenceTime} · </>}
         {grid.decision ? <>{t('research.resources.decision')} {grid.decision.cutoff}</> : t('research.resources.retrospective')}
@@ -498,7 +498,8 @@ function Ticket({ ticket, busy, save, startWindow, planningBlocked, focused, cor
       <p className={small}>{t('research.resources.receiptHint')}</p>
       {review ? <div className="space-y-2">
         <p role="status" className={small}>
-          Slurm · {review.accounting.jobId} · {review.accounting.state} · {t('research.resources.elapsed')} {review.accounting.actualSeconds}
+          {t('research.resources.slurmStatus', { job: review.accounting.jobId, state: review.accounting.state })}
+          {' · '}{t('research.resources.elapsed')} {review.accounting.actualSeconds}
           {' · '}{t('research.resources.exit')} {review.accounting.exitCode}
         </p>
         <p className={small}>{t('research.resources.outputDigest')} · <code>{review.receipt.outputDigest}</code></p>
