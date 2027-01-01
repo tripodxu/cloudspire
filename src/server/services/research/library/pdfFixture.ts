@@ -53,6 +53,26 @@ export function createFigurePdf(margin = 'Private margin', variant: FigureStyle 
   ])
 }
 
+// Two positioned runs in a single table header. The 12 point gutter is
+// smaller than the one in the data rows and is read as an ordinary space.
+export function createWrappedTablePdf() {
+  const lines: [number, number, string][] = [
+    [40, 710, 'Table 2. Observed variation in the daily'],
+    [40, 698, 'probability of freezing.'],
+    [72, 672, 'Depth (m)'], [138, 672, 'Probability'],
+    [72, 655, '0.1'], [138, 655, '85 %'],
+    [72, 643, '0.5'], [138, 643, '62 %'],
+    [40, 602, 'New paragraph below the table.'],
+  ]
+  return buildPdf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    stream(lines.map(([x, y, text]) => `BT /F1 10 Tf ${x} ${y} Td (${text}) Tj ET`).join('\n')),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
+  ])
+}
+
 /**
  * A fresh test PDF. Each input row is a line, a tab separates columns.
  * Empty pages carry a raster image without text. For multilingual extraction

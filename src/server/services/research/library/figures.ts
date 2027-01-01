@@ -118,8 +118,11 @@ function candidates(
     const long = [unit, ...mentions].filter(u => u.text.length > excerptChars)
     const truncated = near.length > mentions.length || !!long.length
     const description = panelText ? shared + '\n' + unit.text.slice(panelText.start, panelText.end) : unit.text
-    const caption = [description, ...mentions.map(m => m.text)].map(searchableText).join('\n')
-    const continuations: Span[] = []
+    // The header and its continuation lines are shared by all verified rows.
+    // Fold only the text of the same caption. Preserve every original offset.
+    const continuations: Span[] = [...(rows[0]?.captionParts ?? [])]
+    const title = [description, ...continuations.map(c => c.unit.text.slice(c.start, c.end))].join('\n')
+    const caption = [title, ...mentions.map(m => m.text)].map(searchableText).join('\n')
     // Keep a literal anchor even when a matching clause or the printed
     // cross-reference falls beyond the bounded excerpt.
     for (const part of long) {

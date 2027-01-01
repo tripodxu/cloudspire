@@ -1,9 +1,10 @@
+import { printedLabels } from '../../../../tools/ResearchLibraryTool/input.js'
 import type { PaperUnit } from './pdf.js'
 import { uncertainPdfNotation } from './pdfLayout.js'
 
 export type Span = { unit: PaperUnit; start: number; end: number }
 type Cell = Span & { box: NonNullable<ReturnType<typeof textBounds>>; text: string }
-export type TableRow = { headings: Cell[]; values: Cell[] }
+export type TableRow = { headings: Cell[]; values: Cell[]; captionParts?: Span[] }
 
 // The PDF reader stores run boxes. A subspan can share a run with a
 // neighboring word, so these bounds must never be treated as a pixel crop.
@@ -50,7 +51,7 @@ const numeric = (value: string) => number.test(value.replace(/\s*[%％]$/u, ''))
 // The default parser keeps each column as a separate unit. The optional
 // layout parser joins aligned cells with tabs. Reconcile both from the
 // original geometry, retaining the original per-unit offsets in either case.
-export function printedRows(units: PaperUnit[], index: number): TableRow[] {
+function separatedRows(units: PaperUnit[], index: number): TableRow[] {
   const caption = units[index]!
   let previous: Cell['box'] | undefined = caption.boxes[0]
   if (!previous || caption.method !== 'text') return []
@@ -87,6 +88,107 @@ export function printedRows(units: PaperUnit[], index: number): TableRow[] {
   if (rows.some(row => row.length !== headings.length || !row.some(c => numeric(c.text)) ||
       row.some((cell, i) => !aligned(headings[i]!, cell)))) return []
   return rows.map(values => ({ headings, values }))
+}
+
+// PDF.js can join several header runs with ordinary spaces. Never split
+// a run into columns. Require a definite end to a wrapped caption before
+// admitting a spaced header; preserve each continuation's own offsets.
+function spacedHeader(units: PaperUnit[], index: number) {
+  const caption = units[index]!
+  const [label, extra] = printedLabels(caption.text)
+  const area = textBounds({ unit: caption, start: 0, end: caption.text.length })
+  if (!area || caption.method !== 'text' || label?.kind !== 'table' || label.start || label.panel || extra ||
+      !/^[.:：。]/u.test(caption.text.slice(label.end)) || /[\r\n\t]/u.test(caption.text)) return
+  const { x, y, width, height: em } = area
+  const captionParts: Span[] = []
+  let lastY = y
+  let title = caption.text
+  let i = index + 1
+  while (!/[.。:：]$/u.test(title.trimEnd())) {
+    const next = units[i++]
+    if (captionParts.length >= 3 || !next || next.page !== caption.page) return
+    const [line, ...others] = cells(next)
+    if (!line || printedLabels(line.text).length || Math.abs(line.box.x - x) > 0.5 * em ||
+        line.box.y - lastY < 0.8 * em || line.box.y - lastY > 1.5 * em ||
+        line.box.x + line.box.width > x + width + 0.5 * em ||
+        others.some(c => c.box.x < x + width + em)) return
+    captionParts.push({ unit: next, start: line.start, end: line.end })
+    title = line.text
+    lastY = line.box.y
+  }
+
+  const header = units[i++]
+  if (!header || header.page !== caption.page || header.method !== 'text' ||
+      header.boxes.length < 2 || header.boxes.length > 8 || printedLabels(header.text).length ||
+      /[\r\n]/u.test(header.text) || uncertainPdfNotation(header).length) return
+  const top = header.boxes[0]!.y
+  if (top - lastY < 1.5 * em || top - lastY > 3 * em) return
+  const headings: Cell[] = []
+  for (const box of header.boxes) {
+    const prev = headings.at(-1)
+    const { start, end } = box
+    const text = header.text.slice(start, end)
+    const gap = header.text.slice(prev?.end ?? 0, start)
+    if (gap.trim() || prev && (!gap || box.x - prev.box.x - prev.box.width < em)) return
+    if (!/^\p{L}/u.test(text) || text !== text.trim() || text.length > 160 ||
+        Math.abs(box.y - top) > 0.2 * em || Math.abs(box.height - em) > 0.2 * em ||
+        box.x < x - 0.35 * em || box.x + box.width > x + width + 0.35 * em) return
+    headings.push({ unit: header, box, start, end, text })
+  }
+  if (header.text.slice(headings.at(-1)!.end).trim() ||
+      new Set(headings.map(c => c.text)).size !== headings.length) return
+  return { i, captionParts, headings, top, area }
+}
+
+function spacedRows(units: PaperUnit[], index: number): TableRow[] {
+  const header = spacedHeader(units, index)
+  if (!header) return []
+  const { headings, captionParts, area: { x, height: em } } = header
+  const rows: TableRow[] = []
+  const page = units[index]!.page
+  let lastY = header.top
+  let i = header.i
+  let spacing: number | undefined
+  while (i < units.length && units[i]!.page === page) {
+    const first = units[i]!
+    const box = first.boxes[0]
+    if (!box || first.method !== 'text') return []
+    const step = (box.y - lastY) / em
+    // Require positive evidence that the table ended. Truncation, a page
+    // break or a blank line within the same grid cannot certify a prefix.
+    if (step >= 2.5) {
+      const prose = !first.text.includes('\t') && /^\p{L}/u.test(first.text) && Math.abs(box.x - x) < em &&
+        box.x + box.width >= headings.at(-1)!.box.x
+      return rows.length >= 2 && prose ? rows : []
+    }
+    if (step < 0.8 || (rows.length && step > 1.65) ||
+        (spacing !== undefined && Math.abs(step - spacing) > 0.2)) return []
+    if (rows.length === 1) spacing = step
+    const values: Cell[] = []
+    while (values.length < headings.length) {
+      const unit = units[i++]
+      if (!unit || unit.page !== page) return []
+      const parts = cells(unit)
+      if (!parts.length || parts.length !== unit.boxes.length) return []
+      for (const cell of parts) {
+        const heading = headings[values.length]
+        const sample = rows[0]?.values[values.length]
+        if (!heading || !numeric(cell.text) || Math.abs(cell.box.y - box.y) > 0.2 * em ||
+            Math.abs(cell.box.height - em) > 0.2 * em || Math.abs(cell.box.x - heading.box.x) > 0.35 * em ||
+            cell.box.x + cell.box.width > heading.box.x + heading.box.width + 0.35 * em ||
+            sample && /[%％]$/u.test(cell.text) !== /[%％]$/u.test(sample.text)) return []
+        values.push(cell)
+      }
+    }
+    rows.push({ headings, values, captionParts })
+    lastY = box.y
+  }
+  return []
+}
+
+export function printedRows(units: PaperUnit[], index: number): TableRow[] {
+  const rows = separatedRows(units, index)
+  return rows.length ? rows : spacedRows(units, index)
 }
 
 // Only literal, single-scale labels with conventional symbols. Bare

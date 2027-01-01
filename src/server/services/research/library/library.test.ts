@@ -13,7 +13,7 @@ import { type Paper, type SourceSelection } from './model.js'
 import { libraryNavigation } from './navigation.js'
 import { executePaperTool } from './operations.js'
 import * as pdf from './pdf.js'
-import { createFigurePdf, createSyntheticPdf } from './pdfFixture.js'
+import { createFigurePdf, createSyntheticPdf, createWrappedTablePdf } from './pdfFixture.js'
 import { addNote, annotationRef, catalog, details, grantedPaperSource, paperOverview, paperRun, readSection, resolvePageWithAnchors, resolveWithAnchor, selectedCatalog, visibleNotes, type PaperAccess } from './reading.js'
 import { comparePapers } from './relationships.js'
 import { PaperStore } from './storage.js'
@@ -420,6 +420,32 @@ test('split prose and coordinated references do not masquerade as captions or su
     expect(item.evidence).toBe('caption-only')
   }
   expect(answer.figures[6]).toMatchObject({ reason: 'uncertain-label', evidence: 'review' })
+})
+
+test('a topic in a wrapped caption returns the source line and re-openable printed columns', async () => {
+  using l = library()
+  const paper = await l.add('wrapped', undefined, createWrappedTablePdf())
+  const search = (query: string) => executePaperTool(l.op, paperToolRequestSchema.parse({
+    action: 'figures', sourceIds: l.pick(paper), queries: [query],
+  }))
+  const response = await search('freezing')
+  if (!('figures' in response)) throw Error('Missing table')
+  expect(response.figures).toHaveLength(2)
+  const second = response.figures[1]!
+  expect(second).toMatchObject({
+    number: '2', evidence: 'printed-row', queries: [1],
+    caption: { quote: 'Table 2. Observed variation in the daily' },
+    continuations: [{ quote: 'probability of freezing.' }],
+    columns: [
+      { heading: { quote: 'Depth (m)' }, value: { quote: '0.5' }, unit: { quote: 'm' } },
+      { heading: { quote: 'Probability' }, value: { quote: '62 %' }, unit: { quote: '%' } },
+    ],
+  })
+  for (const span of [second.continuations![0]!, ...second.columns!.flatMap(c => [c.heading, c.value, c.unit!])]) {
+    expect(await resolveWithAnchor(l.op, span.ref)).toMatchObject({ status: 'verified', quote: span.quote, anchor: { page: 1 } })
+  }
+  expect(await search('daily probability')).toMatchObject({ figures: [{ queries: [1] }, { queries: [1] }] })
+  expect(await search('paragraph below')).toMatchObject({ figures: [] })
 })
 
 test('figures locate explicit subcaptions within one caption and never join a range or unlabeled neighboring paragraph', async () => {
