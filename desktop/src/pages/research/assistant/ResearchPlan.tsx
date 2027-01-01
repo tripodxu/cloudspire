@@ -34,6 +34,12 @@ export function ResearchPlan({ sessionId, messages, running }: Props) {
 
 function proposedSteps(request?: ResearchRequest): TranslationKey[] {
   if (request?.inventoryFollowUp) return ['research.plan.filterInventory', 'research.plan.listSources']
+  if (request?.folderCheck) {
+    const steps: TranslationKey[] = ['research.plan.scanFolder']
+    if (request.folderCheck.citations) steps.push('research.review.catalogStep')
+    if (request.folderCheck.forecast) steps.push('research.review.pairStep')
+    return [...steps, 'research.plan.audit']
+  }
   if (request?.folderScope === 'auto' || request?.resourceFollowUp) {
     const reading = folderReadingScope(request.question, request.innovate)
     return [

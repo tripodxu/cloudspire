@@ -1,0 +1,123 @@
+import '@testing-library/jest-dom'
+import { webcrypto } from 'node:crypto'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ensureLocaleLoaded } from '@/i18n'
+import { useSettingsStore } from '@/stores/settingsStore'
+import { clearResearch, startResearch, useResearchChannel } from './channel'
+import { planResearch } from './intent'
+import ResearchResponse from './ResearchResponse'
+import { ResearchPlan } from './ResearchPlan'
+
+const list = vi.fn()
+const table = vi.fn()
+const preview = vi.fn()
+const unbound = vi.fn()
+vi.mock('@/lib/desktopHost', () => ({ getDesktopHost: () => ({ files: {
+  listResearchResources: list, readResearchResource: preview, readResearchTableResource: table, readResearchFile: unbound,
+} }) }))
+
+const id = 'station-review'
+const clock = '2024-09-11T00:00Z,2024-09-11T03:00Z,2024-09-11T06:00Z'
+const when = '2024-09-11T12:00Z'
+function series(rows: string[], model = false) {
+  return ['station,temperature,unit,level,statistic,valid_time' + (model ? ',init_time,available_at,decision_time' : ''),
+    ...rows.map(row => row + ',K,2 m,instant,' + when + (model ? ',' + clock : ''))].join('\n')
+}
+const texts = {
+  'obs.csv': series(['006,280', '009,282', '012,283']),
+  'baseline.csv': series(['009,283', '006,282', '012,284'], true),
+  'candidate.csv': series(['012,286', '006,280', '009,282'], true),
+  'references.json': JSON.stringify({ title: 'Boundary layer', doi: '10.5555/first', file: 'paper.md' }),
+  'paper.md': '# A different article\nDOI: 10.5555/second\n## Methods\nMeasured temperatures.',
+} as const
+const resources = Object.entries(texts).map(([name, data], i) => ({
+  name, kind: name.endsWith('.csv') ? 'table' : 'note', size: data.length, version: String(i + 1).repeat(64),
+}))
+function listing(check = true, truncated = false) {
+  const items = resources.filter(item => check || item.kind === 'table')
+  return { resources: items, coverage: { directories: 1, scanned: 5, candidates: items.length, skipped: 0, truncated } }
+}
+const read = (_root: string, name: keyof typeof texts, version: string) => ({ version, text: texts[name], truncated: false })
+const active = () => useResearchChannel.getState().active
+async function submit(citations = true, quantity = '气温') {
+  const request = planResearch({ enabled: true, attachments: [], reuse: false, workDir: '/project',
+    text: '请比较两套' + quantity + '预报在共同站点上的误差' + (citations ? '，核对文献索引与原文' : '') + '。\n./temperatures' })
+  if (request?.type !== 'local') throw Error('Local route expected')
+  expect(startResearch(id, { request, language: 'zh' })).toBe(true)
+  await waitFor(() => expect(active()?.busy).toBe(false), { timeout: 6000 })
+  return active()?.progress
+}
+beforeEach(async () => {
+  await ensureLocaleLoaded('zh')
+  useSettingsStore.setState({ locale: 'zh' })
+  vi.stubGlobal('crypto', webcrypto)
+  vi.stubGlobal('fetch', vi.fn(() => { throw Error('Local only') }))
+  list.mockImplementation(async (_dir, scope) => listing(scope === 'citations'))
+  table.mockImplementation(async (...args: Parameters<typeof read>) => read(...args))
+  preview.mockImplementation(async (...args: Parameters<typeof read>) => read(...args))
+})
+afterEach(() => {
+  cleanup()
+  clearResearch(id)
+  expect(unbound).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
+  vi.resetAllMocks()
+  vi.unstubAllGlobals()
+})
+
+it('shows the three originals and a conflicting bibliography without losing the numerical result', async () => {
+  const result = await submit()
+  expect(result?.folderReview).toMatchObject({
+    citations: [{ status: 'conflict' }], forecast: { status: 'scored', sources: {
+      estimate: { rows: [2, 3, 1] }, baseline: { rows: [2, 1, 3] },
+    }, triple: { statistics: { rows: 3, mseSkill: -0.5 } } },
+  })
+  useSettingsStore.setState({ locale: 'en' })
+  render(<><ResearchPlan sessionId={id} messages={[]} running={false} /><ResearchResponse sessionId={id} /></>)
+  const plan = screen.getByTestId('research-plan')
+  expect(plan).toHaveTextContent('核对文献索引')
+  expect(plan).toHaveTextContent('共同样本')
+  const panel = screen.getByTestId('research-assistant-response')
+  for (const label of ['本机复核', 'MAE', 'RMSE', 'candidate.csv', '2, 3, 1', '10.5555/first', '10.5555/second', '不一致']) {
+    expect(panel).toHaveTextContent(label)
+  }
+  expect(panel).not.toHaveTextContent('/project/')
+  expect(panel).not.toHaveTextContent(resources[0]!.version)
+})
+
+it.each(['风速', '10 米气温', '降水', '850 hPa 气温'])('does not silently substitute a different measurement for %s', async quantity => {
+  expect((await submit(false, quantity))?.folderReview?.forecast).toEqual({ status: 'blocked', reason: 'support' })
+})
+
+it('keeps the score when only the version of the bibliography changed', async () => {
+  list.mockResolvedValueOnce(listing()).mockResolvedValue({
+    ...listing(), resources: resources.map(r => r.name === 'paper.md' ? { ...r, version: 'f'.repeat(64) } : r),
+  })
+  expect((await submit())?.folderReview).toMatchObject({
+    forecast: { status: 'scored' }, citations: [], citationsChanged: true,
+  })
+})
+
+it('never opens notes during a forecast-only check or reuses a stale table', async () => {
+  table.mockResolvedValueOnce({ ...read('', 'obs.csv', 'e'.repeat(64)) })
+  const result = await submit(false)
+  expect(result?.folderReview?.forecast).toEqual({ status: 'blocked', reason: 'changed' })
+  expect(preview).not.toHaveBeenCalled()
+  expect(list).toHaveBeenCalledWith('/project/temperatures', 'data')
+})
+
+it('withholds only the superseded comparison on final readback', async () => {
+  list.mockResolvedValueOnce(listing()).mockResolvedValue({
+    ...listing(), resources: resources.map((r, i) => i ? r : { ...r, version: 'f'.repeat(64) }),
+  })
+  expect((await submit())?.folderReview).toMatchObject({
+    forecast: { status: 'blocked', reason: 'changed' }, citations: [{ status: 'conflict' }],
+  })
+})
+
+it('does not compute a selectively truncated sample or fall back to an unrestricted read', async () => {
+  list.mockResolvedValue(listing(false, true))
+  expect((await submit(false))?.folderReview?.forecast).toMatchObject({ status: 'blocked' })
+  expect(table).not.toHaveBeenCalled()
+})

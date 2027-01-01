@@ -9,9 +9,10 @@ import { AssistantSourceError, openAssistantGitHub, openAssistantPapers, type As
 import { folderPaperName, headerVersion, listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
 import { discoverFolder, focusFolder, listedResources } from './folderDiscovery'
 import { readFolderSelection, type FolderSelection } from './folderReading'
+import type { FolderReview } from './folderReview'
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
-import { folderReadingScope, openTableStudy, paperSearch, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
+import { folderCheckScope, folderReadingScope, openTableStudy, paperSearch, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
 import { requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
 import { comparisonPassages, paperLookupTerms } from './passageMatch'
@@ -42,6 +43,7 @@ export type Progress = {
   runs: BoundRun[]
   tables?: LocalTable[]
   folder?: FolderInventory
+  folderReview?: FolderReview
   local?: Awaited<ReturnType<ResearchWorkspace['discoverLocal']>>
   folderStudy?: { proposal: Proposal, tableVersion: string }
   tableHeader?: { name: string; fields: string[] }
@@ -331,6 +333,15 @@ export class ResearchSession {
           request.repositories.length || request.materials.length || (request.folderScope === 'data' && !request.localOnly)) changed()
       update('reading')
       const root = request.folders[0]!
+      if (request.folderCheck) {
+        const scope = folderCheckScope(request.question)
+        if (!scope || !request.innovate || !request.localOnly || request.resourceFollowUp ||
+            scope.forecast !== request.folderCheck.forecast || scope.citations !== request.folderCheck.citations) changed()
+        const { reviewFolder } = await import('./folderReview')
+        const folderReview = await reviewFolder(root, scope, request.question, signal)
+        signal.throwIfAborted()
+        return report({ stage: 'ready', runs, folderReview })
+      }
       const found = await discoverFolder(root, request.question, signal, request.folderScope)
       const { paths, more, tablesOnly } = found ?? await listFolderData(root, signal)
       const papers = found ? found.papers.map(({ path }) => {

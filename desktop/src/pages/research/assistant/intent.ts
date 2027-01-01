@@ -26,6 +26,7 @@ export type ResearchRequest = {
   catalogOnly?: true
   /** One local data directory, or a location whose contents have not yet been classified. */
   folderScope?: 'data' | 'auto'
+  folderCheck?: { forecast: boolean; citations: boolean }
   repositories: string[]
   samples: string[]
   dataset?: string
@@ -723,6 +724,27 @@ function folderDataQuestion(text: string) {
     ((observation.test(text) || dataValues.test(text)) && (tableQuestion.test(text) || readingAction.test(text)))
 }
 
+// A project folder can contain unrelated research. A request to find files,
+// design an experiment or use only a subset never authorizes reading all rows.
+export function folderCheckScope(question: string) {
+  if (!question || question.length > 1024 || forbidReading.test(question)) return
+  const text = trimLabel(discoveryTask(question
+    .replace(/(?:不要|禁止|勿)(?:[联聯][网網](?:或|和|[并並])?)?(?:修改|[写寫]入)(?:任何)?文件/gu, ' ')))
+  if (folderCommand(text) || folderDenial.test(text) || negative.test(text) || declineData.test(text) ||
+      metricExplanation.test(text) || headerSubject.test(text) || hasPathMarker(text) || fileMention.test(text) ||
+      requestsQuality(text) || requestsPoint(text) || repositorySubject.test(text) || codeResource.test(text) ||
+      withoutWebLinks(text) !== text || datasetFile.test(text) ||
+      /[只仅僅]|[排去剔]除|[过過][滤濾]|忽略|跳[过過]|限定|[筛篩][选選]|列出|清[单單]|[设設][计計]|[计計][划劃]|[拟擬]定|[发發][给給]|即可|[阈閾]值/u.test(text) ||
+      /(?:[头頭前后後第]\s*[一二三四五六七八九十百千万两兩\d]+|[每逐])\s*[个個行列日月年站]|限\s*\d|[选選](?:择|擇|取)|站[号號]\s*(?:[为為:=：]|\w)|[截裁]取|(?:按|指定)[区區]域/u.test(text) ||
+      /\b(?:except|exclude|skip|only|filter|list|plan|design|propose|threshold|first|last|subset|instead|select|limit)\b/iu.test(text)) return
+  const citations = /(?:文[献獻]|引文|[论論]文)(?:的)?(?:索引|清[单單]|目[录錄]|引用)|索引(?:文[献獻]|[论論]文)|[参參]考文[献獻]|[书書]目|\b(?:citations?|bibliography|bibliographies|references?|paper index)\b/iu.test(text) &&
+    /核[对對查实實]|[复復複]核|[查检檢][验驗]|[错錯][链鏈]|一致|\b(?:check|audit|verify|validate|cross-check)\b/iu.test(text)
+  const forecast = /[预預][报報测測]|\b(?:forecasts?|predictions?)\b/iu.test(text) &&
+    /[两兩]|[二2]\s*[种種套份个個组組张張款项項]|基[准準线線]|[对對]照|\b(?:two|both|baseline|control)\b/iu.test(text) &&
+    /[比对對][较較比]|[复復複]核|[计計]算|[检檢验驗][验驗证證]|更[准準]|改善|改[进進]|\b(?:compare|compute|calculate|evaluate|verify|assess|outperform\w*)\b/iu.test(text)
+  if (forecast || citations) return { forecast, citations }
+}
+
 function dataFolderRequest(text: string, commands: string, attachments: ComposerSource[], workDir: string, enabled: boolean, table: boolean): ResearchRoute | undefined {
   const label = dataFolderLabel.exec(text)
   const placement = !label && hasPathMarker(text) ? dataPlacement.exec(text) : null
@@ -763,14 +785,16 @@ function dataFolderRequest(text: string, commands: string, attachments: Composer
   const task = resources ? folderResourceScope(question)?.text : trimLabel(withoutLocalDirectives(question))
   if (task === undefined) return problem()
   const study = studyIntent.test(task)
+  const folderCheck = enabled ? folderCheckScope(question) : undefined
   if (!folder || ambiguousDirectory(path) || /\.[a-z][a-z0-9]{0,7}$/iu.test(path) ||
       question.length > 1024 || hasPathMarker(question) || fileMention.test(question) || datasetFile.test(question) ||
       withoutWebLinks(text) !== text || /:\/\/|\b(?:doi|arxiv)\s*:|10\.\d{4,9}\/|\x60{3}/iu.test(text) ||
-      (!resources && paperOnlySubject(task)) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(resources ? task : question) ||
+      (!resources && !folderCheck && paperOnlySubject(task)) || repositorySubject.test(task) || folderCommand(task) || forbidReading.test(resources ? task : question) ||
       ((negative.test(task) || declineData.test(task) || folderDenial.test(task)) && headerRequest(task) !== 'header') ||
-      (task && !resources && !study && !folderDataQuestion(task))) return problem()
+      (task && !folderCheck && !resources && !study && !folderDataQuestion(task))) return problem()
   return {
     type: 'local', innovate: enabled, folders: [folder], folderScope: resources || study && (!source || mixedSubjects.test(task)) ? 'auto' : 'data', question, localOnly: true,
+    ...(folderCheck && { folderCheck }),
     reuse: false, sync: false, confirmFollow: false, samples: [], papers: [], materials: [], repositories: [],
   }
 }
@@ -871,6 +895,19 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   // Reuse the quoted-directory parser, including its existing inventory limits.
   const text = !attachments.length && spacedDirectoryRoot(input) ? JSON.stringify(input) : input
   if (isTreeRequest(text)) return treeRequest(text, enabled, attachments, reuse, index)
+  // A simple, explicitly named child of the current project. Keep ordinary
+  // text and path-free requests out of this shortcut.
+  const named = enabled && !tree && !attachments.length && input.length <= 1152 &&
+    /^(?:[请請]\s*)?(?:[仅僅只]限?)?在\s+([a-z\d][\w-]{0,79})\s+(?:目[录錄]|文件[夹夾])(?:中|内|里|下)?\s*([\s\S]+)$/iu.exec(input)
+  const namedScope = named && folderCheckScope(named[2]!)
+  if (named && namedScope) {
+    const question = named[2]!
+    const folder = location(named[1]!, workDir)
+    if (!folder) return problem()
+    return { type: 'local', innovate: true, localOnly: true, question, folders: [folder], folderScope: 'auto',
+      folderCheck: namedScope, reuse: false, sync: false, confirmFollow: false,
+      samples: [], papers: [], materials: [], repositories: [] }
+  }
   const commands = withoutLocalDirectives(text)
   const restrictedFolder = commands !== text && onlyDirectory.test(text)
   if (restrictedFolder && !attachments.length && !hasPathMarker(text) && !pendingFolder) return problem()
@@ -1105,7 +1142,8 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       const resourceLocation = (resourceCue.test(surrounding) || otherAssets.test(surrounding) || folderSearch && paperSubject.test(surrounding)) && !folderCommand(discoveryTask(surrounding)) &&
         !datasetFile.test(path) && !/\S\.[a-z][a-z0-9]{0,7}\s/i.test(leaf)
       if (!filePrompt && (isPaperLabel(prefix) || importPaper.test(prefix) || folder[0].startsWith('@') ||
-          isFolderStudy(surrounding, true) || resourceLocation || restrictedFolder) &&
+          isFolderStudy(surrounding, true) || resourceLocation || restrictedFolder ||
+          (enabled && folderCheckScope(surrounding))) &&
           !/\.[a-z][a-z0-9]{0,7}$/i.test(path) && !/[&$?？]/.test(path) && !fileMention.test(path)) {
         if (!isPaperLabel(prefix) || !paperOnlySubject(prefix) && !importPaper.test(prefix)) implicitFolder = true
         if (ambiguousDirectory(path)) return problem()
@@ -1135,6 +1173,13 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
     if (line.trim()) fragments.push(line.trim())
   }
   request.question = fragments.join('\n').trim()
+  if (enabled && request.folders.length === 1 && !request.samples.length && !request.papers.length &&
+      !request.repositories.length && !invalid && !unresolvedLink && !pasted &&
+      (!attachments.length || (attachments.length === 1 && attachments[0]?.isDirectory &&
+        absolute.test(attachments[0]?.path ?? '') && !attachments[0]?.data))) {
+    const folderCheck = folderCheckScope(request.question)
+    if (folderCheck) return { ...request, localOnly: true, folderScope: 'auto', folderCheck }
+  }
   // A supplied directory and an ordinary research question can select
   // local assets without a special paper/data keyword. Never infer a root
   // from the project, a past session, pasted evidence or another source.

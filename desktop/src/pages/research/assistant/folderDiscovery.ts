@@ -143,7 +143,7 @@ function validCoverage(c: ResourceCoverage, length: number) {
 /** Only the explicitly selected directory crosses IPC. Ranking and the
  * question stay in the renderer. A denied scan never falls back to a read. */
 export async function discoverFolder(
-  folder: string, question: string, signal: AbortSignal, scope: 'auto' | 'data' = 'auto',
+  folder: string, question: string, signal: AbortSignal, scope: 'auto' | 'data' | 'citations' = 'auto',
 ): Promise<FolderDiscovery | null> {
   signal.throwIfAborted()
   const files = getDesktopHost().files
@@ -151,7 +151,7 @@ export async function discoverFolder(
   if (!selection) invalid()
   if (!files.listResearchResources) return null
   if (!isResearchResourceDirectory(folder)) invalid()
-  const listing = await (scope === 'data' ? files.listResearchResources(folder, 'data') : files.listResearchResources(folder)).catch(() => null)
+  const listing = await (scope === 'auto' ? files.listResearchResources(folder) : files.listResearchResources(folder, scope)).catch(() => null)
   signal.throwIfAborted()
   if (!listing || !Array.isArray(listing.resources) || !validCoverage(listing.coverage, listing.resources.length)) invalid()
   const seen = new Set<string>()
@@ -160,6 +160,7 @@ export async function discoverFolder(
     const path = row && resourcePath(folder, row.name)
     if (!path || !row.kind || resourceKind(row.name) !== row.kind || !Number.isSafeInteger(row.size) || row.size <= 0) invalid()
     if (scope === 'data' && row.kind !== 'table' && row.kind !== 'dataset') invalid()
+    if (scope === 'citations' && !['note', 'analysis', 'table', 'dataset'].includes(row.kind)) invalid()
     const key = /^[a-z]:/i.test(path) ? path.toLowerCase() : path
     if (seen.has(key)) invalid()
     seen.add(key)

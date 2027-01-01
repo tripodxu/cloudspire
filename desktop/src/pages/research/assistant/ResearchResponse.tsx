@@ -18,6 +18,8 @@ import { inventoryGroups } from './inventoryScope'
 import { openTableStudy } from './intent'
 import { TableReport } from './TableReport'
 import { TripleCheck } from './TripleCheck'
+import { FolderReviewResult } from './FolderReviewResult'
+import { useResearchLanguage, useResearchTranslation } from '../tree/treeLanguage'
 import { checks, numberLabel } from './tableReportContent'
 
 type PairStats = Pick<NonNullable<LocalTable['pair']>['statistics'], 'paired' | 'diagnostics' | 'ordering' | 'valid' | 'rows'>
@@ -346,8 +348,11 @@ function listResources(progress: Progress, question: string): Progress | undefin
 }
 
 export default function ResearchResponse({ sessionId }: { sessionId: string }) {
-  const t = useTranslation()
   const slot = useResearchChannel(s => s.active?.sessionId === sessionId ? s.active : undefined)
+  const locale = useTranslation()
+  const checkLanguage = useResearchLanguage(slot?.turn?.request.question)
+  const local = useResearchTranslation(checkLanguage)
+  const t = slot?.turn?.request.folderCheck ? local : locale
   if (!slot) return null
   const { busy } = slot
   const request = slot.turn?.request
@@ -379,8 +384,9 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
     !!folder || (busy && request?.folderScope === 'data') ||
     progress?.error === 'research.assistant.emptyDataFolder' || progress?.error === 'research.assistant.emptySourceFolder' ||
     progress?.error === 'research.assistant.datasetError'
-  const Icon = folder?.coverage ? FolderSearch : isDataset ? Database : BookOpen
+  const Icon = folder?.coverage || request?.folderCheck ? FolderSearch : isDataset ? Database : BookOpen
   const title = request?.tree ? t('research.tree.title')
+    : request?.folderCheck ? t('research.review.title')
     : folder?.coverage || request?.catalogOnly ? t('research.assistant.resourceTitle')
     : isDataset ? t('research.assistant.datasetTitle')
     : combined ? t('research.assistant.tablePapers')
@@ -441,6 +447,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
       {!busy && !progress?.error && heading && <TableHeaderInventory {...heading} question={lookup} />}
       {!busy && progress?.local && <ResearchSources local={progress.local} language={slot.turn?.language} initiallyOpen />}
       {!busy && folder && <FolderInventory folder={folder} question={lookup} />}
+      {!busy && !progress?.error && progress?.folderReview && <FolderReviewResult review={progress.folderReview} question={request?.question} />}
       {!busy && !progress?.error && progress?.stage === 'ready' && !progress.paperReading && !folder?.reading &&
         worker?.hasFolderSelection && folder?.resources?.some(item => item.kind === 'paper' && item.matched.length) &&
         <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.resourceReadNext')}</p>}

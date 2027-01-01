@@ -2,8 +2,12 @@ import { useTranslation } from '@/i18n'
 import type { LocalTable } from './trials'
 import { numberLabel, tripleFindings } from './tableReportContent'
 
-export function TripleCheck({ triple }: { triple: NonNullable<LocalTable['triple']> }) {
-  const t = useTranslation()
+export function TripleCheck({ triple, translate }: {
+  triple: NonNullable<LocalTable['triple']>
+  translate?: ReturnType<typeof useTranslation>
+}) {
+  const locale = useTranslation()
+  const t = translate ?? locale
   const { reference, review, statistics } = triple
   const { paired, baseline } = statistics
   if (!review.verified || !paired || !baseline) return null
@@ -12,7 +16,7 @@ export function TripleCheck({ triple }: { triple: NonNullable<LocalTable['triple
   return (
     <section className="min-w-0 space-y-1.5 tabular-nums">
       <h4 className="font-medium">
-        {t('research.assistant.tripleReference')} <bdi>{reference}</bdi>
+        {t(translate ? 'research.review.observations' : 'research.assistant.tripleReference')} <bdi>{reference}</bdi>
       </h4>
       <p>{scope}</p>
       <div className="overflow-x-auto rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2">
