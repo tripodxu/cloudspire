@@ -46,8 +46,9 @@ export function withStudyWriter(tools: Tools, messages: Message[]): Tools {
   const drafts = currentDrafts(history, plan.index)
   if (!stageSchema) {
     const { studyInput } = require('../tools/ResearchStudyTool/study.js') as typeof import('../tools/ResearchStudyTool/study.js')
-    const { flattenActionUnionSchema } = require('../tools/ScheduledTaskTool/schema.js') as typeof import('../tools/ScheduledTaskTool/schema.js')
-    stageSchema = flattenActionUnionSchema(studyInput)
+    const { studyToolSchema } = require('../tools/ResearchStudyTool/ResearchStudyTool.js') as
+      typeof import('../tools/ResearchStudyTool/ResearchStudyTool.js')
+    stageSchema = studyToolSchema(studyInput)
   }
   const staged: Tool = { ...study, inputJSONSchema: stageSchema,
     async prompt(options) {

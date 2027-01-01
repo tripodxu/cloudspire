@@ -4,7 +4,8 @@ import type { Message } from '../types/message.js'
 import { getEmptyToolPermissionContext, type Tool, type Tools } from '../Tool.js'
 import { FileWriteTool } from '../tools/FileWriteTool/FileWriteTool.js'
 import { ResearchStudyTool } from '../tools/ResearchStudyTool/ResearchStudyTool.js'
-import { runStudyAction, studyInput } from '../tools/ResearchStudyTool/study.js'
+import { baseStudyInput, openingStudyInput, runStudyAction, studyInput } from '../tools/ResearchStudyTool/study.js'
+import { flattenActionUnionSchema } from '../tools/ScheduledTaskTool/schema.js'
 import { normalizeContentFromAPI } from '../utils/messages.js'
 import { withStudyOpening, withStudyWriter } from './studyWriter.js'
 
@@ -47,8 +48,8 @@ test('the opening schema keeps every planning field and does not poison later AP
   expect(entry[0]?.call).toBe(ResearchStudyTool.call)
   const fields = entry[0]!.inputJSONSchema!.properties!
   const original = ResearchStudyTool.inputJSONSchema!.properties!
-  expect(Object.keys(fields).sort()).toEqual(['action', 'deliverable', 'objectives', 'offset', 'purpose'])
-  for (const key of ['purpose', 'deliverable', 'objectives', 'offset']) expect(fields[key]).toEqual(original[key])
+  expect(Object.keys(fields).sort()).toEqual(['action', 'deliverable', 'detail', 'objectives', 'offset', 'purpose', 'source'])
+  for (const key of Object.keys(fields).filter(key => key !== 'action')) expect(fields[key]).toEqual(original[key])
   const first = await wire(entry)
   const full = await wire(tools)
   const staged = await wire(withStudyWriter(tools, fixture().rows))
@@ -56,7 +57,24 @@ test('the opening schema keeps every planning field and does not poison later AP
   expect(full).toMatchObject({ input_schema: { properties: { assessments: expect.anything() } } })
   expect(staged).toMatchObject({ input_schema: { properties: { edits: expect.anything() } } })
   expect(await wire(withStudyOpening(tools))).toEqual(first)
-  expect(JSON.stringify(first).length).toBeLessThan(JSON.stringify(full).length / 2)
+  expect(await wire(tools)).toEqual(full)
+  // Measure the provider object, including its UTF-8 prompt. Preserve every
+  // schema constraint and distinct field instruction in each API view.
+  function contract(input: unknown) {
+    const descriptions = new Set<string>()
+    const structure = JSON.stringify(input, (key, value) => {
+      if (key !== 'description' || typeof value !== 'string') return value
+      descriptions.add(value)
+      return undefined
+    })
+    return { structure: JSON.parse(structure), descriptions }
+  }
+  for (const [sent, schema, cap] of [
+    [first, openingStudyInput, 6_000], [full, baseStudyInput, 27_500], [staged, studyInput, 29_000],
+  ] as const) {
+    expect(contract(sent.input_schema)).toEqual(contract(flattenActionUnionSchema(schema)))
+    expect(Buffer.byteLength(JSON.stringify(sent))).toBeLessThan(cap)
+  }
 })
 
 test('an absent, replaced or ambiguous study tool is never injected or narrowed', () => {

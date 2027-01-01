@@ -6,26 +6,46 @@ import { resultCheck } from './fileStep.js'
 import { STUDY_TOOL_NAME } from './receipts.js'
 import { baseStudyInput, openingStudyInput, runStudyAction, studyInvocation } from './study.js'
 
-const planning = `Coordinate research in this conversation. Fill fields yourself. Reserve time to review and answer, even if evidence is missing.
-Use the user's requested language or the language of their question for every prose field, including question, alternative, test, hypothesis, counterexample, claim and limitation. 中文提问时，除非另有语言要求，用中文撰写计划、假设、检验方法、反例和复核意见。 Keep original titles, exact quotes, identifiers, code, units, keys and enums unchanged.
-1. Plan once after a brief inventory. Group metrics and counterexamples testing the same prediction under one objective. Each objective needs id, question, alternative and test. Use a stable id and a falsifiable prediction. Choose literature for evidence in papers (including quantitative findings reported there), analysis for tests you will execute on data, design for protocols. Set matchFields when testing agreement or skill between physical measurements. A descriptive calculation on raw values alone does not test agreement. Set deliverable only for an explicitly requested file. Reserve write, readback, review and answer turns. A plan grants no file permissions.
-For an explicit numerical prediction predeclare objectives[].criterion with the computed outcome path, operator and justified cutoff. Do not invent a cutoff for exploration. Cite the same metric on two independent cases. Preserve contrary results and use inconclusive for mixed evidence.
-For event skill, predeclare a physical threshold, operator and CSI or ETS in objectives[].event. Specify the validTime column, baseline, unique site keys and matched forecast window. Hold the validation sample out of tuning. Test changes on the same cases before replication.`
+const planning = `Fill fields yourself. Reserve review and answer turns, plus write and readback for requested files. A plan grants no permission.
+Use the requested language or the user's language for question, alternative, test, hypothesis, counterexample, claim and limitation. 中文提问默认用中文。 Preserve original titles, exact quotes, identifiers, code, units, keys and enums.
+After brief inventory plan once. Group checks of each falsifiable prediction under a stable objective id. Use literature even for numbers reported in papers. Use analysis for your own tests. Set matchFields for physical agreement or skill, not raw summaries. Justify any predeclared criterion and test on two independent cases. For event skill predeclare threshold and CSI or ETS, baseline and unique keys. Hold validation out of tuning. Compare on the same cases before replication.`
 
 const guidance = `${planning}
-2. Read permitted originals. Start at offset 0, follow each next separately with the same reader until null and use the last complete read id. Inspect recent IDs with detail=summary, older ones via nextOffset, more leads via full. Use read id (24 chars) for analysis. sourceHash (12) only matches files. Reopen a calculation with inspect and source=calculation id. Use detail=full for omitted fields. Reopening adds no independent evidence. Wait for dependencies. Snippets, summaries, generated files and delegates are leads only. WebSearch each authorized public query in the plan. Check screening, originals, citations, alternatives and null results. Report gaps. Empty searches cannot exclude counterevidence.
-3. For complete unquoted CSV/TSV use analyze with objective, source, columns (reference, estimate, keys) and comparison for physical data. Share one comparison only via compare with source and alsoFor for the same table. Resolve metadata conflicts. Include time for complete calendar statistics in addition to raw scores. Blank/NA/N/A/null/NaN are missing. Use optional quality on columns or series only with a documented row flag and exact allowed codes. Count qualityRejected separately before checking missing values. Differences are estimate minus reference. Row numbers start at 1 after headers. MSE skill is 1 minus model MSE divided by baseline MSE.
-Use source clocks for forecasts. For decision_time or forecast_cutoff require valid_time and each forecast's <column>_init_time and <column>_available_at, including the baseline. For intervals verify <column>_window_start. Separate different decision horizons. Without evidence of availability treat scores as retrospective.
+Shared field instructions apply to both comparison sides and all review links.
+Read authorized originals from offset 0. Follow next separately with the same reader until null. Wait for dependencies. Analyze the last complete read id (24 chars), never sourceHash (12). Inspect by nextOffset or source=calculation id, detail=full for omissions. Reopening adds no evidence. Search each authorized public query with WebSearch. Check originals, citations, screening and counterevidence even after empty searches. Snippets, summaries, delegates and generated files are leads only.
+Analyze complete unquoted CSV/TSV. Resolve metadata conflicts. For physical data supply comparison or use compare for the same source. Use time for complete calendar statistics. Count qualityRejected before missing (blank/NA/N/A/null/NaN). Rows start at 1 after headers. Errors are estimate minus reference. Skill = 1 − model MSE / baseline MSE.
+For decision_time or forecast_cutoff verify valid_time and each forecast's <column>_init_time, <column>_available_at and interval <column>_window_start, including baseline. Separate horizons. Treat unverified availability as retrospective.
 For three separate original tables use source=observation ID, forecastSources={estimate,baseline} read IDs and columns.reference/estimate/baseline in the respective files. Require shared station ID or grid cell keys, unit and valid_time on every file, window_start for intervals, and init_time, available_at, decision_time on both forecasts. Check joined row positions before reporting. Never align by row order.
-For grid forecasts compare one valid window at a time. With documented positive grid cell areas, use columns.cellArea, a baseline, spatial keys and a common valid_time. Compare byArea.mseSkill with equal-cell mseSkill, report coverage and any change of ranking. Do not infer area from row counts.
-For one observed variable over time use series. For a mixed table select one object, level, forecast run and member with series.where [{column, equals}] copied literally from the source. Never select on the outcome. Check selection counts and original row numbers. Overlapping observation windows on the same record are not independent. Distinguish the row label, sampling interval and observation window. For timestamps without offsets supply the documented fixed zone and zoneProof. For window start or end also give durationMinutes and windowProof. Quote the original field definitions. If unknown, describe label values only. For a quantitative change use series.change with exact from and to ISO instants including offsets. Check endpoint status, elapsedMinutes and interior gaps. Never substitute another row or treat category codes as magnitudes. Do not infer event onset from the first match.
-To verify individual readings use series.at with up to 12 distinct instants per value column. Check the original data row and status before writing conclusions. For a point use its calculation id and observation {column, utc, value} instead of metric or quote. Different fields of one table are not independent evidence. To recheck a derived value, use original inputs and an explicit convention. For arithmetic on one row, supply series.value, one series.at instant and series.combine {column, operation}. Use this even when the two values describe different locations. Check units and time support separately. For difference or ratio, value is first. For magnitude or direction use east then north and specify directionTo or directionFrom. Cite combined.value only if computed. A diagnostic receipt allows an inconclusive finding with a limitation, never a physical score.
+For grids compare byArea.mseSkill with equal-cell mseSkill, report coverage and rank changes. Never infer area from row counts.
+Use series for one variable. On mixed tables isolate one series with where, never select on outcomes. Check counts and original rows. Distinguish labels, cadence and observation windows. Quote definitions in zoneProof/windowProof when needed. Otherwise report labels only. Check change endpoints, elapsedMinutes and gaps. Never substitute rows, treat codes as magnitudes or infer onset from first match. Use series.at for points. For same-row arithmetic recheck original inputs, units, time support and convention using one instant and series.combine, even across locations. Cite combined.value only if computed.
 ${programTrialSteps}
-Name one change and its parent for repairs, sensitivity and replication. After edits read again and rerun. For independent checks use separate original inputs. To reproduce an analyze metric, first run analyze. Have the program compute one JSON object with sourceHash (first 12 SHA-256 hex digits of input UTF-8 text), metric and value. Pass the calculation id and metric as reproduce. Verify the implementation. A match on the same input is not independent evidence.
-Before citing script results or writing a report, check each number. ${resultCheck}
-For a named program result, include definition {label, code} when one exact output label occurs in its defining code. Quote the corresponding output line. Use the returned line numbers to cite both. A located label cannot validate the method.
-4. Review every objective in one short call. If given repair.id, set resume to it and send only the flagged replacements. Copy any applicable diagnostic link verbatim into basis or check for an inconclusive finding with a limitation. Never use a file hash as an id. For other calculations cite the result id, metric path inside statistics and, if known, exact value. Follow via on each reviewed link. A value copied from a report is not a recomputation. For a paper use the original read id, a short unique verbatim body quote and paper {title, doi} from that header. For a preprint use its exact printed arXiv identifier and version. Use {title, author, year} if no article identifier is verified. Copy the exact title. Use plain text for claim, change and limitation. Paraphrase hypotheses without quotation marks. Keep references on evidence links. Other evidence needs id and exact quote. For literature synthesis use papers instead of basis/check (up to 8 per claim and 32 total). Include id, exact quote, paper, relation and a shared cohort for reused samples. Use scopeQuote for a separate definition in the same paper. Bind each number to what was counted, over which samples and interval, and how it was summarized. A located quotation alone cannot confirm your interpretation. Preserve contrary and incomparable findings. Definite verdicts require corroboration from distinct evidence groups. One source can document what it reports, not independently confirm it: use inconclusive with basis and limitation. Use blocked with limitation for missing tests. Correct and rerun before reversing a decision.
-5. Distinguish sampling intervals, durations, gaps defining events and total observation windows. Report measured facts, inferences, limits and reproducible steps with source locations. Never invent citations, expose receipt IDs or call an incomplete review proof.`
+After edits read again and rerun. For reproduce use an earlier analyze id and metric. sourceHash is the first 12 SHA-256 hex digits of the input UTF-8. Check the method. Agreement on one input is not independent.
+${resultCheck}
+Cite a named output line with definition {label,code} and both returned lines. This only locates text.
+Review all objectives together. With repair.id resume only flagged replacements. Write plain claims, changes and limitations. Keep citations on links and paraphrase hypotheses.
+Calculation links use result id and metric path within statistics, never quote. For series.at use observation {column,utc,value} instead of metric. Follow via. For diagnostics copy the link exactly, use inconclusive and limitation, never a physical score.
+For text or run output quote a unique verbatim passage of 6..640 characters. For papers use the original read id, body quote and exact paper header identifiers. For synthesis use papers (8 per claim, 32 total), relation and shared cohort for reused samples. Bind each number to the population, period and statistic. A quote cannot verify interpretation.
+Definite verdicts require independent groups. For a single source report only what it shows, use inconclusive with basis and limitation. Columns or overlapping windows of one record are not replication. Preserve contrary and incomparable results. Mixed evidence is inconclusive. Missing tests are blocked with limitation. Correct and rerun before reversing a decision.
+Separate facts, inferences and gaps. Give reproducible steps and source locations. Never invent citations, expose receipt IDs or treat partial review as proof.`
+
+// Each view is a fresh provider schema. Keep all constraints and the first
+// copy of every field instruction, including those shared by left/right,
+// basis/check, and different actions. The executable Zod schemas stay intact.
+export function studyToolSchema(input: Parameters<typeof flattenActionUnionSchema>[0]) {
+  const schema = flattenActionUnionSchema(input)
+  const seen = new Set<string>()
+  function visit(node: unknown) {
+    if (!node || typeof node !== 'object') return
+    const field = node as Record<string, unknown>
+    if (typeof field.description === 'string') {
+      if (seen.has(field.description)) delete field.description
+      else seen.add(field.description)
+    }
+    for (const child of Object.values(field)) visit(child)
+  }
+  visit(schema)
+  return schema
+}
 
 export const ResearchStudyTool = buildTool({
   name: STUDY_TOOL_NAME,
@@ -34,7 +54,7 @@ export const ResearchStudyTool = buildTool({
   maxResultSizeChars: 20_000,
   inputSchema: studyInvocation,
   // The main query advertises staging only when the built-in writer is available.
-  inputJSONSchema: flattenActionUnionSchema(baseStudyInput),
+  inputJSONSchema: studyToolSchema(baseStudyInput),
   isReadOnly: () => true,
   isConcurrencySafe: () => false,
   toAutoClassifierInput: input => input.action,
@@ -59,7 +79,7 @@ let openingView: Tool | undefined
 export function openingStudyTool() {
   return openingView ??= {
     ...ResearchStudyTool,
-    inputJSONSchema: flattenActionUnionSchema(openingStudyInput),
+    inputJSONSchema: studyToolSchema(openingStudyInput),
     async description() { return openingHint },
     async prompt() { return openingHint },
   }
