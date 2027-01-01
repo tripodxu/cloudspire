@@ -7,7 +7,9 @@ import { setProjectDirectoryWorkerFactoryForTests } from '../../services/mcp/pro
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { migrationMaintenance } from '../migrationMaintenance.js'
 import { CronService, type CronTask } from './cronService.js'
-import { CronScheduler, type TaskRun } from './cronScheduler.js'
+import { CronScheduler, cronScheduler, type TaskRun } from './cronScheduler.js'
+import { handleScheduledTasksApi } from '../api/scheduled-tasks.js'
+import { setScheduledSessionTaskExecutor } from './scheduledTaskExecution.js'
 import { resetScheduledRunReadModelForTests } from './localIndex/scheduledRunReadModel.js'
 import { configureScheduledTaskHost } from './scheduledTaskHost.js'
 import { sessionService } from './sessionService.js'
@@ -50,6 +52,49 @@ function deferred<T = void>() {
   const promise = new Promise<T>(done => { resolve = done })
   return { promise, resolve }
 }
+
+async function runNow(id: string) {
+  const url = new URL('http://127.0.0.1/api/scheduled-tasks/' + id + '/run')
+  return handleScheduledTasksApi(new Request(url, { method: 'POST' }), url, url.pathname.slice(1).split('/'))
+}
+
+test('Run Now rejects a busy target and acknowledges the persisted run before its turn completes', async () => {
+  const service = new CronService()
+  const task = await service.createTask({
+    cron: '* * * * *', prompt: 'fixture only', recurring: true,
+    execution: { kind: 'session', targetSessionId: 'target' },
+  })
+  let busy = true
+  const finish = deferred()
+  let delivered: string | undefined
+  restores.push(setScheduledSessionTaskExecutor({
+    async canStart() { return !busy },
+    async execute({ runId }) {
+      delivered = runId
+      await finish.promise
+      return { status: 'completed', output: 'fixture' }
+    },
+  }))
+  try {
+    expect((await runNow(task.id)).status).toBe(409)
+    expect(delivered).toBeUndefined()
+    expect((await service.getTask(task.id))?.lastFiredAt).toBeUndefined()
+    busy = false
+    const response = await runNow(task.id)
+    expect(response.status).toBe(200)
+    const { runId } = await response.json() as { runId: string }
+    expect(runId).toBeString()
+    expect(await cronScheduler.getRunDetail(runId)).toMatchObject({ taskId: task.id, status: 'running' })
+    expect((await runNow(task.id)).status).toBe(409)
+    await until(() => !!delivered)
+    expect(delivered).toBe(runId)
+    finish.resolve()
+    await migrationMaintenance.drain()
+    expect(await cronScheduler.getRunDetail(runId)).toMatchObject({ status: 'completed' })
+  } finally {
+    finish.resolve()
+  }
+})
 
 async function until(check: () => boolean) {
   const deadline = performance.now() + 12_000
@@ -95,6 +140,26 @@ function stubCli(scheduler: CronScheduler, completion = deferred<number>()) {
   restores.push(() => environment.mockRestore(), () => spawn.mockRestore())
   return { launched, completion }
 }
+
+test('a standalone Run Now cannot acknowledge another request while CLI preparation is pending', async () => {
+  const task = await new CronService().createTask({
+    cron: '* * * * *', prompt: 'standalone fixture', recurring: true, folderPath: root,
+  })
+  const cli = stubCli(cronScheduler)
+  try {
+    const responses = await Promise.all([runNow(task.id), runNow(task.id)])
+    expect(responses.map(r => r.status).sort()).toEqual([200, 409])
+    const { runId } = await responses.find(r => r.ok)!.json() as { runId: string }
+    expect(await cronScheduler.getRunDetail(runId)).toMatchObject({ taskId: task.id, status: 'running' })
+    await until(() => cli.launched.length === 1)
+    cli.completion.resolve(0)
+    await migrationMaintenance.drain()
+    expect(await cronScheduler.getRunDetail(runId)).toMatchObject({ status: 'completed' })
+    expect(cli.launched).toHaveLength(1)
+  } finally {
+    cli.completion.resolve(0)
+  }
+})
 
 function observeStandalone(scheduler: CronScheduler) {
   const pending: Promise<TaskRun>[] = []

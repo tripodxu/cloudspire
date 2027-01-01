@@ -551,12 +551,14 @@ export function createMockOnlyRunners(
         const start = socket.messages.length
         const ran = await fetch(`${ctx.baseUrl}/api/scheduled-tasks/${taskId}/run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
         if (!ran.ok) throw new Error(`Manual scheduler trigger failed: ${ran.status}`)
+        const { runId } = await ran.json() as { runId?: string }
+        if (!runId) throw new Error('Manual scheduler must identify the registered run')
         const completed = await socket.waitFor(message => message.type === 'message_complete', ctx.stepTimeoutMs, 'scheduled turn on original conversation', start)
         const deadline = Date.now() + ctx.stepTimeoutMs
         let run: Record<string, unknown> | undefined
         do {
           const page = await (await fetch(`${ctx.baseUrl}/api/scheduled-tasks/${taskId}/runs?limit=5`)).json() as { runs: Array<Record<string, unknown>> }
-          run = page.runs.find(item => item.taskId === taskId)
+          run = page.runs.find(item => item.taskId === taskId && item.id === runId)
           if (run && run.status !== 'running') break
           await Bun.sleep(50)
         } while (Date.now() < deadline)

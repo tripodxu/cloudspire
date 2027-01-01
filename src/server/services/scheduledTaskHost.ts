@@ -3,7 +3,10 @@ import { sessionService } from './sessionService.js'
 import { SettingsService } from './settingsService.js'
 import { ProviderService } from './providerService.js'
 import { observeSessionTurns } from './sessionTurnEvents.js'
-import { getCollaborationRuntime, getSessionTurnState, stopScheduledTaskTurn, submitScheduledTaskTurn } from '../ws/handler.js'
+import {
+  canAuthorizeNextUserTurn, getCollaborationRuntime, getSessionTurnState, stopScheduledTaskTurn,
+  submitScheduledTaskTurn, waitForSessionTurnIdle,
+} from '../ws/handler.js'
 import { resolveSessionRuntime, validateSessionRuntime } from './sessionModelCatalog.js'
 import { setScheduledSessionTaskExecutor, type ScheduledSessionTaskInput, type ScheduledSessionTaskResult } from './scheduledTaskExecution.js'
 import { formatScheduledTaskPrompt } from '../../utils/scheduledTaskMessage.js'
@@ -11,8 +14,15 @@ import { registerScheduledTaskNotificationRun } from './scheduledTaskNotificatio
 
 export function configureScheduledTaskHost(serverHost: string, serverPort: number): () => void {
   return setScheduledSessionTaskExecutor({
-    async canStart(task) {
-      return task.execution?.kind !== 'session' || getSessionTurnState(task.execution.targetSessionId) === 'idle'
+    async canStart(task, options) {
+      if (task.execution?.kind !== 'session') return true
+      const id = task.execution.targetSessionId
+      const state = getSessionTurnState(id)
+      if (state === 'idle') return !options?.manual || canAuthorizeNextUserTurn(id)
+      // The root result reaches the client before the CLI releases its run.
+      // Never queue ordinary ticks or wait out active / pending human turns.
+      if (!options?.manual || state !== 'running' || !canAuthorizeNextUserTurn(id)) return false
+      return await waitForSessionTurnIdle(id, 1_000) && canAuthorizeNextUserTurn(id)
     },
     execute: input => executeScheduledSessionTask(input, { serverHost, serverPort }),
   })

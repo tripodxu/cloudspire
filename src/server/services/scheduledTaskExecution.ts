@@ -17,7 +17,7 @@ export type ScheduledSessionTaskResult = {
   notificationDecision?: 'notify' | 'silent'
 }
 export type ScheduledSessionTaskExecutor = {
-  canStart(task: CronTask): Promise<boolean>
+  canStart(task: CronTask, options?: { manual: boolean }): Promise<boolean>
   execute(input: ScheduledSessionTaskInput): Promise<ScheduledSessionTaskResult>
 }
 let executor: ScheduledSessionTaskExecutor | undefined

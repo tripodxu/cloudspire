@@ -6,7 +6,8 @@ import { sessionService } from './sessionService.js'
 import * as handler from '../ws/handler.js'
 import * as catalog from './sessionModelCatalog.js'
 import { emitSessionTurnEvent } from './sessionTurnEvents.js'
-import { executeScheduledSessionTask } from './scheduledTaskHost.js'
+import { configureScheduledTaskHost, executeScheduledSessionTask } from './scheduledTaskHost.js'
+import { getScheduledSessionTaskExecutor } from './scheduledTaskExecution.js'
 import { reportScheduledTaskNotificationDecision } from './scheduledTaskNotificationDecision.js'
 import type { ScheduledSessionTaskInput } from './scheduledTaskExecution.js'
 
@@ -28,6 +29,32 @@ function input(): ScheduledSessionTaskInput {
   }
 }
 const endpoint = { serverHost: '127.0.0.1', serverPort: 1234 }
+test('only a manual invocation waits for CLI cleanup and never queues behind user work', async () => {
+  const release = configureScheduledTaskHost(endpoint.serverHost, endpoint.serverPort)
+  try {
+    const host = getScheduledSessionTaskExecutor()!
+    const { task } = input()
+    const state = spyOn(handler, 'getSessionTurnState').mockReturnValue('running')
+    const available = spyOn(handler, 'canAuthorizeNextUserTurn').mockReturnValue(false)
+    const idle = spyOn(handler, 'waitForSessionTurnIdle').mockResolvedValue(true)
+    expect(await host.canStart(task, { manual: true })).toBe(false)
+    available.mockReturnValue(true)
+    expect(await host.canStart(task, { manual: false })).toBe(false)
+    state.mockReturnValue('blocked')
+    expect(await host.canStart(task, { manual: true })).toBe(false)
+    expect(idle).not.toHaveBeenCalled()
+    state.mockReturnValue('running')
+    expect(await host.canStart(task, { manual: true })).toBe(true)
+    expect(idle).toHaveBeenCalledTimes(1)
+    idle.mockResolvedValue(false)
+    expect(await host.canStart(task, { manual: true })).toBe(false)
+    idle.mockImplementation(async () => { available.mockReturnValue(false); return true })
+    expect(await host.canStart(task, { manual: true })).toBe(false)
+  } finally {
+    release()
+  }
+})
+
 function consumed() {
   emitSessionTurnEvent({ type: 'output', sessionId: 'target', message: { type: 'system', subtype: 'session_message_receipt', message_id: 'occurrence', status: 'consumed' } })
 }

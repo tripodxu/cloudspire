@@ -61,6 +61,8 @@ import {
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
+type TaskExecutionOptions = { createSession?: boolean; onRegistered?: (id: string) => void }
+
 export type TaskRun = {
   id: string // random ID
   taskId: string // references CronTask.id
@@ -782,15 +784,33 @@ export class CronScheduler {
     }
   }
 
+  /** Resolve only when the specific Run Now request has a durable history entry. */
+  startManualTask(task: CronTask): Promise<string> {
+    if (this.standaloneTaskPromises.has(task.id)) {
+      return Promise.reject(ApiError.conflict('Scheduled task is already running'))
+    }
+    return new Promise((resolve, reject) => {
+      let registered = false
+      const onRegistered = (id: string) => {
+        registered = true
+        resolve(id)
+      }
+      this.executeTask(task, { createSession: true, onRegistered }).then(run => resolve(run.id), error => {
+        if (!registered) reject(error)
+        else console.error(`[CronScheduler] Manual run failed for task ${task.id}:`, error)
+      })
+    })
+  }
+
   /**
    * Execute a single task by spawning a CLI subprocess.
    * @param task The task to execute
    * @param options.createSession When true, creates a Session for rich output viewing (used for manual "Run Now")
    */
-  executeTask(task: CronTask, options?: { createSession?: boolean }): Promise<TaskRun> {
+  executeTask(task: CronTask, options?: TaskExecutionOptions): Promise<TaskRun> {
     if (migrationMaintenance.isActive) return Promise.reject(new Error('Data migration is in progress'))
-    if (task.execution) return migrationMaintenance.track(this.launchSessionTask(task, new Date().toISOString(), true).then(run => {
-      if (!run) throw new Error('Scheduled task target is busy or this occurrence was already claimed')
+    if (task.execution) return migrationMaintenance.track(this.launchSessionTask(task, new Date().toISOString(), true, options?.onRegistered).then(run => {
+      if (!run) throw ApiError.conflict('Scheduled task target is busy or this occurrence was already claimed')
       return run
     }))
     const existing = this.standaloneTaskPromises.get(task.id)
@@ -840,9 +860,9 @@ export class CronScheduler {
     await Promise.allSettled([...this.standaloneTaskPromises.values()])
   }
 
-  private launchSessionTask(task: CronTask, scheduledFor: string, manual = false): Promise<TaskRun | undefined> {
+  private launchSessionTask(task: CronTask, scheduledFor: string, manual = false, onRegistered?: (id: string) => void): Promise<TaskRun | undefined> {
     powerActivityClock.changed()
-    const promise = migrationMaintenance.track(this.executeSessionTask(task, scheduledFor, manual))
+    const promise = migrationMaintenance.track(this.executeSessionTask(task, scheduledFor, manual, onRegistered))
     this.sessionTaskPromises.add(promise)
     void promise.then(run => {
       if (run?.status === 'completed') powerActivityClock.completed(true)
@@ -853,7 +873,7 @@ export class CronScheduler {
     return promise
   }
 
-  private async executeSessionTask(task: CronTask, scheduledFor: string, manual = false): Promise<TaskRun | undefined> {
+  private async executeSessionTask(task: CronTask, scheduledFor: string, manual = false, onRegistered?: (id: string) => void): Promise<TaskRun | undefined> {
     if (this.sessionTasks.has(task.id)) return
     const executor = getScheduledSessionTaskExecutor()
     if (!executor) return
@@ -871,7 +891,7 @@ export class CronScheduler {
         if (controller.signal.aborted || migrationMaintenance.isActive) return
       }
       let preflightError: string | undefined
-      try { if (!await executor.canStart(task)) return } catch (error) { preflightError = String(error) }
+      try { if (!await executor.canStart(task, { manual })) return } catch (error) { preflightError = String(error) }
       const current = await this.cronService.getTask(task.id)
       if (!current || (!manual && current.enabled === false) || (current.revision ?? 1) !== (task.revision ?? 1) || controller.signal.aborted) return
       const occurrenceId = manual ? `manual:${task.id}:${crypto.randomUUID()}` : `${task.id}:${task.revision ?? 1}:${scheduledFor}`
@@ -885,6 +905,7 @@ export class CronScheduler {
         ...(task.execution?.kind === 'session' ? { sessionId: task.execution.targetSessionId } : {}),
       }
       await appendRun(run, logTarget)
+      onRegistered?.(runId)
       await this.cronService.updateLastFired(task.id, startedAt, { expectedRevision: task.revision ?? 1 })
       const timeout = setTimeout(() => controller.abort(new Error('Scheduled task timed out')), resolveCronTaskTimeoutMs())
       let completed: TaskRun
@@ -962,7 +983,7 @@ export class CronScheduler {
     if (generation !== this.stopGeneration) throw new Error('Scheduler stopped')
   }
 
-  private async executeTaskOnce(task: CronTask, generation: number, options?: { createSession?: boolean }): Promise<TaskRun> {
+  private async executeTaskOnce(task: CronTask, generation: number, options?: TaskExecutionOptions): Promise<TaskRun> {
     const runLogTarget = captureRunsFileMutationTarget()
 
     // Prevent concurrent executions of the same task
@@ -1052,6 +1073,7 @@ export class CronScheduler {
 
     // Persist the "running" state
     await appendRun(run, runLogTarget)
+    options?.onRegistered?.(runId)
     let childEnv: Record<string, string | undefined> = {}
     try {
       this.assertTaskPreparationAvailable(generation)
