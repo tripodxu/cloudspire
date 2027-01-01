@@ -59,6 +59,7 @@ export type StudyReceipt = {
   scriptFile?: true
   /** Hashed path of a directly invoked program. Neither the command nor a permission grant. */
   program?: string
+  programKey?: string
   programOutput?: boolean
   /** Opaque, non-serializable identity shared only by a launch and its paired polls in this reconstruction. */
   launchKey?: symbol
@@ -321,6 +322,7 @@ function classify(pair: Pair, input: Record<string, unknown>, text: string, laun
   if (state === 'ok' && !text.trim()) state = 'partial'
   return { kind, state, text, started, requestDigest, range,
     ...(launchKey && { launchKey }),
+    ...(invocation && { programKey: dependencyKey(invocation.script) }),
     ...(program && { program, programOutput: state === 'ok' && programOutput }),
     ...(argumentFiles?.length && { argumentFiles }),
     ...(call.tool === 'Read' && { complete }) }

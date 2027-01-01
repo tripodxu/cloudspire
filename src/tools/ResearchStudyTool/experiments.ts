@@ -10,10 +10,10 @@ import { eventBranch, type EventCase } from './weather.js'
 import { note, objective } from './review.js'
 
 export const programTrialSteps = 'Before a permitted analysis run, plan and check units, times, masks and sample counts. ' +
-  'Use Write for authorized new or revised scripts. Wait for a separate full Read of the exact script and read the original inputs. ' +
+  'Use Write for authorized new or revised scripts only with available isolation. Otherwise use built-in calculations or identify the missing runner. Wait for a separate full Read of the exact script and read the original inputs. ' +
   'Run one direct interpreter command using PowerShell for Windows drive paths or Bash for POSIX paths. ' +
   'Use the same absolute script and input paths, literal arguments and brief stdout. ' +
-  'No inline code, chained commands, pipes or redirection. Await completion (TaskOutput for a pending job), then inspect. ' +
+  'No inline code, chained commands, pipes or redirection. Await completion (TaskOutput for a pending job), then inspect. Preserve two requests for review and delivery. Never resubmit a running case. ' +
   'Check programRead on the command receipt before trial. Start with step=control, objective and source=command id. A linked run alone cannot verify the science.'
 
 const metric = evidenceLink.shape.metric.unwrap()
@@ -40,8 +40,8 @@ export type Trials = Map<string, { entry: Entry, index: number }>
 type Sample = TableSample & { expired?: boolean, event?: EventCase, series?: SeriesSpec, measurement?: MeasuredTable }
 type Context = { plan: { purpose: string }, index: number, trials: Trials, sources: StudySources,
   samples: ReadonlyMap<string, Sample> }
-const maxTrials = 8
-const maxRepairs = 2
+export const maxTrials = 8
+export const maxRepairs = 2
 
 function mismatch(text: string, hash: string, path: string, expected: number): Mismatch | undefined {
   let output: z.infer<typeof report>

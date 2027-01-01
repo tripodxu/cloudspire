@@ -1238,6 +1238,10 @@ async function checkPermissionsAndCallTool(
     callInput = processedInput
   }
   try {
+    if (!toolUseContext.agentId && (tool.name === BASH_TOOL_NAME || tool.name === POWERSHELL_TOOL_NAME)) {
+      const stop = toolUseContext.studyLaunchGate?.(tool.name, callInput)
+      if (stop) throw new Error(stop)
+    }
     const result = await tool.call(
       callInput,
       {

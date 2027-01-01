@@ -251,6 +251,56 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       } as ToolUseContext
     }
     const initial = [empirical, empiricalPlan, accepted, reading, read]
+    const { BashTool } = await import('../tools/BashTool/BashTool.js')
+    // The model may still request a command after a reminder. Count actual
+    // entries into the tool, including concurrent calls from a single reply.
+    const command = 'python3 /project/check.py /project/data.csv'
+    async function launches(mode: 'pending' | 'failed' | 'parallel' | 'late' | 'new' | 'ordinary') {
+      const history = mode === 'ordinary' ? [user] : [...initial]
+      const previous = mode === 'failed' ? 3 : mode === 'pending' ? 1 : 0
+      for (let i = 0; i < previous; i++) {
+        const id = 'attempt-' + i
+        const invocation = createAssistantMessage({ content: [
+          { type: 'tool_use', name: 'Bash', id, input: { command, run_in_background: mode === 'pending' } },
+        ] })
+        history.push(invocation, createUserMessage({ sourceToolAssistantUUID: invocation.uuid, content: [
+          { type: 'tool_result', tool_use_id: id, content: 'no final result', is_error: mode === 'failed' },
+        ] }))
+      }
+      const context = correctionContext(8)
+      let started = 0
+      const shell = { ...BashTool, call: async () => {
+        started++
+        return { data: { stdout: 'result', stderr: '', interrupted: false } }
+      } } as Tool
+      context.options.tools = [ResearchStudyTool, shell]
+      let prompts = 0
+      const run = query({
+        messages: history, systemPrompt: asSystemPrompt([]), userContext: {}, systemContext: {},
+        querySource: 'sdk', maxTurns: mode === 'late' || mode === 'ordinary' ? 2 : 6, toolUseContext: context,
+        canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
+        deps: {
+          async *callModel() {
+            if (prompts++ === 0) yield createAssistantMessage({ content: Array.from(
+              { length: mode === 'parallel' ? 2 : 1 },
+              (_, i) => ({ type: 'tool_use' as const, id: 'run-' + i, name: 'Bash', input: { command } }),
+            ) })
+            else yield createAssistantMessage({ content: 'Execution status reported.' })
+          },
+          microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID,
+        },
+      })
+      const errors = []
+      for await (const row of run) if (row.type === 'user') errors.push(JSON.stringify(row.message.content))
+      expect(prompts).toBe(2)
+      return { started, stopped: errors.some(text => text.includes('Study execution')) }
+    }
+    expect(await launches('new')).toEqual({ started: 1, stopped: false })
+    expect(await launches('ordinary')).toEqual({ started: 1, stopped: false })
+    expect(await launches('pending')).toEqual({ started: 0, stopped: true })
+    expect(await launches('failed')).toEqual({ started: 0, stopped: true })
+    expect(await launches('parallel')).toEqual({ started: 1, stopped: true })
+    expect(await launches('late')).toEqual({ started: 0, stopped: true })
     const { createAttachmentMessage } = await import('../utils/attachments.js')
     const stop = 'Stop the previous task.'
     const queued = createAttachmentMessage({ type: 'queued_command', commandMode: 'prompt', prompt: stop })
