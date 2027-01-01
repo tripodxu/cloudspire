@@ -34,6 +34,12 @@
 
 **线性外推在该时次更差。** 两种面积口径在这个规则网格上应当一致。与独立复算的最大差小于 0.0000001 K，工作器将各场先取到小数点后六位。不能由这次检验认定线性外推在所有过程上都会失败。两份回执的输出摘要分别为 `ca1fdf2c1d5fcfcc3d2c8e19383467b9f86a68221bf9f71de8572a2cbfd2375c` 和 `f6dbbc46d903d849b69346f495bb507e889b4acc890b9a531ea50c7f2fabf72c`。Bun 导入核对接受对应工单，互换工单被拒绝。
 
+### 不装专业框架也可以复算
+
+[Windows 交付目录](25o-delivery.md)另附 `Cloudspire-v1.05-grid.zip`。解压后在 `grid` 内运行 `python -I -B check.py` 即可独立核对上表。脚本只用标准库，先读原始 [ARL 格式](https://www.ready.noaa.gov/hysplitusersguide/S141.htm)资料，随后逐格核对 4 个 NetCDF 文件与两份回执。它只检查这组文件，通用资料的解析和对齐仍由域内工作器完成。重新核算两份工单的命令见压缩包内的手册。
+
+原件取自上述月归档的字节范围 `7942624-11913935`，两端包含在内。整天的原始切片为 3,971,312 字节，SHA-256 为 `8be40def3f007763ecffed7600d7b2a79433f0d306cffcde6c40a63a7fbc0a6d`。先验证 4 个时间索引与 372 条记录的校验和，再取 06、12、18 UTC 计算。另用临时副本分别改变归档字节、外推温度、格点面积和回执分数，四次均触发拒绝。
+
 ## 凭什么把远程结果记入研究树
 
 1. 从当前研究节点导出已批准的计算工单。按[随包说明](../../src/skills/bundled/extreme-weather-diagnosis/references/07_grid_verification.md)生成清单。已有小表无需 Python 或 GPU。格点工作器需要计算环境提供 Python、NumPy、xarray 和适配文件的 NetCDF 后端。WeatherBench-X 仅在选用其权重时需要。
