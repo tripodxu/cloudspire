@@ -9,7 +9,9 @@ import {
 
 markWsHandlerImported()
 
-function isThemeDiySideChat(side: SideChat | undefined): side is SideChat {
+function isThemeDiySideChat(side: SideChat | undefined): side is SideChat & {
+  parentSessionId: typeof THEME_DIY_PARENT_SENTINEL
+} {
   return Boolean(side && side.parentSessionId === THEME_DIY_PARENT_SENTINEL)
 }
 import { migrationMaintenance } from '../migrationMaintenance.js'
@@ -1288,11 +1290,7 @@ export const handleWebSocket = {
               failSessionChatActivity(sessionId)
               releaseUserTurnWithoutResult(sessionId, activeTurn)
               const isAntigravityError = err instanceof AntigravityError
-              const errorCode = err instanceof ApiError
-                ? err.code
-                : isAntigravityError
-                  ? err.code
-                  : 'USER_TURN_FAILED'
+              const errorCode = userTurnErrorCode(err)
               const errorMessage = err instanceof ApiError || isAntigravityError
                 ? err.message
                 : 'The request could not be started. Please retry.'
@@ -1452,6 +1450,11 @@ function releaseAcceptedPowerLease(ws: SessionConnection, leaseId: unknown): voi
   if (ws.data.powerActivityLeaseAuthorized === true) releasePowerActivityLease(leaseId)
 }
 
+function userTurnErrorCode(error: unknown, fallback = 'USER_TURN_FAILED') {
+  if (error instanceof ApiError || error instanceof AntigravityError) return error.code || fallback
+  return fallback
+}
+
 function matchesPaperScope(sessionId: string, scope?: string) {
   // Unmarked input retains the ordinary history/resume contract.
   return scope === undefined || scope === paperLaunch(sessionId)?.paperScope
@@ -1557,7 +1560,7 @@ async function handleUserMessage(
       sendMessage(ws, {
         type: 'error',
         message: isApiError || isAntigravityError ? err.message : 'The request could not be sent to Antigravity.',
-        code: isApiError ? err.code : isAntigravityError ? err.code : 'ANTIGRAVITY_TURN_BUSY',
+        code: userTurnErrorCode(err, 'ANTIGRAVITY_TURN_BUSY'),
         retryable: false,
       })
       return
@@ -1615,7 +1618,7 @@ async function handleUserMessage(
         sendMessage(ws, {
           type: 'error',
           message: error instanceof Error ? error.message : 'The request could not be started. Please retry.',
-          code: error instanceof ApiError ? error.code : 'USER_TURN_FAILED',
+          code: userTurnErrorCode(error),
           retryable: true,
         })
         sendMessage(ws, { type: 'status', state: 'idle' })
@@ -4930,8 +4933,8 @@ function triggerTitleGeneration(
 }
 
 async function getResponseLanguageSetting(): Promise<string | undefined> {
-  const userSettings = await settingsService.getUserSettings().catch(() => ({}))
-  return typeof userSettings.language === 'string'
+  const userSettings = await settingsService.getUserSettings().catch(() => undefined)
+  return typeof userSettings?.language === 'string'
     ? userSettings.language
     : undefined
 }

@@ -6823,13 +6823,14 @@ describe('WebSocket handler session isolation', () => {
     })
   })
 
-  it('terminates the desktop turn when user-message handling throws unexpectedly', async () => {
+  it.each([
+    { failure: new Error('metadata store unavailable'), display: 'The request could not be started. Please retry.' },
+    { failure: new ApiError(409, 'Source unavailable'), display: 'Source unavailable' },
+  ])('terminates the desktop turn when user-message handling throws unexpectedly (%#)', async ({ failure, display }) => {
     const sessionId = `user-message-failure-${crypto.randomUUID()}`
     const ws = makeClientSocket(sessionId)
     spyOn(conversationService, 'getPendingPermissionRequests').mockReturnValue([])
-    spyOn(sessionService, 'getCustomTitle').mockRejectedValue(
-      new Error('metadata store unavailable'),
-    )
+    spyOn(sessionService, 'getCustomTitle').mockRejectedValue(failure)
 
     handleWebSocket.open(ws)
     ws.sent.length = 0
@@ -6842,7 +6843,7 @@ describe('WebSocket handler session isolation', () => {
     const messages = ws.sent.map((payload) => JSON.parse(payload))
     expect(messages).toContainEqual({
       type: 'error',
-      message: 'The request could not be started. Please retry.',
+      message: display,
       code: 'USER_TURN_FAILED',
       retryable: true,
     })
