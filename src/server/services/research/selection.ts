@@ -34,7 +34,7 @@ type Entry = {
   identity: string
   controller: AbortController
   socket: AbortController
-  leases: Map<ResearchModule, { revision: string; controller: AbortController }>
+  leases: Map<ResearchModule, { revision: string; controller: AbortController; discovery?: AbortSignal }>
   revision: string
   selection: ResearchSelection
   retryMemory?: boolean
@@ -358,6 +358,9 @@ export async function requireResearchModule(id: string, module: ResearchModule) 
     entry.leases.set(module, lease)
   }
   const signals = [entry.controller.signal, lease.controller.signal]
+  // Public lookups can share a signal only after the owner and live module
+  // have been rechecked above. A replacement lease always starts fresh.
+  if (module === 'papers' || module === 'github') return lease.discovery ??= AbortSignal.any(signals)
   if (module === 'insights' || module === 'memory') signals.push(entry.socket.signal)
   return AbortSignal.any(signals)
 }

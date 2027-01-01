@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import { readResearchIndex, stripResearchGuidance, withResearchGuidance } from '../../../shared/researchRequest.js'
 import { prepareDiscovery, type DiscoveryPorts } from './researchDiscovery.js'
 import { discoverPapers, type DiscoveredPaper } from './library/discover.js'
+import { discoverRepositories } from './github/discover.js'
+import { fixtureRuntime, repo } from './github/github.fixture.js'
 
 const session = 'current-project'
 const question = '干旱期间，土壤湿度如何影响近地面气温？'
@@ -179,4 +181,192 @@ test('withdrawing the paper grant during the wait removes earlier candidates and
   expect(data.papers).toEqual([])
   expect(data.github.status).toBe('ok')
   expect(calls.filter(call => call.startsWith('paper '))).toHaveLength(1)
+})
+
+test('repeating one public plan during the actual index cooldown reuses both completed angles and repositories', async () => {
+  const { runtime, state } = fixtureRuntime()
+  const { ports: base, turn } = fixture()
+  const start = state.time
+  let grants = 0
+  const hosts: string[] = []
+  state.override = () => Response.json({ total_count: 1, incomplete_results: false, items: [
+    { ...repo, html_url: 'https://github.com/' + repo.full_name, license: null },
+  ] })
+  const transport = async (url: string) => {
+    const host = new URL(url).hostname
+    hosts.push(host)
+    return host === 'api.crossref.org' ? Response.json({ message: { items: [
+      { DOI: '10.5555/work', title: ['Soil moisture, drought and temperature evaluation'] },
+    ] } }) : new Response('<feed/>')
+  }
+  const ports = {
+    now: runtime.now,
+    grant: (...args: Parameters<DiscoveryPorts['grant']>) => { grants++; return base.grant(...args) },
+    wait: async (ms: number) => { state.time += ms },
+    papers: (query: string, signal: AbortSignal) => discoverPapers(query, signal, { transport, now: runtime.now }),
+    repositories: (query: string, signal: AbortSignal) => discoverRepositories(query, signal, runtime),
+  }
+  const run = async () => readResearchIndex(await prepareDiscovery(session, request, turn.signal, ports))!
+  const first = await run()
+  expect(first.searches.map(row => row.status)).toEqual(['ok', 'ok'])
+  expect(first.github.status).toBe('ok')
+  expect(await run()).toEqual(first)
+  expect(grants).toBe(4)
+  expect(hosts).toEqual(['api.crossref.org', 'api.crossref.org'])
+  expect(state.requests).toHaveLength(1)
+  state.time = start + 2050
+  expect(await run()).toEqual(first)
+  expect(hosts).toHaveLength(4)
+  expect(state.requests).toHaveLength(1)
+  state.time = start + 6000
+  expect(await run()).toEqual(first)
+  expect(hosts).toHaveLength(6)
+  expect(state.requests).toHaveLength(2)
+})
+
+test('one cancelled discovery caller does not abort its peer or start another public request', async () => {
+  const { ports, calls, turn } = fixture()
+  const second = new AbortController()
+  const pending = Promise.withResolvers<void>()
+  const signals: AbortSignal[] = []
+  const papers = ports.papers
+  const repositories = ports.repositories
+  ports.papers = async (query, signal) => {
+    signals.push(signal)
+    await pending.promise
+    return papers(query, signal)
+  }
+  ports.repositories = async (query, signal) => {
+    signals.push(signal)
+    await pending.promise
+    return repositories(query, signal)
+  }
+  const first = prepareDiscovery(session, request, turn.signal, ports)
+  const other = prepareDiscovery(session, request, second.signal, ports)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  turn.abort()
+  expect(await first).toBe(request)
+  expect(signals).toHaveLength(2)
+  expect(signals.some(signal => signal.aborted)).toBeFalse()
+  pending.resolve()
+  const index = readResearchIndex(await other)!
+  expect(index.papers[0]?.matches).toEqual([0, 1])
+  expect(index.github.status).toBe('ok')
+  expect(calls).toHaveLength(3)
+})
+
+function completeFixture() {
+  const f = fixture()
+  const { papers, repositories } = f.ports
+  f.ports.now = () => 5000
+  f.ports.papers = async (...args) => {
+    const data = await papers(...args)
+    return { ...data, items: data.items.slice(0, 1) }
+  }
+  f.ports.repositories = async (...args) => {
+    const data = await repositories(...args)
+    return { ...data, items: data.items.slice(0, 1) }
+  }
+  return f
+}
+
+test('discovery reuse is isolated by session, active lease, adapter instance, and the exact public plan', async () => {
+  const { ports, turn, calls, paperGrant, githubGrant } = completeFixture()
+  let papers = paperGrant
+  ports.grant = async (_, module) => module === 'papers' ? papers.signal : githubGrant.signal
+  const run = (id = session, source = ports, text = request) => prepareDiscovery(id, text, turn.signal, source)
+  const first = await run()
+  const sameTopic = withResearchGuidance(question + ' 站号 ZX90213')
+  const repeated = await run(session, ports, sameTopic)
+  expect(readResearchIndex(repeated)).toEqual(readResearchIndex(first))
+  expect(stripResearchGuidance(repeated).content).toContain('ZX90213')
+  expect(calls).toHaveLength(3)
+  await run('other-session')
+  await run(session, { ...ports })
+  expect(calls).toHaveLength(9)
+  const changed = readResearchIndex(await run(session, ports, withResearchGuidance(question + ' 解释机制。')))!
+  expect(changed.searches[1]?.query).toContain('mechanism')
+  expect(calls).toHaveLength(11)
+  paperGrant.abort()
+  papers = new AbortController()
+  await run()
+  expect(calls).toHaveLength(13)
+  ports.papers = async () => ({ status: 'empty', items: [] })
+  githubGrant.abort()
+  const closed = readResearchIndex(await run())!
+  expect(closed.github.status).toBe('unavailable')
+  expect(closed.repositories).toEqual([])
+  expect(closed.searches.map(item => item.status)).toEqual(['empty', 'empty'])
+  expect(calls.join(' ')).not.toContain('ZX90213')
+})
+
+test('a failed angle, empty response, quota or failure-driven route cannot become a fresh successful search', async () => {
+  for (const status of ['network', 'rate', 'poll', 'empty', 'unavailable', 'fallback'] as const) {
+    const { ports, turn } = completeFixture()
+    const { papers, repositories } = ports
+    let healthy = false
+    const seen: boolean[] = []
+    ports.papers = async (query, active, route) => {
+      seen.push(!!route)
+      if (!healthy && status === 'fallback' && !route) {
+        return { ...await papers(query, active), followUp: { skipCrossref: 'network', waitMs: 0 } }
+      }
+      if (!healthy && status !== 'fallback' && seen.length === 2) return { status, items: [] }
+      return papers(query, active)
+    }
+    ports.repositories = async (query, signal) => healthy ? repositories(query, signal)
+      : { status: status === 'fallback' ? 'rate' : status, items: [] }
+    const run = async () => readResearchIndex(await prepareDiscovery(session, request, turn.signal, ports))!
+    const first = await run()
+    expect(first.searches[1]?.status).toBe(status === 'fallback' ? 'ok' : status)
+    healthy = true
+    const next = await run()
+    expect(next.searches.map(item => item.status)).toEqual(['ok', 'ok'])
+    expect(next.github.status).toBe('ok')
+    expect(seen).toEqual([false, status === 'fallback', false, false])
+  }
+})
+
+test('a replacement adapter cannot contribute to or reuse a two-angle search already in flight', async () => {
+  const { ports, turn } = completeFixture()
+  const replacement: DiscoveryPorts['papers'] = async () => ({ status: 'ok', items: [indexed('10.5555/new')] })
+  ports.wait = async () => { ports.papers = replacement }
+  const run = async () => readResearchIndex(await prepareDiscovery(session, request, turn.signal, ports))!
+  expect((await run()).papers).toMatchObject([{ doi: '10.5555/soil', matches: [0, 1] }])
+  expect((await run()).papers).toMatchObject([{ doi: '10.5555/new', matches: [0, 1] }])
+})
+
+test('leaving the final waiter aborts both indexes and a late response cannot satisfy a new turn', async () => {
+  const { ports, turn } = completeFixture()
+  const other = new AbortController()
+  const late = Promise.withResolvers<void>()
+  const signals: AbortSignal[] = []
+  const { papers, repositories } = ports
+  let blocked = true
+  ports.papers = async (query, signal) => {
+    if (!blocked) return papers(query, signal)
+    signals.push(signal)
+    await late.promise
+    return { status: 'ok', items: [indexed('10.5555/late')] }
+  }
+  ports.repositories = async (query, signal) => {
+    if (!blocked) return repositories(query, signal)
+    signals.push(signal)
+    await late.promise
+    return { status: 'empty', items: [] }
+  }
+  const a = prepareDiscovery(session, request, turn.signal, ports)
+  const b = prepareDiscovery(session, request, other.signal, ports)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  other.abort()
+  expect(signals).toHaveLength(2)
+  expect(signals.every(signal => !signal.aborted)).toBeTrue()
+  turn.abort()
+  expect(signals.every(signal => signal.aborted)).toBeTrue()
+  expect(await Promise.all([a, b])).toEqual([request, request])
+  blocked = false
+  const fresh = await prepareDiscovery(session, request, new AbortController().signal, ports)
+  late.resolve()
+  expect(readResearchIndex(fresh)?.papers[0]?.doi).toBe('10.5555/soil')
+  expect(await prepareDiscovery(session, request, new AbortController().signal, ports)).toBe(fresh)
 })

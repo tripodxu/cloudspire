@@ -10,13 +10,18 @@ import { researchTopics } from '../../../shared/researchTopics.js'
 import type { Discovery } from './library/discover.js'
 import { candidateGroups } from './library/discoveryIdentity.js'
 import type { RepositoryDiscovery } from './github/discover.js'
+import { discoveryWindow } from './discoveryWindow.js'
 
 export type DiscoveryPorts = {
   grant(sessionId: string, module: 'papers' | 'github', signal: AbortSignal): Promise<AbortSignal>
   papers(term: string, signal: AbortSignal, followUp?: Discovery['followUp']): Promise<Discovery>
   repositories(term: string, signal: AbortSignal): Promise<RepositoryDiscovery>
   wait(ms: number, signal: AbortSignal): Promise<void>
+  now?: () => number
 }
+
+const literatureWindow = discoveryWindow<{ searches: IndexSearch[]; rows: IndexedPaper[] }>()
+const repositoryWindow = discoveryWindow<{ search: IndexSearch; items: ResearchIndex['repositories'] }>()
 
 const live: DiscoveryPorts = {
   async grant(sessionId, module, signal) {
@@ -97,30 +102,48 @@ export async function prepareDiscovery(
     searches: [{ status: outcome }], papers: [], github: { status: outcome }, repositories: [],
   }
   if (topics.status !== 'ready') return withResearchIndex(content, index)
-  const deadline = AbortSignal.any([turn, AbortSignal.timeout(8500)])
+  const timeout = AbortSignal.timeout(8500)
+  const deadline = AbortSignal.any([turn, timeout])
+  // Bind both angles to the same adapters that identified the shared read.
+  const { papers: findPapers, repositories: findRepositories, wait } = ports
+  const now = ports.now?.bind(ports) ?? Date.now
+  const lifetime = { turn, deadline, timeout, now }
   const bind = (module: 'papers' | 'github') =>
     lookup(deadline, signal => ports.grant(sessionId, module, signal)).catch(() => undefined)
 
   async function papers(term: string, followUp?: string) {
     const grant = await bind('papers')
     if (!grant || grant.aborted) return
-    const signal = AbortSignal.any([deadline, grant])
+    const key = { ports, adapter: findPapers, wait, plan: JSON.stringify([sessionId, term, followUp]) }
+    const result = await literatureWindow(grant, key, lifetime, signal => collectPapers(term, followUp, signal))
+    if (result) return { ...result, grant }
+  }
+
+  async function collectPapers(term: string, followUp: string | undefined, signal: AbortSignal) {
     const batches: IndexedPaper[][] = []
     const searches: IndexSearch[] = []
     let route: Discovery['followUp']
+    let complete = true
+    let until = 0
     for (const query of [term, followUp]) {
       if (!query || searches.some(item => item.query === query)) break
       if (searches.length && !['ok', 'empty'].includes(searches[0]!.status)) break
       // Waiting is part of the same bounded search. If the turn budget
       // expires here, keep prior hits and explicitly mark the missing angle.
-      const result = await lookup(signal, async active => {
+      let started = 0
+      const result = await lookup<Discovery>(signal, async active => {
         const waitMs = searches.length ? route?.waitMs ?? 1050 : 0
-        if (waitMs > 0) await ports.wait(waitMs, active)
+        if (waitMs > 0) await wait.call(ports, waitMs, active)
         active.throwIfAborted()
-        return ports.papers(query, active, route)
+        started = now()
+        return findPapers.call(ports, query, active, route)
       }).catch((): Discovery => ({ status: 'network', items: [] }))
       route = result.followUp
       const rows = result.status === 'ok' ? works(result.items, searches.length) : []
+      // Never carry a failure-driven fallback route or partial response into
+      // a new turn. Reuse ends at the last index's minimum request interval.
+      if (route || result.retryAt !== undefined || rows.length !== result.items.length) complete = false
+      until = started + (rows[0]?.source === 'arxiv' ? 3000 : 1000)
       searches.push(state(query, result, rows.length > 0))
       batches.push(rows)
     }
@@ -128,20 +151,29 @@ export async function prepareDiscovery(
     searches.forEach((search, i) => {
       if (search.status === 'ok' && !rows.some(row => row.matches.includes(i))) search.status = 'unavailable'
     })
-    return { searches, rows, grant }
+    if (!searches.every(search => search.status === 'ok')) complete = false
+    return { value: { searches, rows }, until: complete ? until : undefined }
   }
 
   async function repositories(query: string) {
     const grant = await bind('github')
     if (!grant || grant.aborted) return
-    const signal = AbortSignal.any([deadline, grant])
-    const result = await lookup(signal, active => ports.repositories(query, active))
+    const key = { ports, adapter: findRepositories, plan: JSON.stringify([sessionId, query]) }
+    const result = await repositoryWindow(grant, key, lifetime, signal => collectRepositories(query, signal))
+    if (result) return { ...result, grant }
+  }
+
+  async function collectRepositories(query: string, signal: AbortSignal) {
+    const started = now()
+    const result = await lookup<RepositoryDiscovery>(signal, active => findRepositories.call(ports, query, active))
       .catch((): RepositoryDiscovery => ({ status: 'network', items: [] }))
     const items = result.items.flatMap(({ name, language, license, description, url }) => {
       const row = researchIndex.shape.repositories.element.safeParse({ name, language, license, description: brief(description, 240) })
       return row.success && publicRepositoryUrl(row.data) === url ? [row.data] : []
     }).slice(0, 5)
-    return { items, search: state(query, result, !!items.length), grant }
+    const search = state(query, result, !!items.length)
+    const complete = search.status === 'ok' && result.retryAt === undefined && items.length === result.items.length
+    return { value: { items, search }, until: complete ? started + 6000 : undefined }
   }
 
   const [literature, github] = await Promise.all([
