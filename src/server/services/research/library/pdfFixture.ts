@@ -21,7 +21,7 @@ const stream = (data: string) => ({ dict: '', data: new TextEncoder().encode(dat
 
 // A real bitmap with contrasting halves. The synthetic header and footer
 // must not affect any bytes of a correctly cropped figure.
-type FigureStyle = 'single' | 'pair' | 'blank' | 'reverse' | 'dense' | 'clipped'
+type FigureStyle = 'single' | 'pair' | 'blank' | 'reverse' | 'dense' | 'clipped' | 'overlay'
 
 export function createFigurePdf(margin = 'Private margin', variant: FigureStyle = 'single', annotations: string[] = []) {
   const data = Buffer.alloc(320 * 160 * 3)
@@ -36,6 +36,7 @@ export function createFigurePdf(margin = 'Private margin', variant: FigureStyle 
   const paint = (x: number, width: number) => 'q ' + width + ' 0 0 160 ' + x + ' 440 cm /Picture Do Q'
   const image = variant === 'pair' ? paint(85, 148) + '\n' + paint(257, 148)
     : variant === 'clipped' ? 'q 85 440 250 155 re W n ' + paint(85, 320) + ' Q'
+    : variant === 'overlay' ? paint(85, 320) + '\nq 0 1 0 rg 225 510 20 20 re f Q'
     : variant === 'blank' ? '' : paint(85, 320)
   const text = (y: number, value: string) => 'BT /F1 12 Tf 85 ' + y + ' Td (' + value + ') Tj ET'
   const annots = annotations.length ? ' /Annots [' + annotations.map((_, i) => (i + 7) + ' 0 R').join(' ') + ']' : ''

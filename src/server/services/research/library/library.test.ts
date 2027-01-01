@@ -610,6 +610,34 @@ test('inspectFigure locates one bitmap and renders its displayed pixels only, ex
   expect(crops[1]).not.toBe(crops[2])
 })
 
+test('inspectFigure preserves overlaid paths without PDF.js auto-installed drawing primitives', async () => {
+  using l = library()
+  const paper = await l.add('overlay', undefined, createFigurePdf('Outside', 'overlay'))
+  const found = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(paper) }))
+  if (!('figures' in found)) throw Error('Missing figure')
+  const target = { action: 'inspectFigure', ref: found.figures[0]!.label.ref }
+  // In the compiled service PDF.js loads before the unpacked renderer.
+  const saved = ['Path2D', 'DOMMatrix'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  try {
+    for (const [key] of saved) expect(Reflect.deleteProperty(globalThis, key)).toBe(true)
+    const preview = await executePaperTool(l.op, paperToolRequestSchema.parse(target))
+    if (!('region' in preview) || !preview.region) throw Error('Missing region')
+    const crop = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...target, region: preview.region }))
+    if (!('png' in crop) || !crop.png) throw Error('Missing composed figure')
+    const { data, info } = await (await import('sharp')).default(Buffer.from(crop.png, 'base64'))
+      .removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    expect([info.width, info.height]).toEqual([640, 320])
+    const pixel = (160 * info.width + 300) * 3
+    expect([...data.subarray(pixel, pixel + 3)]).toEqual([0, 255, 0])
+    for (const [key] of saved) expect(typeof Reflect.get(globalThis, key)).toBe('function')
+  } finally {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  }
+})
+
 test('inspectFigure ignores only unpainted links clearly outside the crop and never exports a link', async () => {
   using l = library()
   const link = (rect: string, style = '/Border [0 0 0]') =>

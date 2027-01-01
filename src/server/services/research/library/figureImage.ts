@@ -35,7 +35,16 @@ function trustedFactory() {
       if (meta.name !== '@napi-rs/' + name || meta.version !== '1.0.9' || meta.main !== entry ||
           realpathSync(require.resolve('@napi-rs/' + name)) !== expected) return
     }
-    const { createCanvas } = require(join(folder, 'canvas', 'index.js')) as typeof import('@napi-rs/canvas')
+    const renderer = require(join(folder, 'canvas', 'index.js')) as typeof import('@napi-rs/canvas')
+    // In the compiled sidecar PDF.js cannot resolve canvas from its virtual
+    // module URL. CanvasFactory supplies surfaces, but glyphs and overlays
+    // still use these globals. Match its Node setup with the verified copy.
+    for (const key of ['Path2D', 'DOMMatrix'] as const) {
+      if (Reflect.get(globalThis, key) == null) {
+        Object.defineProperty(globalThis, key, { value: renderer[key], configurable: true, writable: true })
+      }
+    }
+    const { createCanvas } = renderer
     const limit = (w: number, h: number) => {
       if (w <= 0 || h <= 0 || w * h > 8 * 1024 * 1024) throw new Error('Canvas limit')
     }

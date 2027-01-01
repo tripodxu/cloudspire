@@ -146,7 +146,7 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             return await library<Paper>(id)
           }
           const paper = await importFixture('@article{selected, title={Synthetic publication}}', bytes)
-          const chart = await importFixture('@article{chart, title={Image fixture}}', createFigurePdf('Private margin', 'single', [
+          const chart = await importFixture('@article{chart, title={Image fixture}}', createFigurePdf('Private margin', 'overlay', [
             '<< /Type /Annot /Subtype /Link /Rect [85 18 185 34] /Border [0 0 0] /Dest [3 0 R /Fit] >>',
           ]))
           const id = paper.id
@@ -267,6 +267,7 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             assert.deepEqual([pixels.info.width, pixels.info.height], [640, 320])
             const row = pixels.data.subarray(160 * 640 * 3)
             assert.deepEqual([...row.subarray(72, 75)], [255, 0, 0])
+            assert.deepEqual([...row.subarray(900, 903)], [0, 255, 0])
             assert.deepEqual([...row.subarray(1848, 1851)], [0, 0, 255])
             const firstCrop = selected.find(request => JSON.stringify(request).includes(png.data))
             assert.equal(firstCrop?.model, selected[0]!.model)
