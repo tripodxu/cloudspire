@@ -1129,7 +1129,58 @@ test('an active empirical plan routes a usable table to calculation before revie
   expect(guidance(rows, 2)).not.toContain('series.change')
   expect(guidance(rows, 6, true)).not.toContain('series.change')
   expect(guidance([...rows, ...attempt, ...inspect])).not.toContain('series.change')
+  expect(guidance([...rows, ...denied('discard', 'ResearchStudy', { action: 'series' })])).not.toContain('series.change')
   expect(guidance([requestTurn('只给思路，别实际跑'), ...rows.slice(1)])).not.toContain('series.change')
+})
+
+test('a verified bound comparison routes only the untested, authorized table to analyze in the existing turn', () => {
+  const empirical = requestTurn('请用观测数据计算风速误差，复核后报告。')
+  const field = { variable: 'wind_speed', unit: 'm/s', statistic: 'instant', end: '2024-03-02T12:00Z',
+    level: { type: 'height', value: 10, unit: 'm' }, space: { support: 'station', id: 'private-id' },
+    coverage: { valid: 2, expected: 2 } }
+  const readTable = (id: string, text: string) => pair(id, 'mcp__docs__get', {}, JSON.stringify({
+    text, name: 'private.csv', sha256: createHash('sha256').update(text).digest('hex'), offset: 0, next: null,
+  }))
+  function setup(table = 'secretRef,privateForecast\n1,2\n3,5', unit = 'm/s', bound = true) {
+    const rows = [empirical, ...planned, ...readTable('raw', table)] as Message[]
+    const source = collectStudyReceipts(rows).receipts[0]!.id
+    const input = { action: 'compare', objective: 'a', ...(bound && { source }),
+      comparison: { left: field, right: { ...field, unit } } }
+    const result = runStudyAction(studyInput.parse(input), rows)
+    const finish = (value = result, base = rows) =>
+      [...base, ...pair('bound', 'ResearchStudy', input, JSON.stringify(value))] as Message[]
+    return { rows, source, result, finish }
+  }
+  const current = setup()
+  expect(current.result.status).toBe('compatible')
+  const rows = current.finish()
+  const guide = note(rows, 3)
+  expect(guide).toContain('action=analyze')
+  expect(guide).toContain(current.source)
+  expect(guide).not.toMatch(/private|secretRef|wind_speed|2024-03|series\.where/)
+  expect(studyExecutionCheck(rows, 10)).toBeUndefined()
+  const scored = { action: 'analyze', objective: 'a', source: current.source,
+    columns: { reference: 'secretRef', estimate: 'privateForecast' } }
+  const done = runStudyAction(studyInput.parse(scored), rows)
+  expect(done).toMatchObject({ status: 'computed', statistics: { valid: 2, paired: { mae: 1.5 } } })
+  const attempted = pair('score', 'ResearchStudy', scored, JSON.stringify(done))
+  const older = [...current.rows, ...pair('old', 'ResearchStudy', scored, JSON.stringify({ action: 'analyze', status: 'revise' }))] as Message[]
+  const revoked = [...current.rows, ...denied('revoked', 'ResearchStudy', scored)] as Message[]
+  const changed = [...current.rows, ...readTable('replacement', 'secretRef,privateForecast\n5,6\n7,9')] as Message[]
+  const failedLookup = [...current.rows, ...pair('gone', 'ResearchStudy', { action: 'inspect', source: current.source },
+    JSON.stringify({ action: 'inspect', status: 'unavailable' }))] as Message[]
+  const design = [requestTurn('只给方案，不要实际计算。'), ...rows.slice(1)] as Message[]
+  for (const message of [
+    note(rows, 2), note(rows, 6, tools, true), note(design, 6), note([...rows, ...attempted] as Message[], 6),
+    note(current.finish(current.result, older), 6), note(current.finish(current.result, revoked), 6),
+    note(current.finish(current.result, changed), 6), note(setup('x,y\n1,2\n2,3\n3,4').finish(), 6),
+    note(current.finish(current.result, failedLookup), 6),
+    note(current.finish({ ...current.result, conversion: { scale: 20, offset: 0 } }), 6),
+    note(setup(undefined, 'm/s', false).finish(), 6), note(setup(undefined, 'km/h').finish(), 6),
+    note(setup(undefined, 'Pa').finish(), 6), note(setup('x,y\n1,NA\nNA,4').finish(), 6),
+    note([...rows, ...denied('deny', 'Read', {})] as Message[], 6),
+    note([...rows, { type: 'system', subtype: 'compact_boundary' }] as Message[], 6),
+  ]) expect(message).not.toContain('action=analyze')
 })
 
 test('after a listing, the first measured table advances an explicit empirical task without repeating private data', () => {

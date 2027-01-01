@@ -2270,6 +2270,83 @@ test('a score and its reformatted or projected input are not independent evidenc
   expect(s.run(review({ basis, check: { id: other.id, metric: 'paired.mae' } }))).toMatchObject({ status: 'reviewed' })
 })
 
+test('analyze actually checks MAE on the same raw triples, preserves adverse order and distinguishes omissions from replication', () => {
+  const s = session()
+  s.run(plan)
+  const body = 'obs,pred,control,q\nNA,5,7,A\n0,0,50,R\n0,0,NA,A\n0,NA,8,A\n10,16,7,A\n10,10,13,A\n10,10,8,A'
+  const source = s.readTable('private', body)
+  const columns = { reference: 'obs', estimate: 'pred', baseline: 'control', quality: { column: 'q', allow: ['A'] } }
+  const score = s.run({ action: 'analyze', objective: 'a', source, columns })
+  expect(score).toMatchObject({ status: 'computed', statistics: { valid: 3, missing: 3, qualityRejected: 1,
+    paired: { mae: 2 }, baseline: { mae: 8 / 3 }, baselineReview: { skillSign: 'negative', independent: false } } })
+  expect(score.next).toMatch(/MAE favors the estimate.+RMSE favors the baseline/)
+  expect(score.next).toMatch(/MAE.+1 reversal.+1 tie.+first change at data row 6/)
+  expect(score.next).toContain('same sample')
+  expect(score.statistics).not.toHaveProperty('baselineReview.absolute')
+  const expanded = s.run({ action: 'inspect', detail: 'full', source: score.id })
+  expect((expanded.calculation as { statistics: object }).statistics).toEqual(score.statistics)
+  const basis = { id: score.id, metric: 'paired.mae' }
+  expect(s.run(review({ basis, check: { id: score.id, metric: 'mseSkill' } }))).toMatchObject({
+    status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'dependent' })]),
+  })
+  const retry = s.run(review({ basis: { id: score.id, metric: 'baselineReview.absolute.leaveOneOut.negative' },
+    verdict: 'inconclusive', limitation: 'Check a new case.' }))
+  expect(retry.status).toBe('revise')
+})
+
+test('a reversal between MAE and RMSE cannot be hidden by switching metrics across replications', () => {
+  const columns = { reference: 'ref', estimate: 'model', baseline: 'baseline' }
+  function measurements(criterion?: object, firstCase = '10,16,7\n10,10,13\n10,10,8') {
+    const s = session()
+    s.run({ ...plan, objectives: [{ ...plan.objectives[0], criterion }] })
+    const score = (name: string, body: string) => s.run({ action: 'analyze', objective: 'a', columns,
+      source: s.readTable(name, 'ref,model,baseline\n' + body) })
+    const first = score('a', firstCase)
+    const other = score('b', '6,5,11\n2,2,8\n5,6,2')
+    const basis = { id: first.id, metric: 'paired.mae' }
+    const assess = (metric: string, verdict = 'supported') => s.run(review({ basis, check: { id: other.id, metric },
+      verdict, claim: 'The estimate has smaller errors on held-out data.', limitation: 'The ranking depends on the error measure.' }))
+    return { first, assess }
+  }
+  const current = measurements()
+  for (const metric of ['mseSkill', 'paired.rmse', 'baseline.rmse']) {
+    expect(current.assess(metric)).toMatchObject({ status: 'revise',
+      issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict', advice: expect.stringContaining('MAE') })]) })
+  }
+  expect(current.assess('mseSkill', 'refuted')).toMatchObject({ status: 'revise',
+    issues: expect.arrayContaining([expect.objectContaining({ code: 'conflict' })]) })
+  expect(current.assess('paired.mae').status).toBe('reviewed')
+  expect(current.assess('mseSkill', 'inconclusive').status).toBe('partial')
+  const fixed = measurements({ metric: 'paired.mae', op: 'lt', value: 3 })
+  expect(fixed.assess('paired.mae').status).toBe('reviewed')
+  expect(fixed.assess('mseSkill').status).toBe('revise')
+  // Deletion sensitivity alone is not disagreement between the two full-sample rankings.
+  const sensitive = measurements(undefined, '0,0,5\n0,4,1\n0,2,2\n0,1,2')
+  expect(sensitive.first.next).toMatch(/MAE favors the estimate and RMSE favors the estimate.+1 reversal/)
+  expect(sensitive.assess('mseSkill').status).toBe('reviewed')
+})
+
+test('an equal displayed MAE, a tie after omission and a perfect baseline retain distinct meanings', () => {
+  const s = session()
+  s.run(plan)
+  const columns = { reference: 'ref', estimate: 'candidate', baseline: 'other' }
+  const check = (name: string, body: string) => s.run({ action: 'analyze', objective: 'a', columns,
+    source: s.readTable(name, 'ref,candidate,other\n' + body) })
+  const rounded = check('one', '0,1,1e180\n0,1e180,0')
+  expect(rounded.statistics).toMatchObject({ paired: { mae: 5e179 }, baseline: { mae: 5e179 } })
+  expect(rounded.next).toContain('MAE favors the baseline')
+  const tied = check('two', '0,0,0\n1,1,2')
+  expect(tied.next).toMatch(/MAE.+0 reversals.+1 tie.+first change at data row 2/)
+  const initialTie = check('shared', '0,1,0\n0,0,1')
+  expect(initialTie.next).toMatch(/MAE ties and RMSE ties.+break the MAE tie.+first change at data row 1/)
+  const perfect = check('three', '0,0,0\n2,0,2')
+  expect(perfect.statistics).toMatchObject({ mseSkill: null })
+  expect(perfect.next).toContain('RMSE favors the baseline. MSE skill is undefined')
+  expect(perfect.next).not.toContain('Retain both rankings')
+  expect(check('zero', '0,0,0\n2,2,2').next).toContain('MAE ties and RMSE ties. MSE skill is undefined')
+  expect(check('one-row', '3,5,3').next).not.toMatch(/first change|reversal/)
+})
+
 test('baseline sensitivity is citable only after exact replay of the recorded raw scores', () => {
   for (const kind of ['current', 'legacy', 'forged']) {
     const s = session()

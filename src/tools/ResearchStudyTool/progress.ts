@@ -1,4 +1,4 @@
-import { isRecallPrompt, parts } from '../../services/research/context/history.js'
+import { fingerprint, isRecallPrompt, parts } from '../../services/research/context/history.js'
 import { lineRange, replayLatestReview, reviewLabels } from './reviewBrief.js'
 import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../shared/researchRequest.js'
 import { researchLanguage, researchLanguageInstruction } from '../../shared/researchLanguage.js'
@@ -221,9 +221,12 @@ function latestStep(rows: Message[], index: number) {
   return true
 }
 
-function hasMeasurements(text: string) {
+function hasMeasurements(text: string, expectedRows?: number) {
   const { columns, rows } = inspectTable(text)
   const counts = columns.filter(c => c.numeric && !seriesDimension(c.name)).map(c => c.valid).sort((a, b) => b - a)
+  // A compatible comparison declares complete coverage for both fields.
+  // A partial table or an impossible row count cannot satisfy that contract.
+  if (expectedRows !== undefined) return rows >= 2 && expectedRows === rows && counts[1] === rows
   // At least two numeric pairs must overlap before any user-specified mask.
   if (counts.length > 1 && counts[0]! + counts[1]! >= rows + 2) return true
   if (!counts.length || counts[0]! < 2) return false
@@ -257,6 +260,51 @@ function measuredTable(source: StudySource) {
   }
 }
 
+function queuedPrompt(row: Message) {
+  return row.type === 'attachment' && row.attachment.type === 'queued_command' &&
+    row.attachment.commandMode === 'prompt' && !row.attachment.isMeta &&
+    (!row.attachment.origin || row.attachment.origin.kind === 'human')
+}
+
+type StudyHistory = ReturnType<typeof collectStudyReceipts>
+
+function pairedCalls(rows: Message[], history: StudyHistory) {
+  // A failed or unpaired call, even one omitted by the receipt collector,
+  // could represent a denial. Never open another attempt in that case.
+  let calls = 0
+  for (let i = rows.findLastIndex(isRecallPrompt) + 1; i < rows.length; i++) {
+    const row = rows[i]!
+    if (queuedPrompt(row)) return false
+    if (row.type === 'assistant') {
+      if (row.isApiErrorMessage) return false
+      calls += parts(row).filter(block => block.type === 'tool_use').length
+    }
+  }
+  return calls === history.receipts.length + history.checkpoints.length
+}
+
+// A metadata comparison is not a trial. Only the immediate transition from
+// a successful, source-bound comparison may suggest analyzing that table.
+function checkedTable(rows: Message[], history: StudyHistory, sources: ReadonlyMap<string, StudySource>) {
+  const latest = history.checkpoints.at(-1)!
+  if (!latestStep(rows, latest.index)) return
+  const { studyInput, runStudyAction } = require('./study.js') as typeof import('./study.js')
+  const parsed = studyInput.safeParse(latest.input)
+  if (!parsed.success || parsed.data.action !== 'compare' || !parsed.data.source) return
+  const table = sources.get(parsed.data.source)
+  if (table?.kind !== 'read' || !table.complete || !table.sourceHash || !usableForCheck(table) || table.index >= latest.started) return
+  const replay = runStudyAction(parsed.data, rows.slice(0, latest.started))
+  const conversion = replay.conversion as { scale: number, offset: number } | undefined
+  if (replay.status !== 'compatible' || conversion?.scale !== 1 || conversion.offset !== 0 ||
+      fingerprint(replay) !== fingerprint(latest.result)) return
+  try {
+    const expected = parsed.data.comparison.left.coverage?.expected
+    if (expected && hasMeasurements(table.text, expected)) return table.id
+  } catch {
+    return // Malformed or unsupported table.
+  }
+}
+
 // A final answer can arrive before the first test. Allow one feasibility
 // check only with already-read original numbers. No new source or executable
 // is requested. Four slots cover this answer, a check, review and delivery.
@@ -275,23 +323,7 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
   const input = plan.input as { purpose?: string, deliverable?: string }
   if (input.purpose !== 'analysis' || input.deliverable) return
 
-  function queuedPrompt(row: Message) {
-    return row.type === 'attachment' && row.attachment.type === 'queued_command' &&
-      row.attachment.commandMode === 'prompt' && !row.attachment.isMeta &&
-      (!row.attachment.origin || row.attachment.origin.kind === 'human')
-  }
-  // A failed or unpaired call, even one omitted by the receipt collector,
-  // could represent a denial. Never open another attempt in that case.
-  let calls = 0
-  for (let i = rows.findLastIndex(isRecallPrompt) + 1; i < rows.length; i++) {
-    const row = rows[i]!
-    if (queuedPrompt(row)) return
-    if (row.type === 'assistant') {
-      if (row.isApiErrorMessage) return
-      calls += parts(row).filter(block => block.type === 'tool_use').length
-    }
-  }
-  if (calls !== history.receipts.length + history.checkpoints.length) return
+  if (!pairedCalls(rows, history)) return
   let reviews = 0
   for (const entry of history.checkpoints) {
     if (entry === plan || entry.index < plan.index) continue
@@ -493,12 +525,15 @@ export function withStudyReminder(
   const ready = planned?.purpose === 'analysis' && !truncated && !pending && !recovering &&
     !retryStudy && !discardedWrite && !nextFile?.blocked && !history.reviewFailures?.length &&
     (remaining === undefined || remaining >= (nextFile ? 5 : 3)) &&
-    checkpoints.every(entry => entry === plan || (entry.input as { action?: string }).action === 'inspect') &&
+    checkpoints.every(entry => entry === plan || (entry === latest && action === 'compare' && status === 'compatible') ||
+      ((entry.input as { action?: string }).action === 'inspect' &&
+        ['working', 'idle'].includes((entry.result as { status: string }).status))) &&
     receipts.every(r => r.state === 'ok' && r.kind !== 'write' && r.kind !== 'delegate' && r.kind !== 'command') &&
-    requestsAnalysis(currentPrompt(rows))
-  const tables = ready ? [...sources.values()].reverse().filter(t => t.kind === 'read' && t.complete)
+    requestsAnalysis(currentPrompt(rows)) && pairedCalls(rows, history)
+  const bound = ready && action === 'compare' ? checkedTable(rows, history, sources) : undefined
+  const tables = ready && action !== 'compare' ? [...sources.values()].reverse().filter(t => t.kind === 'read' && t.complete)
     .slice(0, 3).filter(measuredTable) : []
-  const file = evidenceFirst || repairFirst || tables.length ? undefined : nextFile
+  const file = evidenceFirst || repairFirst || bound || tables.length ? undefined : nextFile
   const compactDocument = beforeWrite && !!file && (remaining === undefined || remaining >= 4)
   const laterWrite = reviewed && write?.state === 'ok' && write.index > latest.started
   if (remaining !== 1 && !file && reviewed && !laterWrite) return rows
@@ -585,6 +620,8 @@ export function withStudyReminder(
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'
       : !review ? undefined
+      : bound ? 'Only metadata was compared. Use ResearchStudy action=analyze on its original table ' + bound +
+        ' for the same objective. Keep the declared test and any contrary result. Report a mismatch if the columns cannot be aligned.'
       : tables.length ? 'Use ResearchStudy to compute before review. Original table source IDs: ' + tables.map(t => t.id).join(', ') +
         '. For a time series use action=series. Use series.where to select a single object or run in a mixed table, series.at for readings and series.change for a difference over time. For paired data use analyze. ' +
         'A file summary or excerpt cannot check a calculation. Cite the resulting metric, retain one-sample limits, or identify the exact mismatch if neither test applies. Only save a file if requested.'

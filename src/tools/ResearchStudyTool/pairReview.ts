@@ -282,3 +282,40 @@ export function reviewBaseline(
     } }),
   }
 }
+
+// Check the exact order on the original common rows. Keep this sensitivity
+// separate from the receipt's metric namespace and from independent evidence.
+export function checkRawScores(text: string, columns: Columns, statistics: ReturnType<typeof scoreTable>) {
+  if (!columns.baseline) return { raw: reviewPairs(text, columns, statistics) }
+  const result = reviewBaseline(text, columns, statistics, true)
+  if (!result?.absolute) return {}
+  const { absolute, ...raw } = result
+  const { direction, leaveOneOut } = absolute
+  const order = (sign: typeof direction) => sign === 'positive' ? 'favors the estimate'
+    : sign === 'negative' ? 'favors the baseline' : 'ties'
+  const opposite = (direction === 'positive' && raw.skillSign === 'negative') ||
+    (direction === 'negative' && raw.skillSign === 'positive')
+  // With zero baseline error, both losses tie only for zero estimate error.
+  // The ranking is still defined even though relative MSE skill is not.
+  const squared = raw.skillSign === 'undefined' ? direction : raw.skillSign
+  let note = ' On equal-weight raw triples before rounding, MAE ' + order(direction) + ' and RMSE ' + order(squared) + '.'
+  if (raw.skillSign === 'undefined') note += ' MSE skill is undefined for a perfect baseline.'
+  if (raw.skillSign === 'positive') note += ' A small skill gain need not be meaningful.'
+  if (opposite) note += ' Retain both rankings.'
+  if (leaveOneOut?.firstChangedRow) {
+    const flips = direction === 'positive' ? leaveOneOut.negative : leaveOneOut.positive
+    const ties = leaveOneOut.zero
+    note += direction === 'zero' ? ' A single omission can break the MAE tie'
+      : ' Across single-row omissions, MAE has ' + flips + (flips === 1 ? ' reversal' : ' reversals') +
+        ' and ' + ties + (ties === 1 ? ' tie' : ' ties')
+    note += ', first change at data row ' + leaveOneOut.firstChangedRow + '.'
+  }
+  if (raw.leaveOneOut?.firstChangedRow) note += ' For MSE skill, firstChangedRow flags a change of sign or availability.'
+  return { raw, opposite, note: note + ' These checks use the same sample.' }
+}
+
+export function mixedErrorMeasures(first?: string, second?: string) {
+  const absolute = (key?: string) => key === 'paired.mae' || key === 'baseline.mae'
+  const squared = (key?: string) => key === 'mseSkill' || key === 'paired.rmse' || key === 'baseline.rmse'
+  return (absolute(first) && squared(second)) || (absolute(second) && squared(first))
+}

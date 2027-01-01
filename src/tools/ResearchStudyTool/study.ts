@@ -4,7 +4,7 @@ import { analysisGoal, requestsAnalysis } from '../../shared/analysisRequest.js'
 import type { Message } from '../../types/message.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
-import { pairReviewRelativeTolerance, reviewBaseline, reviewPairs } from './pairReview.js'
+import { checkRawScores, mixedErrorMeasures, pairReviewRelativeTolerance } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { compareMeasurements, measurementConflict, measurementSpec, type MeasuredTable } from './measurements.js'
 import { forecastTableTiming, gridWindow, measurementKeyIssue } from './measurementKeys.js'
@@ -81,6 +81,7 @@ type State = {
   disputes: Map<string, { since: number, evidence: Map<string, string> }>
   samples: Map<string, TableSample & {
     series?: TimelineInput['series']
+    oppositeErrorRanks?: boolean
     measurement?: MeasuredTable
     bound: boolean, expired?: boolean, clocks?: Map<string, string>, anchors?: string[], event?: EventCase, binding?: string,
   }>
@@ -196,8 +197,7 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     }
     // Keep the recheck inside this calculation. It inherits the same source,
     // comparison validity and receipt ID, including during history replay.
-    const recheck = input.columns.baseline ? reviewBaseline : reviewPairs
-    const raw = recheck(source.text, columns, { ...statistics, aggregate: undefined })
+    const { raw, opposite, note: errorCheck } = checkRawScores(source.text, columns, { ...statistics, aggregate: undefined })
     if (!raw?.verified) {
       const reason = raw ? 'Disagreement on ' + raw.discrepancies.join(', ') + '.' : 'Could not reproduce the raw pairs.'
       return revise('table', reason + ' Check the common rows and numerical precision before using these scores.', input.objective)
@@ -216,16 +216,16 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
     const identity = event ? [{ ...input, columns, comparison: pair }, source.digest, event] : [input, source.digest]
     return { status: 'computed' as const, id: fingerprint(identity).slice(0, 24), sourceHash: source.sourceHash,
       ...(partial && { scope: 'diagnostic' as const }),
-      // Reconstruct cutoff support only during replay. It is not a citable metric.
+      // Replay-only guards. Neither a sensitivity nor a forecast horizon
+      // creates a new citable metric on an existing calculation.
+      ...(started !== undefined && opposite && { oppositeErrorRanks: true }),
       ...(started !== undefined && forecast?.timing === 'source-cutoff' && { decisionLeadHours: forecast.decisionLeadHours }),
       statistics: input.columns.baseline ? { ...statistics, baselineReview: check } : { ...statistics, pairReview: check },
       next: timing + weighting + (statistics.event
         ? eventAdvice(statistics.event) + ' The raw arithmetic check is on the same inputs. It does not verify event skill independently.'
         : 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
         ' Same-sample recheck covers raw counts, means, bias, MAE and RMSE.' +
-        (input.columns.baseline
-          ? ' Compare absolute errors on common triples. skillSign uses squared residuals before rounding the skill. A perfect baseline makes it undefined. firstChangedRow is the first raw row whose removal changes sign or availability. A small positive skill need not be meaningful. This is sensitivity, not independent evidence.'
-          : ' Halves follow valid input order. signRobustness tests deleting one pair at a time.') +
+        (errorCheck ?? ' Halves follow valid input order. signRobustness tests deleting one pair at a time.') +
         (pair && !grid && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
         ' Challenge with a distinct check and cite a numeric metric path in review.') }
   } catch (error) {
@@ -410,6 +410,7 @@ function restore(history: History, sources: StudySources, focus?: string) {
       const event = 'event' in result.statistics ? result.statistics.event : undefined
       state.samples.set(result.id, { text: original.text, columns, time: input.time?.column,
         bound: comparison?.source === input.source,
+        ...('oppositeErrorRanks' in result && result.oppositeErrorRanks && { oppositeErrorRanks: true }),
         ...(!event && comparison && { measurement: { comparison: comparison.comparison, time: input.time, decisionLeadHours } }),
         ...(event && comparison && {
           event: eventCase(comparison.comparison, columns, event, original.digest, original.text, decisionLeadHours),
@@ -707,6 +708,13 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     const issue = alignment(state, row.id) ?? pair?.alignment
     if (issue) warn('alignment', issue)
     if (state.plan.purpose === 'analysis') {
+      if (!issue && pair?.independent && !goal?.criterion && !event && links.length === 2 &&
+          mixedErrorMeasures(links[0]?.metric, links[1]?.metric) &&
+          links.every(link => link.via === 'calculation' && !link.scope && !state.samples.get(link.id)?.expired) &&
+          links.some(link => state.samples.get(link.id)?.oppositeErrorRanks)) {
+        warn('conflict', 'MAE and RMSE rank the estimate and baseline in opposite orders on a cited sample. ' +
+          'Check the same measure on both cases and report the disagreement. Keep mixed evidence inconclusive.')
+      }
       if (!issue && row.verdict === 'supported' && links.length === evidence.length) {
         const problem = analysisScopeIssue(row.claim, links, state.samples, state.sources)
         if (problem) warn('alignment', problem)
