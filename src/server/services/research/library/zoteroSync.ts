@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod/v4'
 import {
   BIBLIOGRAPHY_BYTES, CITATION_LIMIT, exportPaperBibliography, normalizeArxiv, normalizeDoi,
-  parseBibliography, parseBibliographyRows, type Citation,
+  BibliographyError, parseBibliography, parseBibliographyRows, type Citation,
 } from './bibliography.js'
 import { materialKind } from './bibliographyFormats.js'
 import { comparableTitle, matchesArxivDoi } from './discoveryIdentity.js'
@@ -28,28 +28,29 @@ const cursor = z.object({
   owner: z.int().positive(), version: revision, versions, identities: z.record(objectKey, identity), omitted: z.array(objectKey),
 })
 
-type Selection = { citation: Citation; edition: ReturnType<typeof editionKind> }
+type Selection = ReturnType<typeof selection>
 
-function decode(value: unknown) {
+function decode(value: unknown, mode: 'strict' | 'pull' = 'strict') {
   const { data, key, version } = envelope.parse(value)
   requireZotero((data.key === undefined || data.key === key) && (data.version === undefined || data.version === version) &&
     !['note', 'attachment', 'annotation'].includes(data.itemType), 'invalid-item')
-  const [citation] = parseBibliography(JSON.stringify([value]), 'zotero')
+  let citation: Citation | undefined
+  try {
+    citation = parseBibliography(JSON.stringify([value]), 'zotero')[0]
+  } catch (error) {
+    // A top-level record can lack even a title. Retry that key on pull;
+    // never ignore a broken catalog during write planning or readback.
+    if (mode !== 'pull' || !(error instanceof BibliographyError) || error.code !== 'invalid') throw error
+    citation = {}
+  }
   requireZotero(citation, 'invalid-item')
   // Minimal journal entries may have a DOI and a draft link but no venue.
   // Zotero's explicit item type is stronger than inferring a draft from that omission.
-  const edition: Selection['edition'] = data.itemType === 'journalArticle' || data.itemType === 'conferencePaper' ? 'published'
+  const edition = data.itemType === 'journalArticle' || data.itemType === 'conferencePaper' ? 'published'
     : data.itemType === 'preprint' ? 'preprint' : 'other'
-  return { key, version, data, citation, edition }
+  return { key, version, data, ...selection(citation, edition, data) }
 }
 type Item = ReturnType<typeof decode>
-
-function anchored(paper: Citation) {
-  if (!paper.title || !(paper.doi || paper.arxiv)) return false
-  if (paper.arxiv && !matchesArxivDoi(paper.arxiv, paper.doi)) return false
-  const doi = normalizeDoi(paper.url ?? ''), draft = normalizeArxiv(paper.url ?? '')
-  return (!doi || doi === paper.doi) && (!draft || draft === paper.arxiv)
-}
 
 function identifiers(citation: Citation) {
   return [
@@ -58,12 +59,51 @@ function identifiers(citation: Citation) {
   ]
 }
 
-function aliases(citation: Citation) {
-  const url = citation.url ?? ''
-  // A resolver mismatch is a reason for review even when the primary field
-  // points elsewhere. It can block creation, never authorize an update.
-  return [...identifiers(citation), ...identifiers({ doi: normalizeDoi(url), arxiv: normalizeArxiv(url) }),
-    ...(citation.title ? ['title:' + comparableTitle(citation.title)] : [])]
+// The bibliography reader exports one identifier per kind. Inspect the other
+// explicit claims too: a disputed alias can block a create, never authorize it.
+function selection(citation: Citation, edition = editionKind(citation), data?: Record<string, unknown>) {
+  if (!data && citation.source === 'zotero' && citation.raw) {
+    const row = JSON.parse(citation.raw)
+    data = row.data ?? row
+  }
+  const aliases = new Set(identifiers(citation))
+  if (citation.title) aliases.add('title:' + comparableTitle(citation.title))
+  let anchored = !!citation.title && !!(citation.doi || citation.arxiv) &&
+    (!citation.arxiv || matchesArxivDoi(citation.arxiv, citation.doi))
+  function checkDoi(doi: string) {
+    aliases.add('doi:' + doi)
+    if (doi !== citation.doi) anchored = false
+    const draft = normalizeArxiv(doi)
+    if (draft) aliases.add('arxiv:' + draft.replace(/v\d+$/u, ''))
+  }
+  function checkDraft(draft: string, resolver = false) {
+    aliases.add('arxiv:' + draft.replace(/v\d+$/u, ''))
+    if (draft !== citation.arxiv && (resolver || draft !== citation.arxiv?.replace(/v\d+$/u, ''))) anchored = false
+  }
+  for (const url of [citation.url, data?.URL, data?.url]) {
+    if (typeof url !== 'string') continue
+    const doi = normalizeDoi(url), draft = normalizeArxiv(url)
+    if (doi) checkDoi(doi)
+    if (draft) checkDraft(draft, true)
+  }
+  for (const field of [data?.DOI, data?.doi]) {
+    const doi = typeof field === 'string' && normalizeDoi(field)
+    if (doi) checkDoi(doi)
+  }
+  for (const field of [data?.arxiv, data?.arXiv, data?.archiveID, data?.archive_location]) {
+    const draft = typeof field === 'string' && normalizeArxiv(field)
+    if (draft) checkDraft(draft)
+  }
+  if (typeof data?.extra === 'string') {
+    for (const match of data.extra.matchAll(/^[ \t]*(doi|arxiv):[ \t]*(\S+)/gimu)) {
+      const doi = match[1]!.toLowerCase() === 'doi'
+      const id = doi ? normalizeDoi(match[2]!) : normalizeArxiv(match[2]!)
+      if (!id) anchored = false
+      else if (doi) checkDoi(id)
+      else checkDraft(id)
+    }
+  }
+  return { citation, edition, anchored, aliases: [...aliases] }
 }
 
 // An edition distinguishes a draft from a publication, not a chapter
@@ -80,7 +120,7 @@ function itemType({ citation, edition }: Selection) {
 function sameEdition(selection: Selection, existing: Item) {
   const { citation: a, edition } = selection
   const { citation: b, data } = existing
-  return itemType(selection) === data.itemType && itemType(existing) === data.itemType && anchored(a) && anchored(b) &&
+  return itemType(selection) === data.itemType && itemType(existing) === data.itemType && selection.anchored && existing.anchored &&
     a.doi === b.doi && a.arxiv === b.arxiv && edition === existing.edition &&
     comparableTitle(a.title!) === comparableTitle(b.title!)
 }
@@ -114,7 +154,7 @@ export async function pullZotero(access: ZoteroAccess, after?: string) {
     const pending = new Set(batch)
     requireZotero(page.version === version && (page.total === undefined || page.total === batch.length), 'collection-changed')
     for (const row of rows) {
-      const item = decode(row)
+      const item = decode(row, 'pull')
       requireZotero(pending.delete(item.key) && item.version === current[item.key] && !item.data.deleted &&
         item.data.collections.includes(collection), 'collection-changed')
       incoming.push(item)
@@ -126,8 +166,8 @@ export async function pullZotero(access: ZoteroAccess, after?: string) {
   const identities: Record<string, z.infer<typeof identity>> = {}
   const seen = new Map<string, string>()
   const disputed = new Set<string>()
-  function index(key: string, marker: z.infer<typeof identity>) {
-    for (const value of [...marker.ids, marker.title]) {
+  function index(key: string, markers: string[]) {
+    for (const value of markers) {
       const other = seen.get(value)
       if (other && other !== key) { disputed.add(other); disputed.add(key) }
       else seen.set(value, key)
@@ -135,16 +175,16 @@ export async function pullZotero(access: ZoteroAccess, after?: string) {
   }
   for (const key of keys) {
     const known = prior?.identities[key]
-    if (known) { identities[key] = known; index(key, known) }
+    if (known) { identities[key] = known; index(key, [...known.ids, known.title]) }
   }
-  for (const { key, citation } of incoming) {
-    if (!anchored(citation)) { disputed.add(key); continue }
+  for (const { key, citation, aliases, anchored } of incoming) {
+    index(key, aliases.map(id => fingerprint(id)))
+    if (!anchored) { disputed.add(key); continue }
     const marker = { ids: identifiers(citation).map(id => fingerprint(id)), title: fingerprint('title:' + comparableTitle(citation.title!)) }
     // An existing DOI may gain a draft link (or vice versa). Keeping just
     // the draft link cannot vouch for a replaced DOI, or a different title.
     const known = identities[key]
     if (known && (known.title !== marker.title || !known.ids.every(id => marker.ids.includes(id)))) disputed.add(key)
-    index(key, marker)
     identities[key] = marker
   }
   const omitted = changed.filter(key => disputed.has(key))
@@ -183,7 +223,7 @@ async function catalog(client: ZoteroClient, selected: string[][]) {
       const item = decode(row)
       requireZotero(item.version <= version && !seen.has(item.key), 'incomplete-index')
       seen.add(item.key)
-      if (aliases(item.citation).some(term => wanted.has(term))) records.set(item.key, item)
+      if (item.aliases.some(term => wanted.has(term))) records.set(item.key, item)
     }
   } while (seen.size < total)
   return { version, records, seen }
@@ -199,7 +239,7 @@ function action(selection: Selection, row: number, matches: Item[], duplicate: b
   const { citation } = selection
   const { title, doi, arxiv } = citation
   const review = (reason: string): Action => ({ row, title, kind: 'review', reason })
-  if (!anchored(citation)) return review('check-title-and-identifier')
+  if (!selection.anchored) return review('check-title-and-identifier')
   if (duplicate || matches.length > 1) return review('ambiguous')
   const existing = matches[0]
   const additions = tags.map(tag => ({ tag }))
@@ -311,18 +351,17 @@ async function apply(client: ZoteroClient, actions: Action[], input: Selection[]
 }
 
 export async function syncZotero(access: ZoteroAccess, source: string, labels: string[], approve?: string) {
-  const input = parseBibliographyRows(source).map(({ citation, edition }) => ({
-    citation, edition: edition ?? editionKind(citation),
-  }))
+  const input = parseBibliographyRows(source).map(({ citation, edition }) => selection(citation, edition))
   requireZotero(input.length <= 50 && !source.includes(access.token), 'invalid-selection')
   const tags = [...new Set(z.array(tag).max(32).parse(labels))]
   const { project, library, collection } = access
   const client = await openZotero(access, approve !== undefined)
-  const selected = input.map(row => aliases(row.citation))
+  const selected = input.map(row => row.aliases)
   const remote = await catalog(client, selected)
   const actions = input.map((paper, i) => {
-    const overlaps = (terms: string[]) => terms.some(term => selected[i]!.includes(term))
-    return action(paper, i + 1, [...remote.records.values()].filter(item => overlaps(aliases(item.citation))),
+    const wanted = new Set(paper.aliases)
+    const overlaps = (terms: string[]) => terms.some(term => wanted.has(term))
+    return action(paper, i + 1, [...remote.records.values()].filter(item => overlaps(item.aliases)),
       selected.some((other, j) => j !== i && overlaps(other)), collection, tags)
   })
   const report = { library, collection, collectionVersion: client.collectionVersion, version: remote.version, actions }

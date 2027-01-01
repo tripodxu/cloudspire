@@ -334,6 +334,105 @@ test('a second page downloads only the last changed key and excludes anonymous r
   await expect(pullZotero(access)).rejects.toThrow('collection-changed')
 })
 
+test('an empty bibliography retries by key without losing good records or weakening catalog checks', async () => {
+  const blank = { title: '', DOI: '', url: '', abstractNote: 'Unidentified' }
+  let fixed = false
+  const { access, reads, writes } = fixture(url => {
+    const rev = fixed ? 11 : 10
+    if (url.searchParams.get('format') === 'versions') return reply({ [first]: 8, [second]: rev }, rev)
+    const rows = url.searchParams.get('itemKey') === second ? [] : [entry(first, 8)]
+    rows.push(entry(second, rev, fixed ? { title: 'Recovered', DOI: '10.1234/other' } : blank))
+    return reply(rows, rev, rows.length)
+  })
+  let batch = await pullZotero(access)
+  expect(batch.cloudspire).toMatchObject({ status: 'partial', omitted: [second] })
+  expect(batch.items).toMatchObject([{ title: 'Seasonal changes' }])
+  expect(batch.cloudspire.identities[second]).toBeUndefined()
+  await expect(syncZotero(access, selected, [])).rejects.toThrow()
+  batch = await pullZotero(access, JSON.stringify(batch))
+  expect(reads.at(-1)?.searchParams.get('itemKey')).toBe(second)
+  expect(batch.items).toHaveLength(0)
+  expect(batch.cloudspire.omitted).toEqual([second])
+  fixed = true
+  batch = await pullZotero(access, JSON.stringify(batch))
+  expect(batch.items).toMatchObject([{ title: 'Recovered' }])
+  expect(batch.cloudspire).toMatchObject({ status: 'ready', omitted: [] })
+  expect(Object.keys(batch.cloudspire.identities).sort()).toEqual([first, second])
+  expect(writes).toEqual([])
+
+  for (const change of [{ collections: [] }, { deleted: 1 }, { version: 9 }, { itemType: 'note' }]) {
+    const invalid = fixture(url => url.searchParams.has('format') ? reply({ [second]: 8 })
+      : reply([entry(second, 8, { ...blank, ...change })], 10, 1))
+    await expect(pullZotero(invalid.access)).rejects.toThrow()
+  }
+})
+
+test('a conflicting Extra alias puts both new keys on hold until the conflict is corrected', async () => {
+  let corrected = false
+  const { access, reads } = fixture(url => {
+    const rev = corrected ? 11 : 10
+    if (url.searchParams.has('format')) return reply({ [first]: rev, [second]: 8 }, rev)
+    return reply([entry(first, rev, { extra: corrected ? 'DOI: https://doi.org/10.1234/ABC' : 'DOI: 10.1234/b' }),
+      entry(second, 8, { title: 'Another', DOI: '10.1234/b' })], rev, 2)
+  })
+  const batch = await pullZotero(access)
+  expect(batch.cloudspire).toMatchObject({ status: 'partial', omitted: [first, second] })
+  expect(batch.items).toHaveLength(0)
+  corrected = true
+  const recovered = await pullZotero(access, JSON.stringify(batch))
+  expect(reads.at(-1)?.searchParams.get('itemKey')).toBe(first + ',' + second)
+  expect(recovered.items).toHaveLength(2)
+  expect(recovered.cloudspire.omitted).toEqual([])
+})
+
+test('Extra conflicts block remote additions, alternate-key creations and duplicates in the local selection', async () => {
+  const extra = 'Original Date: 2009\r\n DOI: 10.1234/ABC\r\ndoi: 10.1234/b'
+  const conflict = entry(first, 8, { extra })
+  const other = entry(second, 8, { title: 'Another', DOI: '10.1234/b' })
+  for (const [records, source] of [
+    [[conflict], selected],
+    [[conflict], JSON.stringify([other])],
+    [[], JSON.stringify([conflict.data, other.data])],
+  ] as const) {
+    const { access, writes } = fixture(() => reply(records, 10, records.length))
+    const plan = await syncZotero(access, source, ['checked'])
+    expect(plan.actions.map(a => a.kind)).toEqual(records.length ? ['review'] : ['review', 'review'])
+    expect((await syncZotero(access, source, ['checked'], plan.approve!)).status).toBe('partial')
+    expect(writes).toHaveLength(0)
+  }
+})
+
+test('arXiv version conflicts are not hidden by a matching primary identifier or a repeated Extra field', async () => {
+  const draft = { itemType: 'preprint', DOI: '', arxiv: '2306.12345v2' }
+  const fixtureFor = (extra: string, revision = 8) => fixture(url => url.searchParams.has('format')
+    ? reply({ [first]: revision }) : reply([entry(first, revision, { ...draft, extra })], 10, 1))
+  const source = JSON.stringify([{ ...draft, title: 'Seasonal changes' }])
+  const good = fixtureFor('arXiv: 2306.12345\nReferences include arXiv: 2306.54321')
+  const saved = await pullZotero(good.access)
+  expect(saved.items).toHaveLength(1)
+  expect((await syncZotero(good.access, source, ['checked'])).actions[0]?.kind).toBe('add')
+  for (const other of ['2306.12345v1', '2306.54321v2']) {
+    const bad = fixtureFor('arXiv: 2306.12345v2\narXiv: ' + other, 9)
+    const partial = await pullZotero(bad.access, JSON.stringify(saved))
+    expect(partial.cloudspire.omitted).toEqual([first])
+    expect(partial.cloudspire.identities).toEqual(saved.cloudspire.identities)
+    expect((await pullZotero(bad.access, JSON.stringify(partial))).cloudspire.omitted).toEqual([first])
+    expect((await syncZotero(bad.access, source, ['checked'])).actions[0]?.kind).toBe('review')
+  }
+})
+
+test('an added conflicting DOI on readback cannot certify a successful creation', async () => {
+  const { access, writes } = fixture((url, req) => {
+    if (url.pathname.endsWith('/items/top')) return reply([], 10, 0)
+    if (req.method === 'POST') return reply({ success: { 0: first }, failed: {} }, 11)
+    return reply(entry(first, 11, { extra: 'DOI: 10.1234/b' }), 11)
+  })
+  const plan = await syncZotero(access, selected, [])
+  const result = await syncZotero(access, selected, [], plan.approve!)
+  expect(result).toMatchObject({ status: 'partial', actions: [{ key: first, outcome: 'unverified' }] })
+  expect(writes).toHaveLength(1)
+})
+
 test('a conflicting DOI resolver URL blocks creation even when the primary ID and title are different', async () => {
   const { access } = fixture(() => reply([entry(first, 8, {
     DOI: '10.1234/other', title: 'Unrelated', url: 'https://doi.org/10.1234/abc',
