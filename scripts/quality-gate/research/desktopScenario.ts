@@ -570,24 +570,19 @@ async function assistantFolderOnly() {
   const ready = response + '[data-stage="ready"]'
   const inventory = [paperName, scriptName].map(name => contains(ready, name)).join(' && ') +
     ' && !' + contains(ready, otherName) + ' && !' + contains(ready, directory) + ' && !' + one(response + ' [role="alert"]')
-  async function submit(text: string) {
-    await step('type', DESKTOP_SMOKE_COMPOSER_SELECTOR, text)
-    await step('wait', 'button[aria-label="Run"]:not(:disabled)')
-    await step('click', DESKTOP_SMOKE_RUN_SELECTOR)
-  }
   await wait(composer + ' && !' + toggle + '.checked')
   await observe('before local folder search', off)
   await activate(toggle, 'Space')
   await wait(composer + ' && ' + toggle + '.checked && ' + all(group + ' button[aria-description="Ready"]') + '.length===3')
   const proposed = '[data-testid="research-plan"] ol[aria-label="拟进行"]'
-  await submit('请自行查找 ' + directory + ' 中的降水相关论文和脚本')
+  await submitLocal('请自行查找 ' + directory + ' 中的降水相关论文和脚本')
   await wait('!!' + one(response + '[data-stage="reading"]') + ' && ' + composer +
     ' && ' + contains(proposed, '在指定目录中筛选资料') + ' && ' + contains(proposed, '列出可用资料与限制'))
   await shot('folder-planning')
   await wait(inventory + ' && !' + one(ready + ' blockquote') + ' && !' + contains(ready, line) + ' && ' + composer)
   await observe('local inventory only', active, 0, 'offline')
   await shot('folder-inventory')
-  await submit('再读刚才找到的脚本')
+  await submitLocal('再读刚才找到的脚本')
   await wait(contains(proposed, '从上次清单中筛选资料') + ' && ' + contains(proposed, '核对文件版本，定位原文'))
   // Once excerpts exist, unopened resources move under the disclosure.
   // Check the visible preview first, then expand to check the full inventory.
@@ -600,7 +595,7 @@ async function assistantFolderOnly() {
   assert.deepEqual(await promptHistory(), [], 'Folder requests must stay out of ordinary history')
   await shot('folder-reading')
   const study = join(project!, reviewName)
-  await submit('请比较两套风速预报在共同站点上的误差，核对文献索引与原文。\n"' + study + '"')
+  await submitLocal('请比较两套风速预报在共同站点上的误差，核对文献索引与原文。\n"' + study + '"')
   const checked = ['candidate.csv', 'baseline.csv', 'MAE', 'RMSE', '0.75', '10.5555/offline-index',
     '10.5555/offline-body', '不一致'].map(label => contains(ready, label)).join(' && ')
   await wait(checked + ' && ' + contains(proposed, '共同样本') + ' && ' + composer +
