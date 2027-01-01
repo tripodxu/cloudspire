@@ -219,7 +219,7 @@ async function snapshot(req: Request, id: string, entry: Entry, available: Resea
   return {
     version: 1 as const, sessionId: id, selection, available, revision: entry.revision, moduleRevisions: { ...modules },
     pending: !!context?.pending, authorized: !!context?.authorized, authorizedUntil: context?.authorizedUntil ?? null,
-    picks: library?.picks ?? [], chatId: library?.chatId, access: tracker?.access,
+    picks: library?.picks ?? [], chatId: library?.chatId, paperScope: library?.paperScope, access: tracker?.access,
   }
 }
 

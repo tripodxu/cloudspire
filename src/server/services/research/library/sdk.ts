@@ -1,10 +1,14 @@
 // Only an explicitly authorized, separate desktop session gets this marker.
 // No library imports, database opens, configuration reads or IPC on normal turns.
-let grants: Map<string, { id: string; cwd: string }> | undefined
+let grants: Map<string, { id: string; cwd: string; paperScope: string }> | undefined
 
 export function markPaperSession(sessionId: string, id: string, cwd: string) {
   grants ??= new Map()
-  grants.set(sessionId, { id, cwd })
+  // The renderer can require this exact pairing on a queued send. The scope
+  // cannot read a paper and the SDK grant must never reach the renderer.
+  const paperScope = crypto.randomUUID()
+  grants.set(sessionId, { id, cwd, paperScope })
+  return paperScope
 }
 
 export function clearPaperSession(sessionId: string) {

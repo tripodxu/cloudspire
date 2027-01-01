@@ -169,7 +169,10 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
           const links = [{ claimId: 'claim_1', relation: 'supports', ref }]
           const target = await create()
           const share = { requestId: randomUUID(), targetSessionId: target, shareWithModel: true, expectedPicks: picks }
-          const granted = await library('chat', share)
+          const granted = await library<{ chatId: string; paperScope: string }>('chat', share)
+          const { paperScope } = granted
+          assert.equal(granted.chatId, target)
+          assert.match(paperScope, /^[a-f0-9-]{36}$/)
           assert.deepEqual(await library('chat', share), granted, 'replayed grant should be idempotent')
           const note = { action: 'note', id, kind: 'claim', links, expectedRevision: paper.revision }
           steps.push(
@@ -193,12 +196,12 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
           try {
             // The first turn supplies an ordinary user image to this model.
             // No capability probe, external provider or special model name.
-            socket.send({ type: 'user_message', content: 'Acknowledge my attached image.', attachments: [
+            socket.send({ type: 'user_message', paperScope, content: 'Acknowledge my attached image.', attachments: [
               { type: 'image', name: 'test.png', mimeType: 'image/png', data: MOCK_IMAGE_PNG_BASE64 },
             ] })
             await socket.waitFor(msg => msg.type === 'message_complete', timeout, 'image turn')
             let cursor = socket.messages.length
-            socket.send({ type: 'user_message', content: prompt + ' Verify the legend for Figure 3.' })
+            socket.send({ type: 'user_message', paperScope, content: prompt + ' Verify the legend for Figure 3.' })
             const bounds = { x: 85, y: 192, width: 320, height: 160 }
             for (const [toolUseId, allowed] of [
               ['reject_chart', false], ['approve_chart', true], ['reject_note', false], ['save_note', true],
@@ -287,7 +290,7 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             // then replay the stale desktop click. No further provider turn may start.
             steps[selected.length] = ['revoke_chart', { action: 'inspectFigure', ref: label.ref }]
             cursor = socket.messages.length
-            socket.send({ type: 'user_message', content: 'Re-check the legend for Figure 3.' })
+            socket.send({ type: 'user_message', paperScope, content: 'Re-check the legend for Figure 3.' })
             const pending = await socket.waitFor(msg =>
               ['permission_request', 'error', 'message_complete'].includes(msg.type),
             timeout, 'approval pending at revocation', cursor)
@@ -300,22 +303,35 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             const closed = await socket.waitFor(msg => msg.type === 'permission_resolved' && msg.requestId === pending.requestId,
               timeout, 'revoked permission dismissed', cursor)
             assert.equal(closed.allowed, false)
+            await socket.waitFor(msg => msg.type === 'system_notification' &&
+              msg.subtype === 'paper_library_revoked' && msg.paperScope === paperScope, timeout, 'selection expired', cursor)
             socket.send({ type: 'permission_response', requestId: pending.requestId, allowed: true })
             assert.equal((await lease.read()).done, true)
             const stale = await fetch(baseUrl + path(id), { headers })
             assert.equal(stale.status, 403)
           } finally { socket.close() }
+          // A stale desktop queue must not fall through to an ordinary CLI,
+          // including on a new connection which missed the first notification.
+          const reconnected = await new SessionSocket(baseUrl, target, 'localToken=' + token).open()
+          try {
+            const cursor = reconnected.messages.length
+            reconnected.send({ type: 'user_message', paperScope, content: 'PAPER_SCOPE_RECONNECT_DRAFT' })
+            await reconnected.waitFor(msg => msg.type === 'system_notification' &&
+              msg.subtype === 'paper_library_revoked' && msg.paperScope === paperScope, timeout, 'stale selection rejected', cursor)
+            await reconnected.waitFor(msg => msg.type === 'error' && msg.code === 'PAPER_SESSION_REVOKED' &&
+              msg.retryable === false, timeout, 'expired message cannot be retried', cursor)
+          } finally { reconnected.close() }
           await capture(await create())
           assert.equal(selected.length, beforeRevocation, 'A revoked image request reached the provider')
           for (const request of upstream.requests.slice(requestsBeforeRevocation)) {
-            assert.doesNotMatch(JSON.stringify(request.body), /iVBORw|revoke_chart/)
+            assert.doesNotMatch(JSON.stringify(request.body), /iVBORw|revoke_chart|PAPER_SCOPE_RECONNECT_DRAFT/)
           }
           assert.equal(ordinary.length, 2)
           assert.ok(modelView(ordinary[0]!) === modelView(ordinary[1]!), 'ordinary request changed after closing')
           assert.doesNotMatch(modelView(ordinary[0]!), /ResearchLibrary|paper-library|paper-review/)
           for (const request of upstream.requests) {
             const body = JSON.stringify(request.body)
-            assert.ok(!body.includes(token) && !body.includes('paperGrant') && !body.includes(privateTitle))
+            assert.ok(!body.includes(token) && !body.includes('paperGrant') && !body.includes(paperScope) && !body.includes(privateTitle))
           }
         },
       },

@@ -36,12 +36,12 @@ type Selection = {
   evidence: AbortController
   editions: { id: string; workId: string; revision: string; title?: string }[]
   commands: Map<string, { digest: string; grantId: string; chat?: string }>
-  chat?: { sessionId: string; grantId: string; controller: AbortController }
+  chat?: { sessionId: string; grantId: string; paperScope: string; controller: AbortController }
 }
 type SelectionIntent = { module: 'papers'; value: boolean; requestId: string; expectedRevision: string }
 type SessionPorts = {
   workspace: (sessionId: string) => Promise<PaperWorkspace | null>
-  stop: (sessionId: string) => void
+  stop: (sessionId: string, paperScope: string) => void
   observedRemotely?: (sessionId: string) => boolean
 }
 
@@ -129,6 +129,7 @@ export class PaperHost {
       version: 1 as const, sessionId, revision: entry?.revision ?? this.disabled.get(sessionId) ?? 'off',
       selection: entry?.selection ?? resolveResearchSelection(undefined),
       available: ['papers'] as const, picks: entry?.picks ?? [], chatId: entry?.chat?.sessionId,
+      paperScope: entry?.chat?.paperScope,
     }
   }
 
@@ -201,7 +202,7 @@ export class PaperHost {
     chat.controller.abort()
     clearPaperSession(chat.sessionId)
     // The initiating WS Stop already owns cancellation and process cleanup.
-    if (!stopping) this.ports.stop(chat.sessionId)
+    if (!stopping) this.ports.stop(chat.sessionId, chat.paperScope)
   }
 
   private clearWatchTimer(entry: Selection) {
@@ -436,8 +437,9 @@ export class PaperHost {
     }
     for (const pick of entry.picks) selectedRecord(op, pick)
     this.closeChat(entry)
-    entry.chat = { sessionId: targetId, grantId: randomUUID(), controller: new AbortController() }
-    markPaperSession(targetId, entry.chat.grantId, target.cwd)
+    const grantId = randomUUID()
+    const paperScope = markPaperSession(targetId, grantId, target.cwd)
+    entry.chat = { sessionId: targetId, grantId, paperScope, controller: new AbortController() }
     return command.complete()
   }
 
@@ -470,8 +472,8 @@ export class PaperHost {
 export const paperHost = new PaperHost({
   workspace: desktopWorkspace,
   observedRemotely: sessionId => require('../../../ws/handler.js').isSessionObservedByRemoteClient(sessionId),
-  stop(sessionId) {
+  stop(sessionId, paperScope) {
     // Revoke queued turns synchronously, even if the CLI has not spawned yet.
-    require('../../../ws/handler.js').stopSessionTurn(sessionId, { paperRevoked: true })
+    require('../../../ws/handler.js').stopSessionTurn(sessionId, { paperRevoked: true, paperScope })
   },
 })

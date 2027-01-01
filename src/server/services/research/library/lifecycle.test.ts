@@ -16,6 +16,7 @@ import { sessionService } from '../../sessionService.js'
 import { SettingsService } from '../../settingsService.js'
 import { emitSessionTurnEvent, observeSessionTurns } from '../../sessionTurnEvents.js'
 import { LOCAL_ACCESS_TOKEN_ENV } from '../../../localAccessAuth.js'
+import type { ServerMessage } from '../../../ws/events.js'
 import { handleApiRequest } from '../../../router.js'
 import { researchLifecycle } from '../lifecycle.js'
 import { createSyntheticPdf } from './pdfFixture.js'
@@ -171,7 +172,7 @@ async function paired(home: string) {
     async workspace() {
       return { scopeId: 'local-project', cwd: home, home, canStartChat: true, async external() { throw Error('No external files') } }
     },
-    stop(sessionId) { stopSessionTurn(sessionId, { paperRevoked: true }) },
+    stop(sessionId, paperScope) { stopSessionTurn(sessionId, { paperRevoked: true, paperScope }) },
   })
   const { revision } = await host.select(owner, { module: 'papers', value: true, expectedRevision: 'off', requestId: 'enable' })
   const watch = host.watch(owner, revision, new AbortController().signal)
@@ -209,6 +210,93 @@ test('evidence consumers and a paired chat end when their desktop watch disconne
   }
 })
 
+function readerSocket() {
+  const sent: ServerMessage[] = []
+  const socket = {
+    data: { sessionId: chat, channel: 'client', sdkToken: null, connectedAt: 0, serverHost: '127.0.0.1', serverPort: 1, localRenderer: true },
+    send(text: string) { sent.push(JSON.parse(text)); return 1 },
+    close() {},
+  } as SessionConnection
+  handleWebSocket.open(socket)
+  const ask = (paperScope: unknown) => handleWebSocket.message(socket, JSON.stringify({
+    type: 'user_message', content: 'Look up a citation', paperScope,
+  }))
+  return { socket, sent, ask }
+}
+
+test('a stale scoped message after reconnect cannot start ordinary chat or borrow a later grant', async () => {
+  const start = spyOn(conversationService, 'startSession').mockRejectedValue(Error('Unexpected startup'))
+  const send = spyOn(conversationService, 'sendMessage').mockResolvedValue(false)
+  spyOn(sessionService, 'shouldPersistSession').mockReturnValue(false)
+  const { sent, ask } = readerSocket()
+  const stale = crypto.randomUUID()
+  const event = { type: 'system_notification', subtype: 'paper_library_revoked' } as const
+  ask(stale)
+  expect(sent).toContainEqual({ ...event, paperScope: stale })
+  const grant = crypto.randomUUID()
+  const valid = markPaperSession(chat, grant, tmpdir())
+  for (const scope of [stale, null, '', { scope: valid }, '/private/path', grant]) {
+    sent.length = 0
+    ask(scope)
+    expect(sent).toContainEqual(scope === stale ? { ...event, paperScope: stale } : event)
+    expect(JSON.stringify(sent)).not.toContain('/private/path')
+    expect(JSON.stringify(sent)).not.toContain(grant)
+    expect(isPaperSession(chat)).toBe(true)
+  }
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(getSessionTurnState(chat)).toBe('idle')
+  expect(start).not.toHaveBeenCalled()
+  expect(send).not.toHaveBeenCalled()
+})
+
+test('the last SDK write check blocks a retired scope and permits unmarked ordinary history', async () => {
+  const scope = markPaperSession(chat, crypto.randomUUID(), tmpdir())
+  const { sent, ask } = readerSocket()
+  spyOn(sessionService, 'shouldPersistSession').mockReturnValue(false)
+  spyOn(sessionService, 'getCustomTitle').mockResolvedValue('Fixture')
+  spyOn(conversationService, 'hasSession').mockReturnValue(true)
+  const checks: boolean[] = []
+  spyOn(conversationService, 'sendMessage').mockImplementation(async (_id, _text, _files, options) => {
+    if (!checks.length) {
+      checks.push(options?.canSend?.() === true)
+      await Promise.resolve()
+      clearPaperSession(chat)
+    }
+    checks.push(options?.canSend?.() === true)
+    return false // No live SDK connection in this fixture.
+  })
+  ask(scope)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(checks).toEqual([true, false])
+  expect(sent).toContainEqual({ type: 'system_notification', subtype: 'paper_library_revoked', paperScope: scope })
+  expect(getSessionTurnState(chat)).toBe('idle')
+  sent.length = 0
+  ask(undefined)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(checks).toEqual([true, false, true])
+  stopSessionTurn(chat)
+  expect(sent.some(m => m.type === 'system_notification' && m.subtype === 'paper_library_revoked')).toBe(false)
+})
+
+test('a replacement while admission is awaiting rejects both the scoped turn and its queued successor', async () => {
+  const old = markPaperSession(chat, crypto.randomUUID(), tmpdir())
+  const start = spyOn(conversationService, 'startSession').mockRejectedValue(Error('Unexpected startup'))
+  const send = spyOn(conversationService, 'sendMessage').mockResolvedValue(false)
+  spyOn(sessionService, 'shouldPersistSession').mockReturnValue(false)
+  const { sent, ask } = readerSocket()
+  ask(old)
+  ask(old)
+  expect(getSessionTurnState(chat)).toBe('blocked')
+  const current = markPaperSession(chat, crypto.randomUUID(), tmpdir())
+  await new Promise<void>(resolve => setImmediate(resolve))
+  expect(current).not.toBe(old)
+  expect(sent.filter(m => m.type === 'system_notification' && m.subtype === 'paper_library_revoked')).toEqual(
+    Array(2).fill({ type: 'system_notification', subtype: 'paper_library_revoked', paperScope: old }))
+  expect(getSessionTurnState(chat)).toBe('idle')
+  expect(start).not.toHaveBeenCalled()
+  expect(send).not.toHaveBeenCalled()
+})
+
 for (const mode of ['before-send', 'permission', 'user-stop'] as const) {
   test('revocation settles the WS turn exactly once and allows ordinary resume: ' + mode, async () => {
     const home = mkdtempSync(join(tmpdir(), 'paper-stop-'))
@@ -216,13 +304,14 @@ for (const mode of ['before-send', 'permission', 'user-stop'] as const) {
     const off = observeSessionTurns(event => { if (event.type === 'stopped' && event.sessionId === chat) stopped() })
     try {
       const { host, close } = await paired(home)
-      const sent: unknown[] = []
-      const socket = {
-        data: { sessionId: chat, channel: 'client', sdkToken: null, connectedAt: 0, serverHost: '127.0.0.1', serverPort: 1 },
-        send(text: string) { sent.push(JSON.parse(text)); return 1 },
-        close() {},
-      } as SessionConnection
-      handleWebSocket.open(socket)
+      const { socket, sent, ask } = readerSocket()
+      const { paperScope } = host.state(owner)
+      if (!paperScope) throw Error('Expected the paired chat scope')
+      const launch = args()
+      expect(bindPaperLaunch(launch, chat, home)).toBe(true)
+      expect(new URL(launch[2]!).searchParams.get('paperGrant')).not.toBe(paperScope)
+      expect(launch.join(' ')).not.toContain(paperScope)
+      await expect(host.toolAccess(chat, paperScope, new AbortController().signal)).rejects.toThrow('No paper grant')
       let live = mode !== 'before-send'
       spyOn(conversationService, 'hasSession').mockImplementation(() => live)
       spyOn(conversationService, 'sendInterrupt').mockReturnValue(true)
@@ -232,11 +321,11 @@ for (const mode of ['before-send', 'permission', 'user-stop'] as const) {
       const start = spyOn(conversationService, 'startSession').mockRejectedValue(Error('Unexpected startup'))
       const send = spyOn(conversationService, 'sendMessage').mockResolvedValue(false)
       spyOn(sessionService, 'shouldPersistSession').mockReturnValue(false)
-      updateSessionSlashCommands(chat, ['paper-library', 'ordinary'], { notifyClient: false })
+      if (live) updateSessionSlashCommands(chat, ['paper-library', 'ordinary'], { notifyClient: false })
       if (live) __markActiveTurnForTests(chat)
       else {
-        handleWebSocket.message(socket, '{"type":"user_message","content":"Look up a citation"}')
-        handleWebSocket.message(socket, '{"type":"user_message","content":"Queued request"}')
+        ask(paperScope)
+        ask(paperScope)
       }
       expect(getSessionTurnState(chat)).toBe('blocked')
       if (mode === 'user-stop') handleWebSocket.message(socket, '{"type":"stop_generation"}')
@@ -244,8 +333,8 @@ for (const mode of ['before-send', 'permission', 'user-stop'] as const) {
       await new Promise<void>(resolve => setImmediate(resolve))
       expect(start).not.toHaveBeenCalled()
       expect(send).not.toHaveBeenCalled()
-      expect(getSlashCommands(chat)).toEqual([{ name: 'ordinary', description: '' }])
-      expect(sent).toContainEqual({ type: 'system_notification', subtype: 'paper_library_revoked' })
+      if (mode !== 'before-send') expect(getSlashCommands(chat)).toEqual([{ name: 'ordinary', description: '' }])
+      expect(sent).toContainEqual({ type: 'system_notification', subtype: 'paper_library_revoked', paperScope })
       expect(sent).not.toContainEqual(expect.objectContaining({ subtype: 'slash_commands' }))
       expect(stopped).toHaveBeenCalledTimes(1)
       expect(stop).toHaveBeenCalledTimes(1)
@@ -256,6 +345,7 @@ for (const mode of ['before-send', 'permission', 'user-stop'] as const) {
       })
       expect(isPaperSession(chat)).toBe(false)
       expect(host.state(owner).chatId).toBeUndefined()
+      expect(host.state(owner).paperScope).toBeUndefined()
       expect(getSessionTurnState(chat)).toBe('idle')
       expect(getSessionChatActivityState(chat)).toBe('idle')
       const resume = ['--resume', chat, '--sdk-url', sdk]

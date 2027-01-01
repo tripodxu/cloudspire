@@ -1222,6 +1222,13 @@ export const handleWebSocket = {
         typeof rawMessage === 'string' ? rawMessage : rawMessage.toString()
       ) as ClientMessage
 
+      // A disconnected renderer may replay its queue after the library has
+      // closed. Reject that input before claiming context or queuing commands.
+      if (message.type === 'user_message' && rejectStalePaperInput(ws, message.paperScope)) {
+        releaseAcceptedPowerLease(ws, message.powerActivityLeaseId)
+        return
+      }
+
       // Only a local renderer may claim a grant, before an admission can be
       // queued, cancelled or diverted into a slash command.
       const prepareContext = message.type === 'user_message' && ws.data.localRenderer
@@ -1445,6 +1452,35 @@ function releaseAcceptedPowerLease(ws: SessionConnection, leaseId: unknown): voi
   if (ws.data.powerActivityLeaseAuthorized === true) releasePowerActivityLease(leaseId)
 }
 
+function matchesPaperScope(sessionId: string, scope?: string) {
+  // Unmarked input retains the ordinary history/resume contract.
+  return scope === undefined || scope === paperLaunch(sessionId)?.paperScope
+}
+
+function notifyPaperRevoked(sessionId: string, scope?: string) {
+  // An invalid client payload must never become an arbitrary broadcast.
+  const paperScope = typeof scope === 'string' && scope !== paperLaunch(sessionId)?.id &&
+    /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/u.test(scope)
+    ? scope : undefined
+  sendToSession(sessionId, { type: 'system_notification', subtype: 'paper_library_revoked', paperScope })
+}
+
+function rejectStalePaperInput(ws: SessionConnection, scope?: string, turn?: ActiveUserTurnState) {
+  const { sessionId } = ws.data
+  if (matchesPaperScope(sessionId, scope)) return false
+  if (turn && activeUserTurns.get(sessionId) === turn) {
+    failSessionChatActivity(sessionId)
+    releaseUserTurnWithoutResult(sessionId, turn)
+  }
+  notifyPaperRevoked(sessionId, scope)
+  if (!activeUserTurns.has(sessionId)) {
+    sendMessage(ws, { type: 'error', code: 'PAPER_SESSION_REVOKED', retryable: false,
+      message: 'The reviewed paper selection has expired. Share the selection again before sending.' })
+    sendMessage(ws, { type: 'status', state: 'idle' })
+  }
+  return true
+}
+
 async function handleUserMessage(
   ws: SessionConnection,
   message: Extract<ClientMessage, { type: 'user_message' }>,
@@ -1453,6 +1489,10 @@ async function handleUserMessage(
 ) {
   const persistTitleSource = sessionService.shouldPersistSession()
   const { sessionId } = ws.data
+  const expired = () => rejectStalePaperInput(ws, message.paperScope, activeTurn)
+  if (expired()) return
+  const ownsTurn = () => activeUserTurns.get(sessionId) === activeTurn && !activeTurn.cancelled
+  const canSend = () => ownsTurn() && matchesPaperScope(sessionId, message.paperScope)
   cancelPendingDisconnectCleanup(sessionId)
   if ((delivery || ws.data.remoteClient) && isPaperSession(sessionId)) {
     sendError(ws, 'The selected library is only available to the local reader.', 'PAPER_SESSION_PRIVATE')
@@ -1500,6 +1540,7 @@ async function handleUserMessage(
         message.sessionReferences,
         async id => Boolean(await sessionService.getSessionSummary(id)),
       )
+      if (expired()) return
       if (message.sessionReferences?.length) {
         recordAuthorizedSessionReferences(sessionId, message.sessionReferences.map(ref => ref.sessionId))
       }
@@ -1560,17 +1601,16 @@ async function handleUserMessage(
 
   const content = await resolveSessionReferenceContext(message.content, message.sessionReferences,
     async id => Boolean(await sessionService.getSessionSummary(id)))
-  if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+  if (!ownsTurn() || expired()) return
   if (message.sessionReferences?.length) {
     recordAuthorizedSessionReferences(sessionId, message.sessionReferences.map(ref => ref.sessionId))
   }
   let admission: Awaited<ReturnType<typeof admitSessionUserTurn>> | undefined
   if (!collaboration) {
     try {
-      admission = await admitSessionUserTurn(sessionId, () =>
-        activeUserTurns.get(sessionId) === activeTurn && !activeTurn.cancelled)
+      admission = await admitSessionUserTurn(sessionId, canSend)
     } catch (error) {
-      if (activeUserTurns.get(sessionId) === activeTurn && !activeTurn.cancelled) {
+      if (ownsTurn() && !expired()) {
         releaseUserTurnWithoutResult(sessionId, activeTurn)
         sendMessage(ws, {
           type: 'error',
@@ -1603,16 +1643,12 @@ async function handleUserMessage(
     }
   }
   try {
-    if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+    if (!ownsTurn() || expired()) return
     activeTurn.admissionPending = false
     if (!collaboration) emitSessionTurnEvent({ type: 'user-input', sessionId })
 
     const initialRuntimeTransition = await waitForRuntimeTransitionBeforeUserTurn(ws, sessionId)
-    if (
-      !initialRuntimeTransition.ok ||
-      activeUserTurns.get(sessionId) !== activeTurn ||
-      activeTurn.cancelled
-    ) {
+    if (!ownsTurn() || expired() || !initialRuntimeTransition.ok) {
       releaseUserTurnWithoutResult(sessionId, activeTurn)
       return
     }
@@ -1624,7 +1660,7 @@ async function handleUserMessage(
     let titleState = sessionTitleState.get(sessionId)
     if (!titleState) {
       const { hasCustomTitle, hasExistingTranscript } = await readTitleStateMetadata(sessionId)
-      if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+      if (!ownsTurn() || expired()) return
       titleState = {
         userMessageCount: 0,
         hasCustomTitle,
@@ -1656,7 +1692,7 @@ async function handleUserMessage(
       await triggerTitleGeneration(ws, sessionId, 'user-message')
     }
 
-    if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+    if (!ownsTurn() || expired()) return
 
     // 启动 CLI 子进程（如果还没有）
     try {
@@ -1667,7 +1703,7 @@ async function handleUserMessage(
       }
       await ensureCliSessionStarted(ws, sessionId, 'user_message')
     } catch (err) {
-      if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+      if (!ownsTurn() || expired()) return
       const errMsg = err instanceof Error ? err.message : String(err)
       const code =
         err instanceof ConversationStartupError || err instanceof AntigravityError ? err.code : 'CLI_START_FAILED'
@@ -1694,11 +1730,7 @@ async function handleUserMessage(
     }
 
     const startupRuntimeTransition = await waitForRuntimeTransitionBeforeUserTurn(ws, sessionId)
-    if (
-      startupRuntimeTransition.ok &&
-      activeUserTurns.get(sessionId) === activeTurn &&
-      !activeTurn.cancelled
-    ) {
+    if (ownsTurn() && !expired() && startupRuntimeTransition.ok) {
       if (startupRuntimeTransition.waited) {
         sendMessage(ws, { type: 'status', state: 'thinking', verb: 'Thinking' })
       }
@@ -1741,7 +1773,7 @@ async function handleUserMessage(
     refreshDisconnectedTurnCleanupWatcher(sessionId)
 
     await waitForTeamRuntimeLeadReady(sessionId)
-    if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+    if (!ownsTurn() || expired()) return
     let prompt = content
     // Only a new, local, armed submission can start public index requests.
     // Never derive permission from pasted text, a replay or an attachment.
@@ -1755,9 +1787,8 @@ async function handleUserMessage(
     }
     const prepare = activeTurn.prepareContext
     if (prepare && !desktopSlashCommand) {
-      await prepare(activeTurn.expectedReplayUuid, () =>
-        activeUserTurns.get(sessionId) === activeTurn && !activeTurn.cancelled)
-      if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+      await prepare(activeTurn.expectedReplayUuid, canSend)
+      if (!ownsTurn() || expired()) return
     }
     activeTurn.sendStarted = true
     const sent = delivery
@@ -1782,8 +1813,7 @@ async function handleUserMessage(
       prompt,
       message.attachments,
       {
-        canSend: () =>
-          activeUserTurns.get(sessionId) === activeTurn && !activeTurn.cancelled,
+        canSend,
         messageUuid: activeTurn.expectedReplayUuid,
         onCommitted: () => {
           activeTurn.messageSent = true
@@ -1805,6 +1835,7 @@ async function handleUserMessage(
       return
     }
     if (!sent) {
+      if (expired()) return
       detachActiveTurnOutput()
       releaseUserTurnWithoutResult(sessionId, activeTurn)
       detachTitleOutput()
@@ -1953,7 +1984,7 @@ function sessionTurnConnection(
   }
 }
 
-export function stopSessionTurn(sessionId: string, options?: { paperRevoked?: true }): void {
+export function stopSessionTurn(sessionId: string, options?: { paperRevoked?: true; paperScope?: string }): void {
   handleStopGeneration(sessionTurnConnection(sessionId, { serverHost: '127.0.0.1', serverPort: 0 }), options)
 }
 
@@ -3891,12 +3922,13 @@ async function restartSessionWithRuntimeConfig(
 
 function handleStopGeneration(
   ws: SessionConnection,
-  options: { reapBackgroundTasks?: boolean; paperRevoked?: true } = {},
+  options: { reapBackgroundTasks?: boolean; paperRevoked?: true; paperScope?: string } = {},
 ) {
   const { sessionId } = ws.data
   // The owner can revoke first, or the user can stop the paired turn first.
   // Capture the outstanding approval cards before either signal clears them.
-  const paperApprovals = options.paperRevoked || isPaperSession(sessionId)
+  const paperScope = options.paperRevoked ? options.paperScope : paperLaunch(sessionId)?.paperScope
+  const paperApprovals = options.paperRevoked || paperScope
     ? conversationService.getPendingPermissionRequests(sessionId)
     : undefined
   if (isGitHubAgent(sessionId)) endGitHubTurn(sessionId)
@@ -4006,9 +4038,9 @@ function handleStopGeneration(
     const commands = sessionSlashCommands.get(sessionId)
     if (commands?.some(command => command.name === 'paper-library')) {
       sessionSlashCommands.set(sessionId, commands.filter(command => command.name !== 'paper-library'))
-      // A normal slash_commands notification re-fetches the entire list.
-      sendToSession(sessionId, { type: 'system_notification', subtype: 'paper_library_revoked' })
     }
+    // A grant can end before command discovery or even the first CLI launch.
+    notifyPaperRevoked(sessionId, paperScope)
     pendingInterruptedTurnResults.delete(sessionId)
     conversationService.stopSession(sessionId, { keepTeamWorkers: true })
     endReplacedCliRun(sessionId)

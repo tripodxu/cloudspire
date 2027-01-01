@@ -39,7 +39,7 @@ export type PermissionMode =
 export type ClientMessage =
   | { type: 'prewarm_session' }
   | { type: 'sync_state' }
-  | { type: 'user_message'; content: string; researchDiscovery?: true; attachments?: AttachmentRef[]; sessionReferences?: { sessionId: string }[]; powerActivityLeaseId?: string }
+  | { type: 'user_message'; content: string; paperScope?: string; researchDiscovery?: true; attachments?: AttachmentRef[]; sessionReferences?: { sessionId: string }[]; powerActivityLeaseId?: string }
   | {
       type: 'permission_response'
       requestId: string
@@ -174,7 +174,7 @@ export type ServerMessage =
   | { type: 'streaming_fallback'; cause: StreamingFallbackCause }
   | { type: 'error'; message: string; code: string; retryable?: boolean; businessErrorCode?: string; transcriptMessageId?: string; permissionRequestId?: string; scope?: 'permission_mode' }
   | { type: 'background_task_stop_failed'; taskId: string; message: string }
-  | { type: 'system_notification'; subtype: string; message?: string; data?: unknown }
+  | { type: 'system_notification'; subtype: string; message?: string; data?: unknown; paperScope?: string }
   | { type: 'pong' }
   | { type: 'team_update'; teamName: string; members: TeamMemberStatus[]; incarnationId?: string; leadSessionId?: string; createdAt?: number }
   | { type: 'team_plan_updated'; teamName: string; sessionId: string; planId: string; incarnationId: string; revision: number; state: string }
