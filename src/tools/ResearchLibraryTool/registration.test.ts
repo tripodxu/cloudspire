@@ -84,6 +84,7 @@ test('the real tool pool, skills, workflows and model transport expose papers on
         expect(skill.allowedTools).toEqual([])
         const blocks = await skill.getPromptForCommand('Compare methods', {} as never)
         expect(JSON.stringify(blocks)).toContain('Compare methods')
+        expect(JSON.stringify(blocks)).toContain('textComparison')
       }
       const workflows = getBundledWorkflows().map(w => w.name)
       expect(workflows.includes('deep-research')).toBe(true)

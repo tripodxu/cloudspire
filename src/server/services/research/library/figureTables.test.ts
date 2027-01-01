@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { printedRows, printedUnit } from './figureTables.js'
 import type { PaperUnit } from './pdf.js'
+import { differingTableValues } from './tableComparison.js'
 
 function line(y: number, parts: [number, string, number][], separator = ' '): PaperUnit {
   let text = ''
@@ -39,6 +40,54 @@ test('wrapped captions and a spaced single-tier header retain exact run and cell
   expect(printedUnit(headings[1]!, values[1]!).unit).toMatchObject({ start: 3, end: 4 })
   for (const row of rows) {
     for (const c of [...row.values, ...row.headings]) expect(c.unit.text.slice(c.start, c.end)).toBe(c.text)
+  }
+})
+
+test('compare two explicit printed measurements across a line wrap without picking a winner', () => {
+  const rows = printedRows(readings(), 0)
+  const reference = line(150, [[30, '见表 2，在271.6 K时为85%；在270.4 K时为', 160]])
+  const other = line(162, [[30, '89.2％，见下文。', 90]])
+  const result = differingTableValues(rows, [reference, other], 0)
+  expect(result?.size).toBe(1)
+  const { condition, value } = result!.get(rows[1]!)!
+  expect(condition.unit).toBe(reference)
+  expect(value.unit).toBe(other)
+  expect(reference.text.slice(condition.start, condition.end)).toBe('270.4 K')
+  expect(other.text.slice(value.start, value.end)).toBe('89.2％')
+  expect(rows[1]!.values[1]!.text).toBe('91 %')
+  for (const changed of [
+    { ...other, method: 'ocr' as const }, { ...other, page: 2 }, { ...other, section: 'methods' as const },
+    { ...other, boxes: [] }, line(162, [[320, other.text, 90]]), line(184, [[30, other.text, 90]]),
+    line(162, [[30, 'See Table 4 for 89.2 %.', 160]]),
+  ]) {
+    expect(differingTableValues(rows, [reference, changed], 0)).toBeUndefined()
+  }
+})
+
+test('reject uncertain, unmatched, duplicate or rounded pairs even next to a valid row', () => {
+  const rows = printedRows(readings(), 0)
+  function compare(text: string, input = rows) {
+    return differingTableValues(input, [line(150, [[30, 'See Table 2. ' + text, 250]])], 0)
+  }
+  const known = 'At 271.6 K we measured 85 %. '
+  const different = 'At 270.4 K the rate was 87 %.'
+  expect(compare(known + different)?.size).toBe(1)
+  expect(compare(different)).toBeUndefined()
+  expect(compare(known + different, [rows[0]!, rows[1]!, rows[1]!])).toBeUndefined()
+  for (const text of [
+    'At 270.4 K the rate was 90.5 %.', 'At 270.4 K the rate was 91.4 %.',
+    'At 270.4 K the rate was 87 ‰.', 'At 270.4 °C the rate was 87 %.',
+    'At 270.4 K the rate was 87.', 'At 270.4 K the rate was 87 % per day.',
+    'At 270.4 K the rate was below 87 %.', 'At 270.4 K we found about 87 %.',
+    'At 270.4 K the rate was 87 % ± 4 %.', 'At 270.4 K the rate was 87–89 %.',
+    'At 270.4 K the rate was 7.2e+1 %.', 'At 270.4 K the rate was < 87 %.',
+    'At 270.4 K under scenario 2 the rate was 87 %.', 'At 270.4 K. A different season had 87 %.',
+    'At 270.4 K the 95 % CI covered 87 %.', 'At 270.4 K s−1 the rate was 87 %.',
+    'At 270.4 K the rate was 87,6 %.', 'At 270.4 K the rate was 87 %–92 %.',
+    different + ' Again at 270.4 K we found 91 %.', 'At 270.4 K or 271.6 K we measured 87 %.',
+    'At 270.4 K, Table 7 indicates 87 %.',
+  ]) {
+    expect(compare(known + text), text).toBeUndefined()
   }
 })
 

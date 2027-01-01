@@ -303,6 +303,47 @@ test('discovery pages the authorized sources and never inflates coverage from al
   expect(last).not.toHaveProperty('next')
 })
 
+test('a competing value cited in prose and the original table cell can both be reopened', async () => {
+  using l = library()
+  const table = ['Table 3. Forecast error', 'Lead (h)\tBias (K)', '6\t1.25', '9\t1.75']
+  const prose = ['As shown in Table 3, at 6 h bias was 1.25 K; at 9 h it was', '1.59 K during the dry season.']
+  const sourceIds = l.pick(await l.add('study', '10.1234/bias', createSyntheticPdf([table, prose])))
+  const search = async (term: string) => {
+    const result = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds, queries: [term] }))
+    if (!('figures' in result)) throw Error('Expected table results')
+    return result.figures
+  }
+  const rows = await search('Table 3')
+  expect(rows).toMatchObject([
+    { evidence: 'printed-row' },
+    { evidence: 'review', reason: 'text-value-difference', columns: [
+      { value: { quote: '9', page: 1 } }, { value: { quote: '1.75', page: 1 } },
+    ], textComparison: { condition: { quote: '9 h', page: 2 }, value: { quote: '1.59 K', page: 2 } } },
+  ])
+  const row = rows[1]!
+  const { condition, value } = row.textComparison!
+  for (const entry of [condition, value, row.columns![0]!.value, row.columns![1]!.value]) {
+    expect(await resolveWithAnchor(l.op, entry.ref)).toMatchObject({
+      status: 'verified', quote: entry.quote, anchor: { page: entry.page, paragraph: entry.paragraph },
+    })
+  }
+  expect(await search('1.59 K')).toEqual([row])
+})
+
+test('a duplicated label or a second reference never joins competing values by proximity', async () => {
+  using l = library()
+  const table = ['Table 3. Forecast error', 'Lead (h)\tBias (K)', '6\t1.25', '9\t1.75']
+  const prose = ['See Table 3. The bias at 6 h was 1.25 K and at 9 h it was 1.59 K.']
+  const sourceIds = l.pick(
+    await l.add('duplicate', '10.1234/duplicate', createSyntheticPdf([table, [...prose, ...table]])),
+    await l.add('reused', '10.1234/reused', createSyntheticPdf([table, [...prose, 'See also Table 3 for the other season.']])),
+  )
+  const result = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds, queries: ['Table 3'] }))
+  if (!('figures' in result)) throw Error('Expected table results')
+  expect(result.figures).toHaveLength(6)
+  expect(result.figures.every(row => !row.textComparison)).toBe(true)
+})
+
 test('figures balance works, resolve signed cells and units in both PDF layouts, and resume without skipping rows', async () => {
   using l = library()
   const table = ['Table 2. Daily anomalies', 'Station\tRain [mm/day]', 'North\t−2.3', 'South\t+4.5']

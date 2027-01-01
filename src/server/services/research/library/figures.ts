@@ -6,6 +6,7 @@ import { fingerprint } from './model.js'
 import type { PaperUnit } from './pdf.js'
 import { type PaperAccess, recognitionScore, resultPage, selected } from './reading.js'
 import { originalBytes } from './source.js'
+import { differingTableValues, type TextComparison } from './tableComparison.js'
 import { fullTextProjection, originalRange, searchableText } from './textMatch.js'
 
 const excerptChars = 1536
@@ -13,7 +14,7 @@ type Request = Extract<PaperToolRequest, { action: 'figures' }>
 type Located = { unit: PaperUnit; label: Label; panelText?: Span; shared?: string }
 type Candidate = Located & {
   sourceId: string; revision: string; workId: string; mentions: PaperUnit[]
-  queries: number[]; row?: TableRow; reason?: string; truncated: boolean; continuations: Span[]
+  queries: number[]; row?: TableRow; textComparison?: TextComparison; reason?: string; truncated: boolean; continuations: Span[]
 }
 
 // Keep an unbroken caption as the authoritative context. A numbered panel
@@ -66,7 +67,7 @@ function candidates(
 ) {
   const captions: Array<Located & { rows: TableRow[]; reason?: string }> = []
   const counts = new Map<string, number>()
-  const context = new Map<string, PaperUnit[]>()
+  const context = new Map<string, number[]>()
   for (const [index, unit] of units.entries()) {
     if (unit.section === 'references') continue
     const found = labels(unit.text)
@@ -97,7 +98,7 @@ function candidates(
       }
     } else if (found.length === 1 && !failed.has(unit.page)) {
       const refs = context.get(id) ?? []
-      refs.push(unit)
+      refs.push(index)
       context.set(id, refs)
     }
   }
@@ -107,8 +108,9 @@ function candidates(
     const id = key(label)
     // No positional joins to neighboring prose. Require one explicit
     // reference and one target in this exact revision, including the panel.
+    const references = context.get(id) ?? []
     const near = counts.get(id) === 1 && reason !== 'uncertain-label'
-      ? (context.get(id) ?? []).filter(other => Math.abs(unit.page - other.page) <= 1) : []
+      ? references.map(i => units[i]!).filter(other => Math.abs(unit.page - other.page) <= 1) : []
     const scored = near.map(other => {
       const view = searchableText(other.text)
       const terms = phrases.filter(term => typeof term === 'string' && term && view.includes(term))
@@ -135,12 +137,18 @@ function candidates(
       }
     }
     const common = phrases.map(term => matches(term, label, caption))
+    const differences = rows.length && !truncated && !reason && references.length === 1 && near.length === 1
+      ? differingTableValues(rows, units, references[0]!) : undefined
     for (const row of rows.length ? rows : [undefined]) {
+      const textComparison = row && differences?.get(row)
+      const reported = textComparison?.value
       const cells = row && phrases.length ? [...row.headings, ...row.values].map(c => searchableText(c.text)).join('\n') : ''
-      const queries = phrases.flatMap((query, i) => common[i] || matches(query, label, cells) ? [i + 1] : [])
+      const search = reported ? cells + '\n' + searchableText(reported.unit.text.slice(reported.start, reported.end)) : cells
+      const queries = phrases.flatMap((query, i) => common[i] || matches(query, label, search) ? [i + 1] : [])
       if (phrases.length && !queries.length) continue
       items.push({ ...source, unit, label, panelText, mentions, row, queries, truncated, continuations,
-        reason: reason ?? (counts.get(id)! > 1 ? 'duplicate-label' : undefined) })
+        textComparison,
+        reason: reason ?? (counts.get(id)! > 1 ? 'duplicate-label' : textComparison ? 'text-value-difference' : undefined) })
     }
   }
   return items
@@ -172,6 +180,9 @@ function present(scopeId: string, candidate: Candidate) {
     label: anchor({ unit, start: label.start, end: label.end }), caption: excerpt(unit),
     ...(candidate.panelText && { panelText: anchor(candidate.panelText) }),
     mentions: mentions.map(excerpt), ...(columns && { columns }), truncated,
+    ...(candidate.textComparison && { textComparison: {
+      condition: anchor(candidate.textComparison.condition), value: anchor(candidate.textComparison.value),
+    } }),
     ...(candidate.continuations.length && { continuations: candidate.continuations.map(anchor) }),
   }
 }
