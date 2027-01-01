@@ -205,6 +205,39 @@ function interruptedPapers(options: {
   return { result, complete, finding, gap, uncertain }
 }
 
+test('a cut-off report can recover reviewed plain text locations without claiming a verified paper', () => {
+  const text = 'Private study title\r\nMethods\r\nOnly private stations\r\nwith continuous records.\r\nResults'
+  const source = (body: string) => pair('paper', 'mcp__study__read', {}, JSON.stringify({
+    name: 'confidential.txt', sha256: createHash('sha256').update(body).digest('hex'), offset: 0, next: null, text: body,
+  }))
+  for (const purpose of ['literature', 'analysis']) {
+    const rows = [{ ...user, message: { content: '核对原件。' } }] as Message[]
+    const plan = { action: 'plan', purpose, objectives: [
+      { id: 'a', question: 'What is included?', test: 'Check the source.', alternative: 'Read only the abstract.' },
+    ] }
+    rows.push(...pair('plan', 'ResearchStudy', plan, JSON.stringify(runStudyAction(studyInput.parse(plan), rows))) as Message[])
+    rows.push(...source(text) as Message[])
+    const id = collectStudyReceipts(rows).receipts.at(-1)!.id
+    const review = { action: 'review', assessments: [{ id: 'a', verdict: 'inconclusive',
+      claim: 'A private assertion.', limitation: 'Missing external validation.',
+      basis: { id, quote: 'Only private stations\r\nwith continuous records.' },
+    }] }
+    const result = runStudyAction(studyInput.parse(review), rows)
+    expect(result).toMatchObject({ status: 'partial', assessments: [{ links: [{ via: 'excerpt' }] }] })
+    const complete = (reply: object) =>
+      [...rows, ...pair('check', 'ResearchStudy', review, JSON.stringify(reply))] as Message[]
+    const report = interruptedStudyReport(complete(result))
+    expect(report).toContain('摘录 · 来源 1 L3–4')
+    expect(report).toContain('证据不足')
+    expect(report).not.toMatch(/private|methods|confidential|continuous|[a-f0-9]{12}/i)
+    const forged = structuredClone(result)
+    const location = (forged.assessments as { links: { start: number }[] }[])[0]!.links[0]!
+    location.start++
+    expect(interruptedStudyReport(complete(forged))).toBeUndefined()
+    expect(interruptedStudyReport([...complete(result), ...read] as Message[])).toBeUndefined()
+  }
+})
+
 test('a separate partial report recovers grounded values and scope in plan order without echoing untrusted prose', () => {
   for (const repair of [false, true]) {
     const rows = interruptedPapers({ repair, values: true }).complete()

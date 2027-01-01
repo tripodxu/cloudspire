@@ -6,7 +6,7 @@ import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { paperFacts } from './paperScope.js'
 import { partialReportTitles } from './reportNotes.js'
 import { measurementDimension } from './measurements.js'
-import { studySources, type StudySources } from './sources.js'
+import { passageLines, studySources, type StudySources, usable } from './sources.js'
 
 type History = ReturnType<typeof collectStudyReceipts>
 
@@ -256,8 +256,16 @@ function checkedReport(rows: readonly Message[]) {
     if (link.via === 'excerpt' && link.paper === 'located' && link.section === 'abstract') return label.lead
     if (link.via === 'program' && link.outputLine) return label.program + ' L' + link.outputLine
     const source = documents.get(link.id)
-    if (link.via === 'excerpt' && !link.paper && source && lineRange(link)) {
-      return label.excerpt + ' · ' + label.source + ' ' + source + ' ' + lineRange(link)
+    if (link.via === 'excerpt' && !link.paper && source) {
+      // Raw excerpts store offsets, not bibliographic proof. Only the replay
+      // above may supply them. Never reopen a path or quote the rejected text.
+      const original = sources.get(link.id)
+      const { start, end } = link
+      if (!original?.complete || !usable(original) || start === undefined || end === undefined ||
+          start < 0 || end <= start || end > original.text.length) return
+      const location = lineRange(passageLines(original.text, start, end))
+      if (!location) return
+      return label.excerpt + ' · ' + label.source + ' ' + source + ' ' + location
     }
   }
 

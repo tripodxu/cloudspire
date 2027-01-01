@@ -8,7 +8,7 @@ import { baseStudyInput, openingStudyInput, runStudyAction, studyInvocation } fr
 
 const planning = `Fill fields yourself. Reserve review and answer turns, plus write and readback for requested files. A plan grants no permission.
 Use the requested language or the user's language for question, alternative, test, hypothesis, counterexample, claim and limitation. 中文提问默认用中文。 Preserve original titles, exact quotes, identifiers, code, units, keys and enums.
-After brief inventory plan once. Group checks of each falsifiable prediction under a stable objective id. Use literature even for numbers reported in papers. Use analysis for your own tests. Set matchFields for physical agreement or skill, not raw summaries. Justify any predeclared criterion and test on two independent cases. For event skill predeclare threshold and CSI or ETS, baseline and unique keys. Hold validation out of tuning. Compare on the same cases before replication.`
+After brief inventory plan once. Group checks of each falsifiable prediction under a stable objective id. Use literature for claims, methods or arithmetic checked against published text alone. Use analysis to test data or run code. Each plan needs 1..8 objectives with a question, alternative and test of at least two characters each. Set matchFields for physical agreement or skill, not raw summaries. Justify any predeclared criterion and test on two independent cases. For event skill predeclare threshold and CSI or ETS, baseline and unique keys. Hold validation out of tuning. Compare on the same cases before replication.`
 
 const guidance = `${planning}
 Shared field instructions apply to both comparison sides and all review links.

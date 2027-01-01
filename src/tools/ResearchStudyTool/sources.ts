@@ -706,6 +706,12 @@ export function bodyPassage(text: string, quote: string) {
 }
 
 // Coordinates refer to the decoded receipt, never to inferred PDF pages.
+// Receipt offsets are UTF-16 indices into the complete original. Derive
+// display locations from that exact text, preserving CRLF as one break.
+export function passageLines(text: string, start: number, end: number) {
+  return { line: receiptPoint(text, start).line, endLine: receiptPoint(text, end - 1).line }
+}
+
 function receiptPoint(text: string, offset: number) {
   let line = 1, first = 0
   for (const br of text.matchAll(/\r\n?|\n/g)) {
@@ -927,5 +933,5 @@ function auditSingle(link: EvidenceLink, sources: StudySources): LinkResult {
   const located = locatePaper(link.paper, item.text, start, end)
   if ('code' in located) return located
   return { id: item.id, start, end, paper: 'located', ...located,
-    line: receiptPoint(item.text, start).line, endLine: receiptPoint(item.text, end - 1).line }
+    ...passageLines(item.text, start, end) }
 }

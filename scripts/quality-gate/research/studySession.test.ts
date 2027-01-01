@@ -1198,6 +1198,62 @@ test('a hard deadline can preserve a verified paper receipt without answering or
   }
 }, 30_000)
 
+test('a length stop after an excerpt repair delivers verified locations separately and still fails the run', async () => {
+  const f = fixture()
+  const quote = 'Observations were aggregated by local day.'
+  const context = 'One season of data was included.'
+  let count = 0
+  let ticket: string | undefined
+  const mock = startMockLlmServer((request): MockReply => {
+    const call = (key: string, input: Record<string, unknown>, name = 'ResearchStudy'): MockReply => ({
+      kind: 'message', stopReason: 'tool_use', content: [{ type: 'tool_use', name, id: 'toolu_study_' + key, input }],
+    })
+    count++
+    if (count === 1) return call('plan', { action: 'plan', purpose: 'literature', objectives: [
+      { id: 'period', question: 'Which interval?', test: 'Verify the method', alternative: 'Calendar dates differ' },
+    ] })
+    if (count === 2) return call('read', { name: 'input/method.txt' }, 'mcp__study__read')
+    if (count === 3) return call('inspect', { action: 'inspect' })
+    const claim = 'One study used local days.'
+    if (count === 4) {
+      const id = studyStep(request, 'inspect')?.data?.receipts?.find((row: { kind: string }) => row.kind === 'read')?.id
+      return call('duplicate', { action: 'review', assessments: [
+        { id: 'period', verdict: 'supported', claim, basis: { id, quote }, check: { id, quote: context } },
+      ] })
+    }
+    if (count === 5) {
+      ticket = studyStep(request, 'duplicate')?.data?.repair?.id
+      return call('correct', { action: 'review', resume: ticket, assessments: [
+        { id: 'period', verdict: 'inconclusive', claim, reuse: 'basis', limitation: 'Only one season is reported.' },
+      ] })
+    }
+    return interruptedReply(count === 6 ? 'thinking' : 'text')
+  })
+  try {
+    writeFileSync(f.question, '复核文献中的观测时段，给出原文依据。')
+    writeFileSync(join(f.source, 'method.txt'),
+      ['Seasonal variability in surface observations', 'T. Reader', '2021', 'doi: 10.1234/private', 'Methods',
+        context, quote].join('\n'))
+    const record = await runStudy(parseStudyArgs([...f.args, '--allow-live', '--max-turns', '7']), async () => ({
+      model: 'mock-model', close() {},
+      send: (body, signal) => fetch(mock.url + '/v1/messages', {
+        method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+      }),
+    }))
+    expect(ticket).toMatch(/^[a-f0-9]{24}$/)
+    expect(count).toBe(7)
+    expect(record).toMatchObject({ status: 'failed', truncatedReplies: [6, 7], partialReportSource: 'cli',
+      evidence: { reviewStatus: 'partial', failedCalls: 0 } })
+    expect(readFileSync(join(f.out, 'answer.md'), 'utf8')).toBe('')
+    const report = readFileSync(join(f.out, 'partial-report.md'), 'utf8')
+    expect(report).toContain('摘录 · 来源 1 L7')
+    expect(report).not.toMatch(/Unfinished|local day|method\.txt|private|[a-f0-9]{24}/i)
+  } finally {
+    await mock.stop()
+    f.cleanup()
+  }
+}, 30_000)
+
 test('real CLI can recover an interrupted literature review before the reserved report turn', async () => {
   const f = fixture()
   const turns: string[] = []

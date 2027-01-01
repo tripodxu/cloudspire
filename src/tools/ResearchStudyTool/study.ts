@@ -37,7 +37,7 @@ const criterion = z.strictObject({
 }).describe('Analysis only. Register a quantitative prediction on a computed outcome before testing. Both cases must use this exact metric and cutoff. Omit for open exploration and event skill.')
 const plan = z.strictObject({
   action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
-    .describe('literature: assess published evidence. analysis: run tests on data. design: propose a protocol.'),
+    .describe('literature: verify published evidence, including arithmetic from reported figures alone. analysis: test data or run an experiment. design: propose a protocol.'),
   deliverable: z.enum(['program', 'document', 'data', 'figure']).optional()
     .describe('Only if the user requested a file, identify the primary output. Omit for chat or read-only work.'),
   objectives: z.array(z.strictObject({

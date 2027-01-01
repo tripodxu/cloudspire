@@ -41,6 +41,23 @@ test('missing observations cannot turn a requested empirical investigation into 
   }
 })
 
+test('arithmetic confined to published evidence stays distinct from a new test on data', () => {
+  for (const question of [
+    '只读原论文，复核文中表格给出的比例和取整方式。',
+    'Recalculate a reported fraction from the paper alone. Cite the passage and its limitations.',
+  ]) {
+    const rows = request(question)
+    const hint = JSON.stringify(withStudyPlanning(rows, 6).at(-1))
+    expect(hint).toContain('purpose=literature')
+    expect(hint).not.toContain('purpose=analysis')
+    expect(runStudyAction(plan('literature'), rows).status).toBe('planned')
+  }
+  const mixed = request('先核对论文，再用原始观测数据计算误差。')
+  const hint = JSON.stringify(withStudyPlanning(mixed, 6).at(-1))
+  expect(hint).toContain('purpose=analysis')
+  expect(hint).not.toContain('purpose=literature')
+})
+
 test('advice, code, staged approval and later restrictions keep the user in control of execution', () => {
   for (const rows of [
     request('怎样用观测数据检验降水趋势？'),

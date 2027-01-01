@@ -422,7 +422,8 @@ export function withStudyPlanning(rows: Message[], remaining?: number, recoverin
     measured && 'Complete table receipt ' + measured.id + '. After planning use this source for the requested calculation. For a time series separate objects with series.where and verify original rows. A read alone is not a computation.',
     recovering && 'Reduce scope after the cutoff. Do not reconstruct the interrupted reasoning or a partial tool call.',
     'For a study, use the supplied context as an initial inventory. Show the user one compact plan with ResearchStudy action=plan now, before further exploration. Give each objective a falsifiable question, a competing alternative and a feasible test.',
-    empirical && analysisGoal,
+    empirical ? analysisGoal :
+      'If checking methods or arithmetic from published text alone, choose purpose=literature. Distinguish reported values from a new test on data.',
     researchLanguageInstruction(researchLanguage(question, 'en')).trim(),
     'For a requested file set deliverable on the plan. Save a minimal working version early. Keep separate turns for readback, review and reporting. No new permissions.',
     remaining && String(remaining) + ' model turns remain including this one.',
