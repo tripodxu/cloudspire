@@ -147,14 +147,67 @@ describe('local comparison of complete forecast files', () => {
     ]) expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'blocked' })
   })
 
+  it('checks named dates against the right source clock without using the device timezone', () => {
+    const result = compareForecastFiles(all)
+    for (const q of [
+      '共同站点的 10 米风速', '2025年7月18日的风速预报误差', '7月18日风速',
+      '有效时间 2025-07-18T16:00Z', '有效时间 2025-07-18T16Z', '20250718 16 UTC 的风速',
+      '2025年7月18日 04Z 起报，2025071816Z 有效', '有效时间 2025-07-19T00:00+08:00',
+      '起报 2025-07-18T04:00Z，截止 2025-07-18T10:00Z，有效 2025-07-18T16:00Z',
+      '2025-07-18T04:00Z 起报 2025-07-18T16:00Z 有效',
+      'issued at 2025-07-18T04:00Z, valid at 2025-07-18T16:00Z',
+      'wind speed on 18 July 2025', 'wind speed on July 18, 2025',
+    ]) expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'scored' })
+    for (const q of [
+      '2025-07-18 14Z 风速', 'valid at 2025-07-18T00Z', '20250717 16 UTC', '有效时刻 2025071812Z',
+      '比较12Z起报的风速预报', '2024年7月18日 16UTC', '有效时间 20250718T12:00Z',
+      '2020年7月18日两套风速预报', '2027年8月的风速', '2027年的风速', '7月19日风速',
+      '2025-02-30', '2025-07-19', '2025-07-18T10:00Z', '2025-07-18T16:00+08:00',
+      '风速预报起报 2025-07-18T10:00Z', '截止 2025-07-18T04:00Z',
+      '2025-07-18T16:00Z 起报', '2025-07-18T04:00Z 至 2025-07-18T16:00Z 的平均风速',
+      '2023-01-01和2025-07-18的误差', '2025年7月18日至19日', '2024年至2025年的风速',
+      'Compare both forecasts for February 2021', 'wind speed on July 17, 2025',
+      'wind speed on 18 August 2025', 'wind speed in 2024', 'valid at 2025-07-18T16:00',
+      '2025年7月全月的风速预报', 'valid at 2025-07-18T16:00UTC+8', '风速预报 2025-07-18T16:00Z 至次日',
+      '2024到2025年风速', '2025年7月风速日均值', '发布时间 2025-07-18T04:00Z',
+      '2025-07-18T16:00Z 到报', 'forecasts available at 2025-07-18T16:00Z',
+    ]) expect(checkForecastQuestion(result, q), q).toEqual({ status: 'blocked', reason: 'timing' })
+  })
+
+  it('does not confuse a four-digit level or a duration with a calendar year', () => {
+    const elevated = compareForecastFiles(all.map(f => edit(f, '10 m', '2000 m')))
+    expect(checkForecastQuestion(elevated, '2000 m wind speed')).toMatchObject({ status: 'scored' })
+  })
+
+  it('does not substitute the full network score for a specified station', () => {
+    const result = compareForecastFiles(all)
+    for (const q of [
+      '在共同站点上的风速', '观测站风速', '全部站点', '在气象站的风速', '站点风速评分', '统一站点风速预报误差', '比较两个模型在相同站点上的误差',
+      'wind speed at the common stations', 'wind speed from the weather stations',
+      '比较两套站点风速预报', '比较两种站点风速预报', '站点 12 小时时效的风速预报',
+      '同站风速预报', '10 m station wind speed', 'station RMSE at 12 hours',
+      '比较两套站点2025年7月18日风速预报', '共同站点 T+12 的风速误差', 'station Wind Speed forecasts',
+    ]) expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'scored' })
+    for (const q of [
+      '站点 XY01 的风速', '北京站点风速', '北京气象站的风速', '在 008 站的误差',
+      '站号 008', 'station XY01', 'at XY01 station', 'at station 008', 'for stations 008 and 015',
+      'at station Denver', 'from station "Boston"', '仅比较站点“甲”的风速', 'station: abc', 'site Denver',
+      'station xy01', 'XY01站气温', '在南京站的风速', 'at Bristol station', '站点编号 002',
+    ]) expect(checkForecastQuestion(result, q), q).toEqual({ status: 'blocked', reason: 'support' })
+  })
+
   it('requires matching explicit interval boundaries and never treats accumulated amounts as instant samples', () => {
     const totals = all.map(f => edit(edit(edit(f, 'wind_speed', 'precipitation_amount'), 'm/s', 'mm'), 'instant', 'accumulation'))
     const window = totals.map(f => add(f, 'window_start', '2025-07-18T12:00Z'))
     expect(compareForecastFiles(window)).toMatchObject({ status: 'scored', statistic: 'accumulation', windowStart: '2025-07-18T12:00Z' })
     const result = compareForecastFiles(window)
-    for (const q of ['12h 时效的 4 小时累计降水', '4-hour accumulated precipitation at 12-hour lead', '累计 240 分钟降水'])
+    for (const q of ['12h 时效的 4 小时累计降水', '4-hour accumulated precipitation at 12-hour lead', '累计 240 分钟降水',
+      '2025-07-18T12:00Z 至 2025-07-18T16:00Z 累计降水',
+      'from 2025-07-18T12:00Z to 2025-07-19T00:00+08:00 accumulated precipitation'])
       expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'scored' })
-    for (const q of ['4 小时时效的降水', '12 小时累计降水', '6 h accumulated precipitation', '瞬时降水', '平均降水'])
+    for (const q of ['4 小时时效的降水', '12 小时累计降水', '6 h accumulated precipitation', '瞬时降水', '平均降水',
+      '2025-07-18T04:00Z 至 2025-07-18T16:00Z 累计降水',
+      'from 2025-07-18T12:00Z to 2025-07-18T15:00Z accumulated precipitation'])
       expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'blocked', reason: 'timing' })
     for (const group of [totals, window.map((f, i) => i ? f : edit(f, 'T12:00Z', 'T11:00Z')),
       window.map(f => edit(f, 'accumulation', 'mean')),

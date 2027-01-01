@@ -121,6 +121,23 @@ it('an event qualifier restricts even correctly named measurements and leaves in
   })
 })
 
+it('revalidates the requested date and station scope when the three file versions have not changed', async () => {
+  expect((await submit(true, '2024年9月11日的气温'))?.folderReview?.forecast).toMatchObject({ status: 'scored' })
+  expect((await submit(true, '2024年10月的气温'))?.folderReview).toMatchObject({
+    forecast: { status: 'blocked', reason: 'timing' }, citations: [{ status: 'conflict' }],
+  })
+  expect(table).toHaveBeenCalledTimes(3)
+  const screenView = render(<ResearchResponse sessionId={id} />)
+  expect(screenView.container).toHaveTextContent('检验时段')
+  expect(screenView.container).not.toHaveTextContent('RMSE')
+  screenView.unmount()
+  expect((await submit(true, '2024-09-11T12:00Z 的气温'))?.folderReview?.forecast).toMatchObject({ status: 'scored' })
+  const reads = table.mock.calls.length
+  expect((await submit(true, '站点 XY01 的气温'))?.folderReview?.forecast).toEqual({ status: 'blocked', reason: 'support' })
+  expect(table).toHaveBeenCalledTimes(reads)
+  expect(preview).toHaveBeenCalledTimes(2)
+})
+
 it('replaces the previous calculation but keeps independently revalidated citations across explicit checks', async () => {
   const old = (await submit())?.folderReview
   expect(old?.forecast).toMatchObject({ status: 'scored', triple: { statistics: { mseSkill: -0.5 } } })

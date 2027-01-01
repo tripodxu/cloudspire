@@ -15,12 +15,14 @@ export const exactStamp = /\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d{2}(?:\.\d{1,3})?)?(?:
 const pointLabel = /\d{4}-\d{1,2}-\d{1,2}(?:[T ]\d{1,2}:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?)?/iu
 const arithmetic = /[减減加乘]|除以|相除|之[差和比积積]|的和|[差比]值|模[长長]|方位角|[来來去]向|[东東北]向分量|[−×÷*^]|\s[-+/]\s|[\p{L}_]\s*\+\s*[\p{L}_]|\b(?:difference|subtract|minus|sum|plus|ratio|divide[ds]?|product|times|multiplied|multiply|magnitude|norm|bearing|azimuth|direction|hypot)\b/iu
 
-export function requestsPoint(text: string) {
+export function requestsPoint(text: string, scope: 'table' | 'forecasts' = 'table') {
   const stamp = pointLabel.exec(text) ?? /(?:同一[时時]刻|\bsame (?:time|instant)\b|\d{1,2}:\d\d(?::\d\d)?)/iu.exec(text)
   if (!stamp || date.test(text.slice(stamp.index + stamp[0].length))) return false
   // A sign inside the zone or a date separator is never a data operator.
   const rest = text.slice(0, stamp.index) + ' ' + text.slice(stamp.index + stamp[0].length)
-  return arithmetic.test(rest) || (!/(?:截至|截止|\bend(?:ing)?\b|終了|종료)/iu.test(rest) &&
+  // A dated score of two forecasts is still a whole-sample comparison.
+  // Keep literal arithmetic in the point reader, including in a mixed request.
+  return arithmetic.test(rest) || (scope === 'table' && !/(?:截至|截止|\bend(?:ing)?\b|終了|종료)/iu.test(rest) &&
     /比[较較]|[对對]比|平均|均值|[误誤]差|\b(?:compare|average|mean|mae|rmse)\b/iu.test(rest))
 }
 

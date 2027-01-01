@@ -755,7 +755,7 @@ export function folderCheckScope(question: string) {
     .replace(/(?:不要|禁止|勿)(?:[联聯][网網](?:或|和|[并並])?)?(?:修改|[写寫]入)(?:任何)?文件/gu, ' ')))
   if (folderCommand(text) || folderDenial.test(text) || negative.test(text) || declineData.test(text) ||
       metricExplanation.test(text) || headerSubject.test(text) || hasPathMarker(text) || fileMention.test(text) ||
-      requestsQuality(text) || requestsPoint(text) || repositorySubject.test(text) || codeResource.test(text) ||
+      requestsQuality(text) || repositorySubject.test(text) || codeResource.test(text) ||
       withoutWebLinks(text) !== text || datasetFile.test(text) ||
       /[只仅僅]|[排去剔]除|[过過][滤濾]|忽略|跳[过過]|限定|[筛篩][选選]|列出|清[单單]|[设設][计計]|[计計][划劃]|[拟擬]定|[发發][给給]|即可|[阈閾]值/u.test(text) ||
       /(?:[头頭前后後第]\s*[一二三四五六七八九十百千万两兩\d]+|[每逐])\s*[个個行列日月年站]|限\s*\d|[选選](?:择|擇|取)|站[号號]\s*(?:[为為:=：]|\w)|[截裁]取|(?:按|指定)[区區]域/u.test(text) ||
@@ -765,6 +765,7 @@ export function folderCheckScope(question: string) {
   const forecast = /[预預][报報测測]|\b(?:forecasts?|predictions?)\b/iu.test(text) &&
     /[两兩]|[二2]\s*[种種套份个個组組张張款项項]|基[准準线線]|[对對]照|\b(?:two|both|baseline|control)\b/iu.test(text) &&
     /[比对對][较較比]|[复復複]核|[计計]算|[检檢验驗][验驗证證]|更[准準]|改善|改[进進]|\b(?:compare|compute|calculate|evaluate|verify|assess|outperform\w*)\b/iu.test(text)
+  if (requestsPoint(text, forecast ? 'forecasts' : 'table')) return
   if (forecast || citations) return { forecast, citations }
 }
 

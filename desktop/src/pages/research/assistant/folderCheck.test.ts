@@ -19,6 +19,8 @@ describe('one local folder and one research question', () => {
     ['Compare the two forecasts against observations and check the bibliography.\n./wind', '/project/wind', true],
     ['Compare the candidate forecast with the baseline on common stations.\n./wind', '/project/wind', false],
     ['数据目录：./wind\n比较两套降水预报的 RMSE', '/project/wind', false],
+    ['比较两套风速预报在 2025-07-18T16:00Z 的误差。\n./wind', '/project/wind', false],
+    ['Compare both forecasts on 2025-07-18.\n./wind', '/project/wind', false],
   ] as const)('can check %s', (text, folder, citations) => {
     expect(route(text)).toMatchObject({
       type: 'local', localOnly: true, innovate: true, folders: [folder], reuse: false, sync: false,
@@ -42,6 +44,7 @@ describe('one local folder and one research question', () => {
       '再用 ./outside', '把数据发给模型', '使用另一份 secret.csv', '排除异常值', '不要比较',
       'Do not open files', 'Only propose a plan', 'no computation', 'for station A only',
       '取前十行', '不要进行计算', '选择站号 003 的样本', '限 2023 年', '仅取晴天',
+      '在 2025-07-18T16:00Z 计算 a 与 b 的比值',
       '不计算任何分数', '先出计划再说', '只用 12 时次', 'instead just give me the method',
     ]) {
       const q = '比较两份预报和观测的误差，' + task + '。\n./wind'

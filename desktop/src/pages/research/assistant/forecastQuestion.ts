@@ -2,6 +2,7 @@ import { researchSubjects } from '../../../../../src/shared/researchTopics'
 import { numericLevel } from '../../../../../src/tools/ResearchStudyTool/measurements'
 import { sourceTime } from '../../../../../src/tools/ResearchStudyTool/measurementKeys'
 import type { ForecastComparison } from './forecastFiles'
+import { matchesForecastPeriod } from './forecastPeriod'
 
 type Scored = Extract<ForecastComparison, { status: 'scored' }>
 
@@ -9,6 +10,29 @@ const levelUnits: Record<string, string> = { '米': 'm', '千米': 'km', '百帕
 function coordinate(number: string, units: string) {
   const symbol = levelUnits[units.toLowerCase()] ?? units.toLowerCase()
   return numericLevel(symbol.endsWith('Pa') ? 'pressure' : 'height', Number(number), symbol)
+}
+
+function specifiesStation(question: string) {
+  // This result covers the complete network. Even a station present in the
+  // source cannot inherit the score of all other stations.
+  if (/站(?:[点點])?(?:[号號名]|[编編][号號]|代[码碼])|\b(?:station|site)[ _-]?(?:id|name|code)s?\b/iu.test(question)) return true
+  for (const match of question.matchAll(/(?:[气氣]象|[观觀][测測]|[监監][测測]|[测測])?站[点點]?|\b(?:stations?|sites?)\b/giu)) {
+    const left = question.slice(0, match.index).trimEnd()
+    const right = question.slice(match.index + match[0].length).trimStart()
+    const measure = /^(?:(?:MAE|RMSE|MSE)\b|T\s*\+|F\d{1,3}\b|\d{4}[-/年]|\d+\s*(?:[个個]?小[时時]|[分米天]|h(?:ours?)?\b|min\b|m\b))/iu
+    // A quoted name or an explicit selector is never a whole-network request.
+    if (/^(?:["'“‘「『]|[#:=]\s*[\w\p{Script=Han}])/u.test(right)) return true
+    if (/^[A-Z][a-z]+\b/u.test(right) &&
+        !/^(?:Wind|Speed|Rainfall|Precipitation|Air|Temperature|Pressure|Forecasts?|Errors?|Data|Observations?|Scores?|Bias)\b/iu.test(right)) return true
+    if (/^[#:=]?\s*(?:[a-zA-Z\d_-]*\d|[A-Z]+\b)/u.test(right) && !measure.test(right)) return true
+    if (/(?:^|\s|\p{Script=Han})(?:[a-zA-Z\d_-]*\d|[A-Z]{2,})$/u.test(left) && !/(?:MAE|RMSE|MSE)$/iu.test(left)) return true
+    if (match[0].includes('站')) {
+      const generic = /(?:[的与與及各全在按对對从從用同套种種份组組个個项項日]|共同|公共|同一|[统統]一|一致|全部|所有|共有|地面|[自手][动動]|[预預][报報]|[比对對][较較比]|[观觀][测測]|[气氣][温溫]|[风風]速|降[雨水])$/u
+      if (/\p{Script=Han}$/u.test(left) && !generic.test(left)) return true
+    } else if (/\b(?:at|for|from|in)\s+(?:the\s+)?[a-z-]+\s*$/iu.test(left) &&
+        !/\b(?:the|all|common|same|shared|available|weather|observing|matching|surface)$/iu.test(left)) return true
+  }
+  return false
 }
 
 // Discovering compatible tables proves nothing about whether they answer
@@ -21,6 +45,7 @@ function matchesField(result: Scored, question: string) {
       : /^(?:prcp|precip)$/u.test(variable) ? 'precipitation' : variable
   const described = researchSubjects(field)
   if (requested.some(term => !described.includes(term))) return false
+  if (specifiesStation(question)) return false
   if (result.support !== 'station' && /[站臺台][点點]|[气氣]象站|[觀观][测測]站|\bstations?\b/iu.test(question)) return false
   if (result.support !== 'grid' && /[格网網][点點格]|网格|網格|\bgrid(?:s|ded)?\b/iu.test(question)) return false
   // The accepted statistics do not include extrema or percentiles.
@@ -74,6 +99,6 @@ export function checkForecastQuestion(result: ForecastComparison, question: stri
   if (result.status !== 'scored') return result
   const text = question.normalize('NFKC')
   if (!matchesField(result, text)) return { status: 'blocked', reason: 'support' }
-  if (!matchesTime(result, text)) return { status: 'blocked', reason: 'timing' }
+  if (!matchesTime(result, text) || !matchesForecastPeriod(result, text)) return { status: 'blocked', reason: 'timing' }
   return result
 }
