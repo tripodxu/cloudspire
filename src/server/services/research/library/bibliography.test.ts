@@ -345,6 +345,28 @@ describe('local bibliography', () => {
   })
 })
 
+test('venue fields cannot promote a book or chapter to an article in a subsequent exchange', () => {
+  const citations = parseBibliography([
+    '@collection{a,title={Volume},journal={Editorial series},doi={10.1234/volume}}',
+    '@inbook{b,title={Section},journal={Volume},doi={10.1234/section}}',
+    '@incollection{c,title={Chapter},journal={Volume},doi={10.1234/chapter}}',
+    '@techreport{d,title={Report},journal={Agency},doi={10.1234/report}}',
+  ].join('\n'))
+  for (const format of ['zotero', 'ris'] as const) {
+    const converted = parseBibliography(exportBibliography(citations, format))
+    expect(converted.map(c => c.kind)).toEqual(['book', 'incollection', 'incollection', 'techreport'])
+    expect(converted.map(c => [c.title, c.journal, c.doi])).toEqual(citations.map(c => [c.title, c.journal, c.doi]))
+  }
+})
+
+test('explicit chapter material and a user-selected draft edition travel separately', () => {
+  const citation = { kind: 'incollection', title: 'Chapter', arxiv: '2306.12345v2', journal: 'Collected work' }
+  for (const format of ['zotero', 'ris', 'bibtex'] as const) {
+    const text = exportPaperBibliography([{ citation, edition: 'preprint', provenance: { edition: 'user' } }], format)
+    expect(parseBibliographyRows(text)[0]).toMatchObject({ edition: 'preprint', citation })
+  }
+})
+
 test('Zotero RIS event fields never turn locations into edition flags or conference aliases into journals', () => {
   const marker = 'Cloudspire:v1:other'
   const input = [

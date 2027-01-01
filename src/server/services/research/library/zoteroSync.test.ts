@@ -170,6 +170,117 @@ test('a journal entry with a draft link and no venue stays published across pull
   expect(result).toMatchObject({ status: 'applied', actions: [{ kind: 'create', outcome: 'verified' }] })
 })
 
+test('book chapters, collections and other non-journals cannot create or update a journal by DOI and venue', async () => {
+  const fields = 'title={Seasonal changes},doi={10.1234/abc},journal={Weather}'
+  const book = { title: 'Seasonal changes', DOI: '10.1234/abc', 'container-title': 'Collected studies' }
+  const inputs = [
+    ...['book', 'incollection', 'collection', 'inbook', 'inproceedings', 'misc'].map(kind => '@' + kind + '{a,' + fields + '}'),
+    '@article{a,' + fields + ',booktitle={Proceedings}}',
+    ...['chapter', 'book', 'report', 'thesis', 'paper-conference'].map(type => JSON.stringify({ ...book, type })),
+    JSON.stringify({ ...book, itemType: 'bookSection', type: 'article-journal' }),
+    JSON.stringify({ ...book, itemType: 'journalArticle', type: 'chapter' }),
+    'TY  - CHAP\nTI  - Seasonal changes\nDO  - 10.1234/abc\nJF  - Weather\nER  -',
+  ]
+  for (const rows of [[], [entry(first, 8, { collections: [] })]]) {
+    const { access, writes } = fixture(() => reply(rows, 10, rows.length))
+    for (const input of inputs) {
+      const preview = await syncZotero(access, input, ['lab'])
+      expect(preview.actions.map(a => a.kind)).toEqual(['review'])
+      const result = await syncZotero(access, input, ['lab'], preview.approve!)
+      expect(result.status).toBe('partial')
+    }
+    expect(writes).toEqual([])
+  }
+})
+
+test('a draft alias and a preprint label do not convert books or reports to preprints', async () => {
+  const { access, writes } = fixture(() => reply([], 10, 0))
+  for (const input of [
+    '@book{a,title={Study},type={preprint},arxiv={2306.12345v2}}',
+    '@incollection{a,title={Study},journal={arXiv: 2306.12345v2}}',
+    JSON.stringify({ type: 'report', genre: 'preprint', title: 'Study', arxiv: '2306.12345v2' }),
+    JSON.stringify({ type: 'chapter', title: 'Study', arxiv: '2306.12345v2' }),
+    JSON.stringify({ type: 'dataset', title: 'Study', arxiv: '2306.12345v2' }),
+    'TY  - DATA\nTI  - Study\nAN  - arXiv:2306.12345v2\nER  -',
+    'TY  - BOOK\nM3  - Preprint\nTI  - Study\nAN  - arXiv:2306.12345v2\nER  -',
+  ]) {
+    const preview = await syncZotero(access, input, [])
+    expect(preview.actions[0]?.kind).toBe('review')
+  }
+  expect(writes).toEqual([])
+})
+
+test('a different remote item type blocks updates and cannot pass rereading with the same DOI', async () => {
+  for (const fields of [{ itemType: 'conferencePaper' }, { itemType: 'bookSection' },
+    { itemType: 'report' }, { itemType: 'journalArticle', type: 'chapter' }]) {
+    const local = fixture(() => reply([entry(first, 8, { ...fields, publicationTitle: 'Weather', collections: [] })], 10, 1))
+    const preview = await syncZotero(local.access, selected, ['lab'])
+    expect(preview.actions[0]?.kind).toBe('review')
+    await syncZotero(local.access, selected, ['lab'], preview.approve!)
+    expect(local.writes).toEqual([])
+
+    const { access, writes } = fixture((url, req) => {
+      if (url.pathname.endsWith('/items/top')) return reply([entry(first, 8, { collections: [] })], 10, 1)
+      if (req.method === 'PATCH') return new Response(null, { status: 204, headers: version(11) })
+      return reply(entry(first, 11, { ...fields, publicationTitle: 'Weather' }), 11)
+    })
+    const plan = await syncZotero(access, selected, [])
+    const result = await syncZotero(access, selected, [], plan.approve!)
+    expect(result).toMatchObject({ status: 'partial', actions: [{ kind: 'add', outcome: 'unverified' }] })
+    expect(writes).toHaveLength(1)
+  }
+})
+
+test('a chapter stays a chapter across a pull, even with a venue or a draft link', async () => {
+  for (const details of [{ publicationTitle: 'Weather' }, { extra: 'arXiv: 2306.12345v2' }]) {
+    const saved = entry(first, 8, { itemType: 'bookSection', ...details })
+    const read = fixture(url => url.searchParams.get('format') === 'versions' ? reply({ [first]: 8 }) : reply([saved], 10, 1))
+    const pulled = await pullZotero(read.access)
+    expect(pulled.items).toMatchObject([{ type: 'chapter' }])
+    const target = fixture(() => reply([], 10, 0))
+    expect((await syncZotero(target.access, JSON.stringify(pulled), [])).actions[0]?.kind).toBe('review')
+    expect(target.writes).toEqual([])
+  }
+})
+
+test('explicit journal, preprint and exact conference records can join a selected collection', async () => {
+  const title = 'Seasonal changes'
+  const DOI = '10.1234/abc'
+  const existing = [
+    { type: 'article-journal', itemType: 'journalArticle' },
+    { type: 'article', itemType: 'preprint', draft: true },
+    { type: 'paper-conference', itemType: 'conferencePaper', venue: true },
+  ]
+  for (const { type, itemType, draft, venue } of existing) {
+    const input = JSON.stringify({ type, title, DOI,
+      ...(draft && { genre: 'preprint', arxiv: '2306.12345v2' }), ...(venue && { 'event-title': 'Meeting' }) })
+    const remote = { itemType, ...(draft && { extra: 'arXiv: 2306.12345v2' }), ...(venue && { conferenceName: 'Meeting' }) }
+    const { access, writes } = fixture((url, req) => {
+      if (url.pathname.endsWith('/items/top')) return reply([entry(first, 8, { ...remote, collections: [] })], 10, 1)
+      if (req.method === 'PATCH') return new Response(null, { status: 204, headers: version(11) })
+      return reply(entry(first, 11, remote), 11)
+    })
+    const plan = await syncZotero(access, input, [])
+    const result = await syncZotero(access, input, [], plan.approve!)
+    expect(result).toMatchObject({ status: 'applied', actions: [{ kind: 'add', outcome: 'verified' }] })
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.body).toEqual({ collections: [collection] })
+  }
+})
+
+test('publication aliases retain their material type, and conference records cannot create journals', async () => {
+  const journal = selected.replace('@article', '@journal-article')
+  const meeting = selected.replace('@article', '@proceedings-article')
+  const empty = fixture(() => reply([], 10, 0))
+  expect((await syncZotero(empty.access, journal, [])).actions[0]).toMatchObject({
+    kind: 'create', body: { itemType: 'journalArticle' },
+  })
+  expect((await syncZotero(empty.access, meeting, [])).actions[0]?.kind).toBe('review')
+  const found = fixture(() => reply([entry(first, 8, { itemType: 'conferencePaper' })], 10, 1))
+  expect((await syncZotero(found.access, meeting, ['lab'])).actions[0]?.kind).toBe('add')
+  expect((await syncZotero(found.access, journal, ['lab'])).actions[0]?.kind).toBe('review')
+})
+
 test('group permission does not leak from another group, and edits after review invalidate an approval', async () => {
   let revision = 10
   const allowed = fixture(() => reply([], revision, 0))

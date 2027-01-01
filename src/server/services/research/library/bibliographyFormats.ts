@@ -5,6 +5,20 @@ const risTypes = new Map([
   ['BOOK', 'book'], ['CHAP', 'incollection'], ['RPRT', 'techreport'], ['THES', 'phdthesis'],
 ])
 
+export function materialKind(kind?: string) {
+  if (kind === 'journal-article') return 'article'
+  if (kind === 'proceedings-article') return 'inproceedings'
+  if (kind === 'collection') return 'book'
+  if (kind === 'inbook') return 'incollection'
+  return kind
+}
+
+// A draft flag can describe an article (including a conference paper).
+// A book, chapter or report must retain its own material type.
+export function asPreprint(kind: string) {
+  return ['article', 'inproceedings', 'unpublished', 'misc'].includes(materialKind(kind) ?? '') ? 'preprint' : kind
+}
+
 function yearOf(value: string | undefined) {
   if (value && /^[1-9]\d{0,3}$/u.test(value)) return Number(value)
   const year = value?.match(/(?:^|\D)(\d{4})(?!\d)/u)?.[1]
@@ -41,8 +55,8 @@ export function* readRis(text: string): Generator<BibliographyInput> {
     // M3 can override the edition without changing which venue TY assigns
     // to T2. Our UNPB preprint exports use JF for journals and T2 for events.
     const type = first('TY')?.toUpperCase() ?? ''
-    const publication = risTypes.get(type) ?? 'misc'
-    const kind = first('M3')?.toLowerCase() === 'preprint' ? 'preprint' : publication
+    const publication = risTypes.get(type) ?? (type === 'GEN' || type === 'UNPB' ? 'misc' : 'other')
+    const kind = first('M3')?.toLowerCase() === 'preprint' ? asPreprint(publication) : publication
     // Zotero uses JO as an event alias on conference papers and C3 for the
     // proceedings title. Prefer the event, retaining the source in raw.
     const meeting = publication === 'inproceedings'
@@ -71,8 +85,10 @@ export function* readRis(text: string): Generator<BibliographyInput> {
 }
 
 export function writeRis(item: Citation, key: string, marker?: string) {
-  const type = item.kind === 'preprint' ? 'UNPB' : item.conference ? 'CPAPER'
-    : [...risTypes].find(([, value]) => value === item.kind)?.[0] ?? (item.journal ? 'JOUR' : 'GEN')
+  const kind = materialKind(item.kind)
+  const type = kind === 'preprint' ? 'UNPB'
+    : item.conference && (!kind || kind === 'misc') ? 'CPAPER'
+    : [...risTypes].find(([, value]) => value === kind)?.[0] ?? (!kind && item.journal ? 'JOUR' : 'GEN')
   const pageRange = /^([^-]+)-([^-]+)$/u.exec(item.pages ?? '')
   const fields = {
     TY: type, M3: item.kind === 'preprint' ? 'Preprint' : undefined, ID: key, TI: item.title,
@@ -165,10 +181,14 @@ export function* readZotero(text: string): Generator<BibliographyInput> {
   for (const entry of list) {
     const envelope = fields(entry)
     const data = fields(envelope.data ?? envelope)
-    const kindName = string(data.type ?? data.itemType)
-    if (kindName && ['attachment', 'note', 'annotation'].includes(kindName)) continue
-    const kind = string(data.genre)?.toLowerCase() === 'preprint'
-      ? 'preprint' : zoteroTypes.get(kindName ?? '') ?? 'misc'
+    const native = string(data.itemType), csl = string(data.type)
+    if ([native, csl].some(type => type && ['attachment', 'note', 'annotation'].includes(type))) continue
+    const kindName = native ?? csl
+    // Preserve a conflict for review. An unknown explicit type is not a
+    // generic article just because its metadata mentions an arXiv ID.
+    const conflict = native && csl && zoteroTypes.get(native) !== zoteroTypes.get(csl)
+    const publication = conflict ? 'other' : kindName ? zoteroTypes.get(kindName) ?? 'other' : 'misc'
+    const kind = string(data.genre)?.toLowerCase() === 'preprint' ? asPreprint(publication) : publication
     const extra = string(data.extra)
     const custom = data.custom && typeof data.custom === 'object' && !Array.isArray(data.custom)
       ? fields(data.custom) : undefined
@@ -207,9 +227,12 @@ const cslTypes = new Map([
 
 export function writeZotero(item: Citation, key: string, marker?: string) {
   const saved = item.keywords?.some(v => /[,;，；]/u.test(v)) ? item.keywords : undefined
-  const preprint = item.kind === 'preprint'
-  const type = preprint ? 'article' : item.journal ? 'article-journal'
-    : item.conference ? 'paper-conference' : cslTypes.get(item.kind ?? '') ?? 'article'
+  const kind = materialKind(item.kind)
+  const preprint = kind === 'preprint'
+  // A chapter's container title can occupy the same field as a journal.
+  // Preserve an explicit material type through export and subsequent sync.
+  const type = preprint ? 'article' : kind ? cslTypes.get(kind) ?? 'article'
+    : item.journal ? 'article-journal' : item.conference ? 'paper-conference' : 'article'
   return {
     id: key, 'citation-key': key, type, title: item.title,
     genre: preprint ? 'preprint' : undefined,

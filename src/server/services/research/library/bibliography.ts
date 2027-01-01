@@ -2,7 +2,7 @@ import { z } from 'zod/v4'
 import { normalizeArxiv, normalizeDoi, paperUrl } from '../../../../shared/researchIdentifiers.js'
 import type { Paper } from './model.js'
 import { bibEntries, bibList, bibText, writeBibEntry } from './bibliographyBibtex.js'
-import { readRis, readZotero, writeRis, writeZotero } from './bibliographyFormats.js'
+import { asPreprint, readRis, readZotero, writeRis, writeZotero } from './bibliographyFormats.js'
 
 export const CITATION_LIMIT = 1000
 export const BIBLIOGRAPHY_BYTES = 8 * 1024 * 1024
@@ -46,7 +46,7 @@ function* readBibtex(input: string): Generator<BibliographyInput> {
     const year = (field('year') ?? field('date'))?.match(/^\d{1,4}$|\b\d{4}\b/u)?.[0]
     const prefix = field('archiveprefix') ?? field('eprinttype')
     yield {
-      kind: field('type')?.toLowerCase() === 'preprint' ? 'preprint' : kind,
+      kind: field('type')?.toLowerCase() === 'preprint' ? asPreprint(kind) : kind,
       cloudspire: fields.get('cloudspire'), citeKey, raw, title: field('title'), year: year ? Number(year) : undefined,
       authors: bibList(fields.get('author') ?? '', 'and'),
       keywords: bibList(fields.get('keywords') ?? field('keyword') ?? '', 'punctuation'),
@@ -95,7 +95,7 @@ function normalize({ cloudspire, ...input }: BibliographyInput, source: Citation
   const { url, doi, arxiv, preprint } = identifierFields(input, !!match?.[2])
   if (!input.title?.trim() && !doi && !arxiv && !url) throw new BibliographyError('invalid')
   const values = { ...input, source, doi, arxiv, url }
-  if (preprint) {
+  if (preprint && asPreprint(input.kind ?? 'misc') === 'preprint') {
     values.kind = 'preprint'
     delete values.journal
   }
@@ -166,7 +166,7 @@ function exchangeRow({ citation, edition, provenance }: ExportPaper): ExportRow 
   if (!selected && !retainIds) return { citation }
   const { kind } = citation
   if (selected) {
-    if (edition === 'preprint') citation = { ...citation, kind: 'preprint' }
+    if (edition === 'preprint') citation = { ...citation, kind: asPreprint(kind ?? 'misc') }
     else if (edition === 'published' && (!kind || ['preprint', 'unpublished', 'misc'].includes(kind))) {
       citation = { ...citation, kind: citation.conference ? 'inproceedings' : 'article' }
     } else if (edition === 'other' && kind && ['preprint', 'article', 'inproceedings'].includes(kind)) {
@@ -179,7 +179,8 @@ function exchangeRow({ citation, edition, provenance }: ExportPaper): ExportRow 
   const exact = retainIds && (inferred.arxiv !== citation.arxiv || inferred.doi !== citation.doi)
   const arxiv = exact ? citation.arxiv : inferred.arxiv
   const ambiguous = !!inferred.preprint || !citation.journal && !citation.conference && (citation.kind !== 'article' || !!arxiv)
-  const hint = selected && (edition === 'other' || edition === 'published' && ambiguous) ? edition : undefined
+  const hint = selected && (edition === 'other' || edition === 'published' && ambiguous ||
+    edition === 'preprint' && citation.kind !== 'preprint') ? edition : undefined
   const marker = hint || exact ? 'Cloudspire:v1:' + (hint ?? 'auto') + (exact ? ':ids' : '') : undefined
   return { citation, marker }
 }

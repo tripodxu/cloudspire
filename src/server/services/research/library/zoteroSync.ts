@@ -3,6 +3,7 @@ import {
   BIBLIOGRAPHY_BYTES, CITATION_LIMIT, exportPaperBibliography, normalizeArxiv, normalizeDoi,
   parseBibliography, parseBibliographyRows, type Citation,
 } from './bibliography.js'
+import { materialKind } from './bibliographyFormats.js'
 import { comparableTitle, matchesArxivDoi } from './discoveryIdentity.js'
 import { editionKind, fingerprint } from './model.js'
 import {
@@ -37,7 +38,7 @@ function decode(value: unknown) {
   // Minimal journal entries may have a DOI and a draft link but no venue.
   // Zotero's explicit item type is stronger than inferring a draft from that omission.
   const edition: Selection['edition'] = data.itemType === 'journalArticle' || data.itemType === 'conferencePaper' ? 'published'
-    : data.itemType === 'preprint' ? 'preprint' : editionKind(citation)
+    : data.itemType === 'preprint' ? 'preprint' : 'other'
   return { key, version, data, citation, edition }
 }
 type Item = ReturnType<typeof decode>
@@ -64,8 +65,22 @@ function aliases(citation: Citation) {
     ...(citation.title ? ['title:' + comparableTitle(citation.title)] : [])]
 }
 
-function sameEdition({ citation: a, edition }: Selection, { citation: b, edition: other }: Selection) {
-  return anchored(a) && anchored(b) && a.doi === b.doi && a.arxiv === b.arxiv && edition === other &&
+// An edition distinguishes a draft from a publication, not a chapter
+// from a journal paper. A DOI and a container title can belong to either.
+function itemType({ citation, edition }: Selection) {
+  const kind = materialKind(citation.kind)
+  if (edition === 'published') {
+    if (kind === 'article' && !citation.conference) return 'journalArticle'
+    if (kind === 'inproceedings') return 'conferencePaper'
+  }
+  if (edition === 'preprint' && (kind === 'preprint' || kind === 'misc' || kind === 'unpublished')) return 'preprint'
+}
+
+function sameEdition(selection: Selection, existing: Item) {
+  const { citation: a, edition } = selection
+  const { citation: b, data } = existing
+  return itemType(selection) === data.itemType && itemType(existing) === data.itemType && anchored(a) && anchored(b) &&
+    a.doi === b.doi && a.arxiv === b.arxiv && edition === existing.edition &&
     comparableTitle(a.title!) === comparableTitle(b.title!)
 }
 
@@ -180,7 +195,7 @@ type Action = {
 }
 
 function action(selection: Selection, row: number, matches: Item[], duplicate: boolean, collection: string, tags: string[]): Action {
-  const { citation, edition: kind } = selection
+  const { citation } = selection
   const { title, doi, arxiv } = citation
   const review = (reason: string): Action => ({ row, title, kind: 'review', reason })
   if (!anchored(citation)) return review('check-title-and-identifier')
@@ -190,11 +205,10 @@ function action(selection: Selection, row: number, matches: Item[], duplicate: b
   if (!existing) {
     // Create a minimal bibliographic stub. Never upload a source file, abstract,
     // author list, saved link, notes, or implicit tags from the selected export.
-    const itemType = kind === 'preprint' && arxiv ? 'preprint'
-      : kind === 'published' && doi && !citation.conference ? 'journalArticle' : undefined
-    if (!itemType) return review('unsupported-edition')
+    const type = itemType(selection)
+    if (!(type === 'preprint' && arxiv || type === 'journalArticle' && doi)) return review('unsupported-edition')
     return { row, title, kind: 'create', body: {
-      itemType, title, ...(doi && { DOI: doi }), ...(arxiv && { extra: 'arXiv: ' + arxiv }),
+      itemType: type, title, ...(doi && { DOI: doi }), ...(arxiv && { extra: 'arXiv: ' + arxiv }),
       tags: additions, collections: [collection], relations: {},
     } }
   }
@@ -232,7 +246,7 @@ async function apply(client: ZoteroClient, actions: Action[], input: Selection[]
     const item = await inspect(a)
     const prior = remote.records.get(a.key!)
     return !item.data.deleted && item.version === assigned && item.version > (a.version ?? remote.version) &&
-      sameEdition(item, input[a.row - 1]!) && item.data.collections.includes(collection) &&
+      sameEdition(input[a.row - 1]!, item) && item.data.collections.includes(collection) &&
       tags.every(tag => item.data.tags.some(t => t.tag === tag)) &&
       (!prior || prior.data.collections.every(key => item.data.collections.includes(key)) &&
         prior.data.tags.every(t => item.data.tags.some(u => u.tag === t.tag && (u.type ?? 0) === (t.type ?? 0))))
