@@ -40,6 +40,28 @@ test('the same valid instant can cross a calendar boundary without changing a fo
   expect(compare(delta, { ...delta, unit: 'delta_degC' }).conversion?.offset).toBe(0)
 })
 
+test('converts absolute Fahrenheit with an origin, but changes and error magnitudes with scale alone', () => {
+  const c = { ...instant, unit: 'degC' }
+  for (const unit of ['°F', '℉', 'degF', 'degree_Fahrenheit', 'degrees_Fahrenheit']) {
+    const f = { ...instant, unit }
+    const forward = compare(c, f).conversion!
+    const back = compare(f, c).conversion!
+    expect(forward, unit).toBeDefined()
+    expect(32 * forward.scale + forward.offset).toBeCloseTo(0, 10)
+    expect(100 * back.scale + back.offset).toBeCloseTo(212, 10)
+    const kelvin = compare(instant, f).conversion!
+    expect(-40 * kelvin.scale + kelvin.offset).toBeCloseTo(233.15, 10)
+  }
+  const error = { ...instant, variable: 'air_temperature_bias', unit: 'delta_K' }
+  for (const unit of ['°F', 'Δ°F', 'delta_degF']) {
+    const conversion = compare(error, { ...error, unit }).conversion!
+    expect(conversion.offset).toBe(0)
+    expect(conversion.scale * 9).toBeCloseTo(5, 11)
+  }
+  expect(compare(c, { ...c, unit: 'Δ°F' }).status).toBe('incompatible')
+  expect(compare(c, { ...c, unit: 'F' }).conversion).toBeUndefined()
+})
+
 test('uses dimension-aware conversions for pressure, humidity and wind, never for other variables', () => {
   const wind: Field = { ...instant, variable: 'wind_speed', unit: 'm/s', level: { type: 'pressure', value: 700, unit: 'hPa' } }
   const pascals = { type: 'pressure', value: 70_000, unit: 'Pa' } as const

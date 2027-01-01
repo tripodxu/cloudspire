@@ -6,7 +6,7 @@ const stamp = z.string().trim().min(1).max(48).describe('ISO date and time with 
 const period = z.strictObject({ start: stamp, end: stamp })
 const field = z.strictObject({
   variable: label.describe('Canonical quantity including component, common to both fields only if definitions agree'),
-  unit: label.describe('Source unit. Use K or degC for absolute temperatures, delta_K or delta_degC for differences.'),
+  unit: label.describe('Source unit. Use K, degC or degF for absolute temperatures, delta_K, delta_degC or delta_degF for differences.'),
   statistic: z.enum(['instant', 'mean', 'accumulation', 'rate'])
     .describe('Use rate only for a documented interval-mean rate. Use instant for an instantaneous rate.'),
   end: stamp.describe('Exclusive interval end, or the last observed instant (inclusive), with UTC offset'),
@@ -45,7 +45,9 @@ function register(names: string, dimension: string, scale = 1, offset = 0, integ
 }
 register('K Kelvin kelvin', 'temperature')
 register('°C ℃ degC Celsius degree_Celsius', 'temperature', 1, 273.15)
+register('°F degF Fahrenheit degree_Fahrenheit degrees_Fahrenheit', 'temperature', 5 / 9, 273.15 - 32 * 5 / 9)
 register('delta_K delta_degC ΔK Δ°C', 'temperature-difference')
+register('delta_degF Δ°F', 'temperature-difference', 5 / 9)
 register('Pa', 'pressure')
 register('hPa mb mbar', 'pressure', 100)
 register('kPa', 'pressure', 1000)
