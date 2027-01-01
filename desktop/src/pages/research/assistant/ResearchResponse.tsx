@@ -19,6 +19,7 @@ import { openTableStudy } from './intent'
 import { TableReport } from './TableReport'
 import { TripleCheck } from './TripleCheck'
 import { FolderReviewResult } from './FolderReviewResult'
+import { PaperReview } from './PaperReview'
 import { useResearchLanguage, useResearchTranslation } from '../tree/treeLanguage'
 import { checks, numberLabel } from './tableReportContent'
 
@@ -352,7 +353,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
   const locale = useTranslation()
   const checkLanguage = useResearchLanguage(slot?.turn?.request.question)
   const local = useResearchTranslation(checkLanguage)
-  const t = slot?.turn?.request.folderCheck ? local : locale
+  const t = slot?.turn?.request.folderCheck || slot?.progress?.figures ? local : locale
   if (!slot) return null
   const { busy } = slot
   const request = slot.turn?.request
@@ -390,6 +391,7 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
     : folder?.coverage || request?.catalogOnly ? t('research.assistant.resourceTitle')
     : isDataset ? t('research.assistant.datasetTitle')
     : combined ? t('research.assistant.tablePapers')
+    : progress?.figures ? t('research.library.title')
     : progress?.paperReading ? t('research.assistant.passages')
     : progress?.repositoryReading ? t('research.github.title')
     : progress?.tables ? t('research.assistant.tableTitle')
@@ -477,6 +479,9 @@ export default function ResearchResponse({ sessionId }: { sessionId: string }) {
           <p className="text-xs leading-5 text-[var(--color-text-secondary)]">{t('research.assistant.tableCaution')}</p>}
       </>}
       {!busy && combined && <p className="text-[13px] leading-5">{t('research.assistant.tablePapersLimit')}</p>}
+      {!busy && !progress?.error && progress?.figures && worker?.paperReader && request &&
+        <PaperReview key={worker.paperReader.sessionId + ':' + worker.paperReader.revision} reader={worker.paperReader} result={progress.figures} question={request.question}
+          localOnly={worker.restricted || request.localOnly || !slot.enabled} />}
       {!busy && folder && progress?.paperReading && <h3 className="text-sm font-semibold">{t('research.assistant.passages')}</h3>}
       {!busy && progress?.paperReading && <OriginalPassages reading={progress.paperReading} question={combined && !tested ? request?.question : undefined} />}
       {!busy && worker && progress?.repositoryReading && <RepositoryActivity rows={progress.repositoryReading} worker={worker} />}

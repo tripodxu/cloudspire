@@ -32,13 +32,13 @@ export function selectionNames(
 // an ordinary agent. Only return the exact reviewed, server-bound selection.
 export async function bindSelectionChat(
   api: LibraryApi, sharing: Review, workDir: string, title: string,
-  pending: { current?: PendingChat }, active: () => boolean, acknowledge: (selection: Selection) => void,
+  pending: { current?: PendingChat }, active: () => boolean, acknowledge?: (selection: Selection) => void,
 ) {
   if (!active()) return
   let selection = await api.state()
   if (!active()) return
   if (!matches(selection, sharing) || selection.chatId && selection.chatId !== pending.current?.sessionId) {
-    acknowledge(selection)
+    acknowledge?.(selection)
     throw new ApiError(409, null)
   }
   const target = pending.current ?? await sessionsApi.create({
@@ -56,13 +56,13 @@ export async function bindSelectionChat(
       selection = await api.state()
       if (!active()) return
       if (!selection.chatId) {
-        acknowledge(selection)
+        acknowledge?.(selection)
         throw cause
       }
     }
   }
   if (!active()) return
-  acknowledge(selection)
+  acknowledge?.(selection)
   if (selection.chatId !== target.sessionId || !matches(selection, sharing)) throw new ApiError(409, null)
   pending.current = undefined
   const now = new Date().toISOString()
