@@ -9,6 +9,7 @@ import { useResearchChannel } from './channel'
 import { ResearchPlan } from './ResearchPlan'
 import { studyPath } from './studyPath'
 import { planResearch, type ResearchRequest } from './intent'
+import { launchPauseMessage } from '../../../../../src/shared/researchLaunch'
 
 const question = '夜间温差的趋势有多稳定？'
 const user: UIMessage = {
@@ -49,6 +50,106 @@ beforeEach(() => useSettingsStore.setState({ locale: 'zh' }))
 afterEach(() => {
   cleanup()
   useResearchChannel.setState({ active: undefined })
+})
+
+it('shows only known launch failures paired to main analysis shells without crediting a receipt', () => {
+  const shell = { type: 'tool_use', id: 'sh', toolName: 'Bash', toolUseId: 'job', timestamp: 4,
+    input: { command: 'python /private/score.py' } } as const
+  const content = launchPauseMessage('review')
+  const failure = { type: 'tool_result', id: 'failed', toolUseId: 'job', timestamp: 5, isError: true, content } as const
+  const card = (...steps: UIMessage[]) => <ResearchPlan sessionId="chat" running messages={[user, plan, result, ...steps]} />
+  const { rerender } = render(card(shell, failure))
+  const region = screen.getByRole('region')
+  expect(region).toHaveTextContent('剩余请求留给复核和答复')
+  expect(region).toHaveTextContent('已收到 1 条研究回执')
+  expect(region).not.toHaveTextContent(/Study execution|private|复核支持/)
+  expect(within(region).getAllByRole('button')).toHaveLength(1)
+  for (const [reason, label] of [
+    ['trace', '无法追溯'], ['history', '记录不完整'], ['pending', '未重复提交'], ['repairs', '两次修补'],
+    ['limit', '运行次数已达上限'], ['read', '完整回读'], ['isolation', '隔离环境'],
+  ] as const) {
+    rerender(card({ ...shell, toolName: 'PowerShell' },
+      { ...failure, content: [{ type: 'text', text: launchPauseMessage(reason) }] }))
+    expect(region).toHaveTextContent(label)
+  }
+  for (const rows of [
+    [failure], [failure, shell], [shell, { ...failure, isError: false }], [shell, { ...failure, content: content + ' extra' }],
+    [{ ...shell, toolName: 'Read' }, failure], [{ ...shell, parentToolUseId: 'child' }, failure],
+    [{ ...shell, isPending: true }, failure], [{ ...shell, status: 'stopped' }, failure],
+    [{ ...shell, originalToolUseId: 'a' }, { ...failure, originalToolUseId: 'b' }],
+    [shell, shell, failure], [shell, failure, failure], [{ type: 'assistant_text', id: 'text', content, timestamp: 8 }],
+    [shell, failure, { ...user, id: 'fresh' }],
+  ] satisfies UIMessage[][]) {
+    rerender(card(...rows))
+    expect(screen.getByRole('region')).not.toHaveTextContent(/剩余请求|暂停|Study execution/)
+  }
+  const design = { ...plan, input: { action: 'plan', purpose: 'design', objectives: [goal] } }
+  for (const messages of [[user, design, result, shell, failure], [user, shell, failure, plan, result]]) {
+    rerender(<ResearchPlan sessionId="chat" running messages={messages} />)
+    expect(screen.getByRole('region')).not.toHaveTextContent(/剩余请求|暂停/)
+  }
+  const newer = [{ ...shell, toolUseId: 'retry' },
+    { ...failure, toolUseId: 'retry', content: launchPauseMessage('repairs') }] as const
+  rerender(card(shell, ...newer, failure))
+  expect(screen.getByRole('region')).toHaveTextContent('两次修补')
+  expect(screen.getByRole('region')).not.toHaveTextContent('剩余请求')
+})
+
+it('separates failed repairs and unknown jobs from completed scientific review', () => {
+  const invocation = { action: 'trial', objective: 't', source: 'a'.repeat(24), step: 'repair',
+    parent: 'b'.repeat(24), change: 'Private code change.' }
+  const run = { objective: 't', source: invocation.source, parent: invocation.parent, step: 'repair', state: 'failed', repairs: 1 }
+  const recorded = { action: 'trial', status: 'recorded', remaining: 6, trial: run }
+  const card = (...steps: UIMessage[]) => <ResearchPlan sessionId="chat" running messages={[user, plan, result, ...steps]} />
+  const { rerender } = render(card(...pair('repair', invocation, recorded)))
+  const region = screen.getByRole('region')
+  expect(region).toHaveTextContent('运行失败')
+  expect(region).toHaveTextContent('已修补 1 次')
+  expect(region).toHaveTextContent('还可登记 6 次')
+  expect(region).not.toHaveTextContent(/Private|aaaa|复核支持|剩余请求/)
+  for (const trial of [{ ...run, objective: 'different' }, { ...run, source: run.parent }, { ...run, repairs: 9 }]) {
+    rerender(card(...pair('repair', invocation, { ...recorded, trial })))
+    expect(region).not.toHaveTextContent(/运行失败|已修补|还可登记/)
+  }
+  rerender(card(...pair('wait', invocation, { action: 'trial', status: 'waiting' })))
+  expect(region).toHaveTextContent('等待运行结束')
+  rerender(card(...pair('unknown', invocation, { action: 'trial', status: 'incomplete' })))
+  expect(region).toHaveTextContent('任务结果未确认')
+  const task = { id: 'c'.repeat(24), tool: 'TaskOutput', kind: 'command', state: 'partial', usable: false }
+  const inspect = (id: string, state: string) => pair(id, { action: 'inspect' },
+    { action: 'inspect', status: 'working', objectives: ['t'], receipts: [{ ...task, state }], total: 1, nextOffset: null })
+  rerender(card(...inspect('poll', 'partial')))
+  expect(region).toHaveTextContent('任务结果未确认')
+  rerender(card(...inspect('poll', 'partial'), ...inspect('done', 'ok')))
+  expect(region).not.toHaveTextContent(/任务结果未确认|复核支持/)
+  const [early, delayed] = inspect('early', 'partial')
+  rerender(card(early!, ...inspect('finished', 'ok'), delayed!))
+  expect(region).not.toHaveTextContent('任务结果未确认')
+})
+
+it('keeps independent findings while a withdrawn three-table comparison is recomputed', () => {
+  const start = pair('start', { action: 'plan', purpose: 'analysis', objectives: [goal, { ...goal, id: 'other' }] },
+    { action: 'plan', status: 'planned', objectives: ['t', 'other'] })
+  const analyze = (id: string, baseline: string) => pair(id, { action: 'analyze', objective: 't', source: '0'.repeat(24),
+    forecastSources: { estimate: '1'.repeat(24), baseline }, columns: { reference: 'obs', estimate: 'forecast', baseline: 'base' } },
+    { action: 'analyze', status: 'computed', objective: 't', id: (id === 'old' ? 'a' : 'e').repeat(24) })
+  const checked = pair('audit', { action: 'review', assessments: [assessment('t', 'supported'), assessment('other', 'refuted')] },
+    { action: 'review', status: 'reviewed', blocked: 0, assessments: [proof('t', 'supported'), proof('other', 'refuted')] })
+  const changed = pair('changed', { action: 'inspect' },
+    { action: 'inspect', status: 'working', recheck: { objectives: ['t'], reports: [] } })
+  const rerun = analyze('new', '3'.repeat(24))
+  const card = (...steps: UIMessage[]) => <ResearchPlan sessionId="chat" running
+    messages={[user, ...start, ...analyze('old', '2'.repeat(24)), ...checked, ...changed, ...steps]} />
+  const { rerender } = render(card())
+  for (const rows of [[], [rerun[0]!], rerun]) {
+    rerender(card(...rows))
+    expect(screen.getByRole('status')).toHaveTextContent('2 项中 1 项待补')
+    const [first, other] = screen.getAllByRole('listitem')
+    expect(first).toHaveTextContent('资料已更新')
+    expect(first).not.toHaveTextContent(/复核支持|已引用计算结果/)
+    expect(other).toHaveTextContent('复核反驳')
+    expect(other).toHaveTextContent('已引用计算结果')
+  }
 })
 
 it('keeps a plan distinct from a check and withdraws an old verdict on a later failed or pending review', () => {

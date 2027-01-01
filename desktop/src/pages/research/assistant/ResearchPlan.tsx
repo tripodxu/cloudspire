@@ -64,7 +64,9 @@ function Plan({ sessionId, path, request, running, interrupted }: {
     [question, alternative, test].some(field => needsChineseTranslation(field, language)))
   const receipts = path?.receipts
   const review = path?.review
-  const state = !review ? 'research.plan.only' : review.status === 'revise' ? 'research.plan.revise'
+  const notice = path?.pause ? t(`research.plan.pause.${path.pause}`) : path?.job && t(path.job)
+  const state = !review && path?.pause ? 'research.plan.paused' : !review && path?.job ? 'research.tree.status.unverified'
+    : !review ? 'research.plan.only' : review.status === 'revise' ? 'research.plan.revise'
     : review.status === 'unverified' ? 'research.tree.status.unverified' : 'study.reviewed'
   const status = interrupted ? t('research.plan.incomplete') : !path ? t(request?.localOnly ? 'research.plan.local' : 'research.plan.source')
     : review?.status === 'checked' && review.open ? t('study.openItems', { total: goals.length, pending: review.open })
@@ -84,6 +86,7 @@ function Plan({ sessionId, path, request, running, interrupted }: {
       {!!receipts && <span className="ml-auto min-w-0 truncate pr-1 tabular-nums">{t('research.plan.receipts', { count: receipts })}</span>}
     </div>
     {expanded && <div id={id} className="max-h-[min(22vh,14rem)] overflow-y-auto px-2 pb-1 [overflow-wrap:anywhere]">
+      {notice && <p aria-live="polite" className="mb-1 text-[var(--color-text-primary)]">{notice}</p>}
       <ResearchSources local={agent?.local} index={path?.sourceIndex} language={language}
         pending={!!agent?.searching || !!(running && path?.awaiting)}
         onUsePaper={item => appendSource(publicPaperUrl(item))}
@@ -96,17 +99,21 @@ function Plan({ sessionId, path, request, running, interrupted }: {
           {goals.map(goal => {
             const item = presentObjective(goal, language)
             const decision = review?.status === 'checked' && review.verdicts.get(item.id)
+            const trial = path?.trials?.get(item.id)
             return <li key={item.id} className="ps-1">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <p className="min-w-0 font-medium text-[var(--color-text-primary)]" dir="auto">{item.question}</p>
                 {review?.status === 'checked' && (decision
                   ? <Badge tone={decisions[decision.verdict].tone}>{t(decisions[decision.verdict].key)}</Badge>
-                  : <Badge variant="outline">{t('research.tree.status.unverified')}</Badge>)}
+                  : <Badge variant="outline">{t('research.plan.recheck')}</Badge>)}
                 {decision && decision.method && <span>{t(decision.method)}</span>}
                 {decision && decision.selection && <span className="tabular-nums">
                   {t('research.plan.selectedRows', decision.selection)}
                 </span>}
               </div>
+              {trial && <p className="tabular-nums">
+                {t(trial.key)}{trial.budget && <> · {t('research.plan.trialBudget', trial.budget)}</>}
+              </p>}
               <p>{t('research.workspace.alternative')} · <bdi>{item.alternative}</bdi></p>
               <p>{t('research.workspace.method')} · <bdi>{item.test}</bdi></p>
             </li>

@@ -4,6 +4,7 @@ import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
 import { qualifiedMeasurement, retainableMeasurement, reviewCounts, reviewMethodsFor } from '../../../../../src/shared/researchReview'
 import type { ResearchIndex } from '../../../../../src/shared/researchIndex'
+import { launchPauseReason, type LaunchPause } from '../../../../../src/shared/researchLaunch'
 import type { UIMessage } from '@/types/chat'
 import type { TranslationKey } from '@/i18n'
 import { studyMethodKey, studyResultSummary } from '@/components/chat/toolCallPresentation'
@@ -56,6 +57,17 @@ const correction = z.object({
   issues: z.array(z.object({ objective: id, code: z.string().optional(), link: z.string().optional() })).min(1).max(256),
 })
 const recheck = z.object({ objectives: z.array(id).max(8) })
+const trialRequest = z.object({
+  objective: id, source: receiptId, step: z.enum(['control', 'repair', 'sensitivity', 'replication']), parent: receiptId.optional(),
+})
+const trialReply = z.object({
+  trial: trialRequest.extend({ state: z.enum(['observed', 'failed', 'mismatch']), repairs: z.int().min(0).max(2) }),
+  remaining: z.int().min(0).max(7).optional(),
+})
+const poll = z.object({
+  id: receiptId, tool: z.literal('TaskOutput'), kind: z.literal('command'),
+  state: z.enum(['ok', 'failed', 'pending', 'partial']), usable: z.boolean(),
+})
 const proof = z.object({ id: receiptId, via: z.string(), metric, value: z.number().optional(), utc: utc.optional(), row: z.unknown().optional() })
 const assessment = z.object({ id, verdict, links: z.array(proof).max(8) })
 type Rows = z.infer<typeof request>['assessments']
@@ -66,6 +78,7 @@ type Table = { hash: string; totalRows: number; conflict?: boolean }
 type Selection = { table: Table; conditions: string; rows: RowCounts; statistics: Record<string, unknown> }
 type Decision = { verdict: Verdict; method?: TranslationKey; selection?: RowCounts }
 type Calculation = { objective?: string | null; column?: string; selection?: Selection }
+type TrialNotice = { key: TranslationKey; budget?: { repairs: number; remaining: number } }
 export type Objective = z.infer<typeof objective>
 export function presentObjective(item: Objective, language: ResearchLanguage, translations?: ReadonlyMap<string, string>): Objective {
   const display = (text: string) =>
@@ -79,20 +92,25 @@ export type StudyPath = {
   steps: { call: Call; result?: Result }[]
   objectives: Objective[]
   receipts: number
+  pause?: LaunchPause
+  job?: TranslationKey
+  trials?: Map<string, TrialNotice>
   fileRequested?: boolean
   review?: { status: 'unverified' | 'revise' } | { status: 'checked'; open: number; verdicts: Map<string, Decision>; noReadBack: boolean }
   sourceIndex?: ResearchIndex
   awaiting?: boolean
 }
 
+function singleContent(result: Result): unknown {
+  const data = result.content
+  if (!Array.isArray(data)) return data
+  if (data.length === 1 && data[0]?.type === 'text') return data[0].text
+}
+
 function receiptData(call: Call, result: Result) {
   if (result.isError || call.status === 'stopped' || call.isPending ||
       (call.originalToolUseId && result.originalToolUseId && call.originalToolUseId !== result.originalToolUseId)) return
-  let data = result.content
-  if (Array.isArray(data)) {
-    if (data.length !== 1 || data[0]?.type !== 'text') return
-    data = data[0].text
-  }
+  let data = singleContent(result)
   if (typeof data === 'string') {
     if (data.length > 32768) return
     try { data = JSON.parse(data) } catch { return }
@@ -102,6 +120,50 @@ function receiptData(call: Call, result: Result) {
   // Share the timeline's known action/status pairs. An unknown object or an
   // unpaired result is neither a receipt count nor a review decision.
   if (studyResultSummary(action, { content: data, isError: false }, key => key)) return data as Record<string, unknown>
+}
+
+function trialNotice(path: StudyPath, call: Call, data: Record<string, unknown>) {
+  const parsed = trialRequest.safeParse(call.input)
+  if (!parsed.success || !path.objectives.some(goal => goal.id === parsed.data.objective)) return
+  const input = parsed.data
+  if ((input.step === 'control') !== !input.parent) return
+  let notice: TrialNotice
+  if (data.status === 'waiting' || data.status === 'incomplete') {
+    notice = { key: data.status === 'waiting' ? 'study.trialWaiting' : 'research.plan.jobUnknown' }
+  } else {
+    const reply = trialReply.safeParse(data)
+    if (data.status !== 'recorded' || !reply.success) return
+    const { trial, remaining } = reply.data
+    if (trial.objective !== input.objective || trial.source !== input.source || trial.step !== input.step ||
+        trial.parent !== input.parent || (trial.step === 'repair') !== (trial.repairs > 0)) return
+    notice = { key: trial.state === 'failed' ? 'study.trialFailed' :
+      trial.state === 'mismatch' ? 'study.trialMismatch' : 'study.trialObserved' }
+    if (remaining !== undefined) {
+      if (remaining + trial.repairs > 7) return
+      notice.budget = { repairs: trial.repairs, remaining }
+    }
+  }
+  path.trials ??= new Map()
+  path.trials.set(input.objective, notice)
+  return notice
+}
+
+// An inspection orders receipts newest first. Only a paired native poll
+// can describe a job. Its output, task ID and command stay off the card.
+function inspectJob(path: StudyPath, call: Call, data: Record<string, unknown>) {
+  const input = call.input as { source?: unknown; offset?: unknown }
+  if (input.source || input.offset || data.truncated || !Array.isArray(data.receipts) || data.receipts.length > 32) return
+  const goals = recheck.safeParse(data)
+  if (!goals.success || !sameIds(goals.data.objectives, path.objectives.map(goal => goal.id))) return
+  for (const item of data.receipts) {
+    const parsed = poll.safeParse(item)
+    if (!parsed.success) continue
+    const { state, usable } = parsed.data
+    if (state === 'pending' || state === 'partial') {
+      if (!usable) path.job = state === 'pending' ? 'study.trialWaiting' : 'research.plan.jobUnknown'
+    } else delete path.job
+    return
+  }
 }
 
 function confirmedPlan(call: Call, data: unknown) {
@@ -276,17 +338,25 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
   }
   const byId = new Map<string, StudyPath['steps'][number]>()
   const seen = new Set<string>()
+  const shells = new Map<string, { original?: string; started: number; pause?: LaunchPause }>()
   const reviewing = new Set<string>()
   const inspections = new Set<string>()
   const calculations = new Map<string, Calculation>()
   const tables = new Map<string, Table>()
   let active: Call | undefined, repair: Repair | undefined
+  let jobInspection: Call | undefined, trialStarted = -1
   let purpose: string | undefined
   for (let i = start + 1; i < messages.length; i++) {
     const item = messages[i]!
     if (item.type === 'tool_use' && !item.parentToolUseId) {
       if (byId.has(item.toolUseId)) return
+      if (seen.has(item.toolUseId)) shells.delete(item.toolUseId)
       if (item.toolName !== 'ResearchStudy') {
+        if (purpose === 'analysis' && (item.toolName === 'Bash' || item.toolName === 'PowerShell') &&
+            !seen.has(item.toolUseId) && item.toolUseId.trim() && item.toolUseId.length <= 512 &&
+            !item.isPending && item.status !== 'stopped' && typeof (item.input as { command?: unknown } | null)?.command === 'string') {
+          shells.set(item.toolUseId, { original: item.originalToolUseId, started: i })
+        }
         seen.add(item.toolUseId)
         continue
       }
@@ -300,6 +370,11 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
       path.steps.push(step)
       byId.set(item.toolUseId, step)
       const action = (item.input as { action?: string } | null)?.action
+      if (purpose === 'analysis' && action === 'inspect') jobInspection = item
+      if (action === 'trial') {
+        trialStarted = i
+        jobInspection = undefined
+      }
       if (action === 'inspect' && path.review?.status === 'checked') inspections.add(item.toolUseId)
       if (purpose && action !== 'inspect' && action !== 'stage') {
         // Serial evidence gathering retires the verdict, not the repair.
@@ -307,11 +382,25 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
         if (active || action === 'plan') repair = undefined
         if (action === 'review') reviewing.add(item.toolUseId)
         active = reviewing.size > 1 ? undefined : item
-        path.review = { status: 'unverified' }
+        // Recomputing an explicitly withdrawn objective cannot certify it or
+        // erase the independent findings retained by the same inspection.
+        const objectiveId = (item.input as { objective?: unknown } | null)?.objective
+        const replacing = purpose === 'analysis' && (action === 'analyze' || action === 'series') &&
+          path.review?.status === 'checked' && typeof objectiveId === 'string' &&
+          path.objectives.some(goal => goal.id === objectiveId) && !path.review.verdicts.has(objectiveId)
+        if (!replacing) path.review = { status: 'unverified' }
       }
     } else if (item.type === 'tool_result' && !item.parentToolUseId) {
       const step = byId.get(item.toolUseId)
       if (!step) {
+        // Do not turn assistant text, stdout or an unpaired error into a
+        // receipt. Duplicate IDs withdraw even a previously matched notice.
+        const shell = shells.get(item.toolUseId)
+        if (shell && !shell.pause && item.isError === true && shell.original === item.originalToolUseId) {
+          const reason = launchPauseReason(singleContent(item))
+          if (reason) shell.pause = reason
+          else shells.delete(item.toolUseId)
+        } else shells.delete(item.toolUseId)
         seen.add(item.toolUseId)
         continue
       }
@@ -324,6 +413,16 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
       if (reviewing.delete(item.toolUseId)) repair = undefined
       if (latest) active = undefined
       if (!data) continue
+      if (purpose === 'analysis') {
+        if (latest && data.action === 'trial') {
+          const notice = trialNotice(path, step.call, data)
+          if (notice && data.status === 'recorded') {
+            for (const [id, shell] of shells) if (shell.started < trialStarted) shells.delete(id)
+            delete path.job
+          }
+        }
+        if (step.call === jobInspection && data.action === 'inspect' && data.status === 'working') inspectJob(path, step.call, data)
+      }
       if (data.action === 'plan') {
         const goal = confirmedPlan(step.call, data)
         if (!goal) continue
@@ -361,6 +460,7 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
           const prior = path.review.verdicts.get(id)?.verdict
           if (prior === 'supported' || prior === 'refuted') path.review.open++
           path.review.verdicts.delete(id)
+          path.trials?.delete(id)
         }
       } else if (data.action === 'review') {
         if (!purpose || !latest) continue
@@ -380,5 +480,7 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
       path.receipts++
     }
   }
+  // Preserve launch order even when errors arrive out of sequence.
+  for (const shell of shells.values()) if (shell.pause) path.pause = shell.pause
   return path
 }
