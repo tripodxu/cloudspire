@@ -1,8 +1,7 @@
 import { z } from 'zod/v4'
-import { normalizeArxiv, normalizeDoi } from '../../../../shared/researchIdentifiers.js'
 import { researchConcepts } from '../../../../shared/researchTopics.js'
 import { candidateGroups } from './discoveryIdentity.js'
-import { atomEntry, crossrefInterval, crossrefRecord, proxyFor, readMetadata, retryDelay } from './enrichment.js'
+import { atomEntry, crossrefDoi, crossrefInterval, crossrefRecord, proxyFor, readMetadata, retryDelay } from './enrichment.js'
 import { projectionFor } from './textMatch.js'
 
 export type DiscoveredPaper = {
@@ -99,27 +98,33 @@ async function summary(value: string | undefined, jats: boolean): Promise<{ abst
   }
 }
 
-const crossref = crossrefRecord.extend({ URL: z.string().optional(), abstract: z.unknown().optional() })
+const crossref = crossrefRecord.extend({ abstract: z.unknown().optional() })
 async function parseCrossref(body: string): Promise<DiscoveredPaper[]> {
   const { message } = z.object({
     status: z.literal('ok').optional(), message: z.object({ items: z.array(z.unknown()).max(32) }),
   }).parse(JSON.parse(body))
   const papers: DiscoveredPaper[] = []
+  let excluded = 0
   for (const item of message.items) {
     const parsed = crossref.safeParse(item)
     if (!parsed.success) continue
     const row = parsed.data
-    if (row.type && !['journal-article', 'proceedings-article', 'posted-content', 'book-chapter'].includes(row.type)) continue
-    const doi = normalizeDoi(row.DOI)
+    if (row.type && !['journal-article', 'proceedings-article', 'posted-content', 'book-chapter'].includes(row.type)) {
+      excluded++
+      continue
+    }
+    const doi = crossrefDoi(row)
     const title = plain(row.title[0]!)
-    if (!title || !doi || !row.DOI.startsWith('10.') || /\/\.{1,2}(?:\/|$)|[<>]/u.test(doi)) continue
-    if (row.URL !== undefined && (!/^https?:\/\/(?:dx\.)?doi\.org\//iu.test(row.URL) || normalizeDoi(row.URL) !== doi)) continue
+    if (!title || !doi) continue
     const authors = row.author?.map(a => a.name ?? [a.family, a.given].filter(Boolean).join(', '))
     const date = row.issued ?? row.published ?? row['published-print'] ?? row['published-online']
     const url = 'https://doi.org/' + doi.split('/').map(encodeURIComponent).join('/')
     const lead = await summary(typeof row.abstract === 'string' ? row.abstract : undefined, true)
     papers.push({ title, doi, url, source: 'crossref', ...metadata(authors, date?.['date-parts'][0]?.[0]), ...lead })
   }
+  // Excluded types are a valid empty search. A non-empty page with no
+  // interpretable record cannot establish that the search found nothing.
+  if (!papers.length && message.items.length > excluded) throw new SyntaxError()
   return papers
 }
 
@@ -137,16 +142,14 @@ async function parseArxiv(body: string): Promise<DiscoveredPaper[]> {
     const parsed = atomEntry.safeParse(item)
     if (!parsed.success) continue
     const row = parsed.data
-    const arxiv = normalizeArxiv(row.id)
+    const { arxiv, doi } = row
     const title = plain(row.title)
-    if (!title || !arxiv || !/^https?:\/\/arxiv\.org\/abs\/[^?#]+$/iu.test(row.id)) continue
-    const doi = row.doi && normalizeDoi(row.doi)
-    if (doi && /^10\.48550\/arxiv\./u.test(doi) &&
-        normalizeArxiv(doi)?.replace(/v\d+$/u, '') !== arxiv.replace(/v\d+$/u, '')) continue
+    if (!title) continue
     papers.push({ title, arxiv, url: 'https://arxiv.org/abs/' + arxiv, source: 'arxiv', ...(doi && { doi }),
       ...metadata(row.author?.map(a => a.name), Number(row.published?.match(/^(\d{4})-/u)?.[1])),
       ...await summary(row.summary, false) })
   }
+  if (!papers.length && feed && feed.entry?.length) throw new SyntaxError()
   return papers
 }
 
@@ -200,10 +203,18 @@ function rank(query: string, papers: DiscoveredPaper[]): Discovery {
   const score = relevance(query)
   const { groups, conflict } = candidateGroups(papers)
   const ranked = groups.map(group => {
-    // Keep a real edition carrying both IDs when possible. Copying its DOI
-    // onto a different version would manufacture a new citation.
-    const paper = group.find(row => row.arxiv && row.doi) ?? group[0]!
-    return { paper, hits: score(paper) }
+    // Score each edition's own title and abstract. Prefer both identifiers
+    // only to break a tie, never copy a DOI or summary between revisions.
+    let paper = group[0]!
+    let hits = score(paper)
+    for (const row of group.slice(1)) {
+      const candidate = score(row)
+      if (candidate > hits || candidate === hits && row.doi && row.arxiv && !(paper.doi && paper.arxiv)) {
+        paper = row
+        hits = candidate
+      }
+    }
+    return { paper, hits }
   }).sort((a, b) => b.hits - a.hits)
   const items = ranked.filter(item => item.hits > 0).slice(0, 5).map(item => item.paper)
   return { status: items.length ? 'ok' : conflict ? 'unavailable' : 'empty', items }

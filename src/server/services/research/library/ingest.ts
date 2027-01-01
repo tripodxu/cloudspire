@@ -5,7 +5,8 @@ import { ApiError } from '../../../middleware/errorHandler.js'
 import { researchIdSchema as id } from '../../../../shared/research.js'
 import { citationSchema, parseBibliographyRows, type BibliographyRow, type ImportFormat } from './bibliography.js'
 import {
-  combineFields, compareIdentifiers, editionKind, fingerprint, importFormat, labelPatch, labelsSchema, makePaper, parseOptions, recordAlternative,
+  combineFields, compareIdentifiers, disputedDraft, disputedTitle, editionKind, fingerprint, importFormat, labelPatch,
+  labelsSchema, makePaper, parseOptions, recordAlternative,
   type Attachment, type Paper, type ParseOptions,
 } from './model.js'
 import { originalBytes, rebindArchivedNotes, type ReadExternal } from './source.js'
@@ -152,13 +153,18 @@ function importOne(store: PaperStore, row: BibliographyRow, input: {
   if (input.agent && !fresh) return { id: paper.id, revision: paper.revision, outcome: 'unchanged' }
   const old = JSON.stringify(paper)
   const origin = citation.source ?? 'pdf'
-  if (edition && !paper.provenance.edition && (fresh || paper.edition === 'other')) {
+  const before = paper.citation
+  const titleConflict = !fresh && disputedTitle(before, citation)
+  // A conflicting bibliographic record cannot assign an incoming file to
+  // an existing edition. Embedded metadata is reviewed separately below.
+  if (titleConflict && attachment && citation.source) {
+    throw new ApiError(409, 'Ambiguous edition, choose a target', 'AMBIGUOUS_EDITION')
+  }
+  const disputed = !fresh && (disputedDraft(before, citation) || !!(before.doi && citation.doi && before.doi !== citation.doi))
+  if (edition && !titleConflict && !disputed && !paper.provenance.edition && (fresh || paper.edition === 'other')) {
     paper.edition = edition
     paper.provenance.edition = origin
   }
-  const before = paper.citation
-  const disputed = !!(before.doi && citation.doi && before.doi !== citation.doi ||
-    before.arxiv && citation.arxiv && before.arxiv !== citation.arxiv)
   if (disputed) {
     if (attachment) throw new ApiError(409, 'Ambiguous edition, choose a target', 'AMBIGUOUS_EDITION')
     recordAlternative(paper, citation, origin)

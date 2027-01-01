@@ -1,5 +1,6 @@
 import { z } from 'zod/v4'
 import { citationSchema, normalizeArxiv, normalizeDoi, type Citation } from './bibliography.js'
+import { matchesArxivDoi } from './discoveryIdentity.js'
 
 type Provider = 'crossref' | 'arxiv'
 type Transport = (url: string, init: RequestInit) => Promise<Response>
@@ -22,6 +23,7 @@ const date = z.object({ 'date-parts': z.array(z.array(z.number().int())) }).opti
 // HTML, JATS abstracts, external links or response bodies are copied verbatim.
 export const crossrefRecord = z.object({
   DOI: text, title: z.array(text).min(1), type: text.optional(), subtype: text.optional(),
+  URL: text.optional(),
   author: z.array(z.object({ name: text.optional(), given: text.optional(), family: text.optional() })).optional(),
   'container-title': strings, subject: strings, event: z.object({ name: text.optional() }).optional(),
   published: date, 'published-print': date, 'published-online': date, issued: date,
@@ -29,9 +31,16 @@ export const crossrefRecord = z.object({
   ISBN: strings, ISSN: strings, publisher: text.optional(),
 })
 
+export function crossrefDoi(row: z.infer<typeof crossrefRecord>) {
+  const doi = normalizeDoi(row.DOI)
+  if (!doi || !row.DOI.startsWith('10.') || /\/\.{1,2}(?:\/|$)|[<>]/u.test(doi)) return
+  if (row.URL && (!/^https?:\/\/(?:dx\.|www\.)?doi\.org\//iu.test(row.URL) || normalizeDoi(row.URL) !== doi)) return
+  return doi
+}
+
 function fromCrossref(body: string, requested: string): Citation {
-  const { message } = z.object({ message: crossrefRecord }).parse(JSON.parse(body))
-  if (normalizeDoi(message.DOI) !== requested) throw new SyntaxError()
+  const { message } = z.object({ status: z.literal('ok').optional(), message: crossrefRecord }).parse(JSON.parse(body))
+  if (crossrefDoi(message) !== requested) throw new SyntaxError()
   const published = message['published-print'] ?? message.published ?? message['published-online'] ?? message.issued
   const venue = message['container-title']?.[0]
   const conferencePaper = message.type === 'proceedings-article'
@@ -51,6 +60,14 @@ function fromCrossref(body: string, requested: string): Citation {
 export const atomEntry = z.object({
   id: text, title: text, summary: text.optional(), published: text.optional(),
   author: z.array(z.object({ name: text })).optional(), doi: text.optional(),
+}).transform((row, ctx) => {
+  const arxiv = normalizeArxiv(row.id)
+  const doi = normalizeDoi(row.doi ?? '')
+  if (!arxiv || !/^https?:\/\/(?:www\.)?arxiv\.org\/abs\/[^?#]+$/iu.test(row.id) || !matchesArxivDoi(arxiv, doi)) {
+    ctx.addIssue({ code: 'custom', message: 'Inconsistent arXiv identifier' })
+    return z.NEVER
+  }
+  return { ...row, arxiv, doi }
 })
 
 async function fromArxiv(body: string, requested: string): Promise<Citation | null> {
@@ -64,12 +81,11 @@ async function fromArxiv(body: string, requested: string): Promise<Citation | nu
     .parse(parser.parse(body, true))
   const entry = feed.entry?.[0]
   if (!entry) return null
-  if (!/^https?:\/\/(?:www\.)?arxiv\.org\/abs\//iu.test(entry.id)) throw new SyntaxError()
-  const arxiv = normalizeArxiv(entry.id)
-  if (!arxiv || (arxiv !== requested && arxiv.replace(/v\d+$/u, '') !== requested)) throw new SyntaxError()
+  const { arxiv, doi } = entry
+  if (arxiv !== requested && arxiv.replace(/v\d+$/u, '') !== requested) throw new SyntaxError()
   const year = entry.published?.match(/^(\d{4})-/u)?.[1]
   return {
-    source: 'arxiv', arxiv, doi: normalizeDoi(entry.doi ?? ''), title: entry.title.replace(/\s+/gu, ' '),
+    source: 'arxiv', arxiv, doi, title: entry.title.replace(/\s+/gu, ' '),
     authors: entry.author?.map(author => author.name), year: year ? Number(year) : undefined,
     abstract: entry.summary, url: 'https://arxiv.org/abs/' + arxiv,
   }

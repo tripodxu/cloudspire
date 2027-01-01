@@ -670,6 +670,191 @@ test('a versionless arXiv lookup keeps latest-version metadata out of the main r
   expect(version.citation.doi).toBeUndefined()
 })
 
+test('an arXiv abstract stays with its candidate when the publication identifier or full title conflicts', async () => {
+  using l = library()
+  const returned = '海洋热含量与风场：年代际协同变化'
+  for (const [i, title, doi, conflict] of [
+    [1, returned, '10.1234/other', true],
+    [2, '暖季短时强降水的日变化机制研究', '10.1234/paper', true],
+    [3, '海洋热含量 与风场：年代际协同变化', '10.1234/paper', false],
+    [4, '', '10.1234/paper', false],
+    [5, '海洋热含量与风场', '10.1234/paper', false],
+    [6, returned, '10.48550/arXiv.2401.00006', false],
+    [7, returned, '10.48550/arXiv.2401.00007v1', true],
+  ] as const) {
+    const id = '2401.0000' + i + 'v2'
+    const original = await l.add('entry-' + i, '@misc{p,type={preprint},arxiv={' + id +
+      '},doi={' + doi + '}' + (title ? ',title={' + title + '}' : '') + '}')
+    const enrich = createPaperEnricher({ transport: async () => new Response(
+      '<feed xmlns:arxiv="http://arxiv.org/schemas/atom"><entry><id>https://arxiv.org/abs/' + id + '</id>' +
+      '<title>' + returned + '</title><arxiv:doi>10.1234/PAPER</arxiv:doi><summary>Index summary</summary></entry></feed>',
+    ) })
+    const action = { requestId: 'enrich-' + i, network: true as const, provider: 'arxiv' as const,
+      expectedRevision: original.revision }
+    const receipt = await enrichPaper(l.op, original.id, action, enrich)
+    const current = l.store.require(original.id)
+    if (conflict) {
+      expect(receipt).toMatchObject({ status: 'ok', conflict: true })
+      expect(current.citation).toEqual(original.citation)
+      expect(current.provenance).toEqual(original.provenance)
+      expect(current.alternatives).toMatchObject([{ citation: { title: returned, doi: '10.1234/paper', abstract: 'Index summary' } }])
+      expect(await enrichPaper(l.op, original.id, action, enrich)).toEqual(receipt)
+    } else {
+      expect(current.citation).toMatchObject({ title: title || returned, abstract: 'Index summary', arxiv: id })
+      expect(current.citation.doi).toBe(original.citation.doi)
+    }
+  }
+})
+
+test('switching draft revisions retires the old lookup but preserves user fields, cleared fields and original files', async () => {
+  using l = library()
+  const url = 'https://arxiv.org/abs/2401.01234v1'
+  const draft = await l.add('draft', url, createSyntheticPdf([['Body of the original file']]))
+  const lookup = async (p: Paper, version: string) => {
+    const id = '2401.01234' + version
+    const enrich = createPaperEnricher({ transport: async () => new Response(
+      '<feed><entry><id>https://arxiv.org/abs/' + id + '</id><title>Study ' + version + '</title>' +
+      '<summary>Summary ' + version + '</summary><published>2022-03-01</published>' +
+      '<author><name>From index</name></author></entry></feed>',
+    ) })
+    await enrichPaper(l.op, p.id, {
+      requestId: 'lookup-' + version, expectedRevision: p.revision, network: true, provider: 'arxiv',
+    }, enrich)
+    return l.store.require(p.id)
+  }
+  const v1 = await lookup(draft, 'v1')
+  const { revision } = editPaper(l.op, v1.id, editSchema.parse({
+    requestId: 'correct', expectedRevision: v1.revision, clear: ['year'],
+    citation: { arxiv: url, authors: ['Reader choice'] },
+  }))
+  const prior = l.store.require(v1.id, revision)
+  expect(prior.citation.abstract).toBe('Summary v1')
+  expect(prior.alternatives[0]!.citation).not.toHaveProperty('abstract')
+  const change = editSchema.parse({
+    requestId: 'switch', expectedRevision: revision, citation: { arxiv: 'https://arxiv.org/pdf/2401.01234v2.pdf' },
+  })
+  const saved = editPaper(l.op, v1.id, change)
+  expect(editPaper(l.op, v1.id, change)).toEqual(saved)
+  const next = l.store.require(v1.id, saved.revision)
+  expect(next.citation).toEqual({ source: 'identifier', raw: url, arxiv: '2401.01234v2', authors: ['Reader choice'] })
+  expect(next.provenance).not.toHaveProperty('abstract')
+  expect(next.provenance.year).toBe('user')
+  expect(next.attachments).toEqual(draft.attachments)
+  expect(next.alternatives.slice(0, -1)).toEqual(prior.alternatives)
+  expect(next.alternatives.at(-1)).toMatchObject({
+    origin: 'previous', citation: { arxiv: '2401.01234v1', title: 'Study v1', abstract: 'Summary v1', url },
+  })
+  const v2 = await lookup(next, 'v2')
+  expect(v2.citation).toMatchObject({
+    title: 'Study v2', abstract: 'Summary v2', url: 'https://arxiv.org/abs/2401.01234v2', authors: ['Reader choice'],
+  })
+  expect(v2.citation.year).toBeUndefined()
+})
+
+test('correcting a DOI separates its imported abstract and Crossref fields without losing the source record', async () => {
+  using l = library()
+  const raw = '@article{a,doi={10.1234/old},abstract={First paper text},url={https://doi.org/10.1234/old}}'
+  const p = await l.add('record', raw)
+  const enrich = createPaperEnricher({ transport: async () => Response.json({ message: {
+    DOI: '10.1234/old', title: ['Index title'], author: [{ name: 'Index author' }], published: { 'date-parts': [[2021]] },
+  } }) })
+  await enrichPaper(l.op, p.id, {
+    requestId: 'lookup', expectedRevision: p.revision, network: true, provider: 'crossref',
+  }, enrich)
+  const same = editPaper(l.op, p.id, editSchema.parse({
+    requestId: 'same', expectedRevision: l.store.require(p.id).revision, citation: { doi: 'https://doi.org/10.1234/OLD' },
+  }))
+  expect(l.store.require(p.id, same.revision).citation).toMatchObject({ abstract: 'First paper text', year: 2021 })
+  editPaper(l.op, p.id, {
+    requestId: 'correct', expectedRevision: same.revision, citation: { title: 'Correct title', doi: '10.1234/new' },
+  })
+  const corrected = l.store.require(p.id)
+  expect(corrected.citation).toMatchObject({ title: 'Correct title', doi: '10.1234/new', raw })
+  for (const field of ['abstract', 'authors', 'url', 'year']) expect(corrected.citation).not.toHaveProperty(field)
+  expect(corrected.alternatives).toMatchObject([{ origin: 'previous', citation: {
+    title: 'Index title', authors: ['Index author'], year: 2021, abstract: 'First paper text', doi: '10.1234/old',
+  } }])
+})
+
+test('conflicting titles quarantine reimported content even without an abstract or with a repeated import', async () => {
+  using l = library()
+  const p = await l.add('first', '@article{a,title={Arctic tides},doi={10.1234/tides}}')
+  for (const [index, field] of ['', ',abstract={Other paper text}'].entries()) {
+    const input = '@article{b,title={Desert soils},doi={10.1234/tides},author={Other},year={2020}' + field + '}'
+    const first = await importPaper(l.op, importSchema.parse({ requestId: 'other-' + index, input }))
+    expect(first.items).toMatchObject([{ id: p.id, outcome: 'conflict' }])
+    const current = await l.add('repeat-' + index, input)
+    expect(current.citation).toEqual(p.citation)
+    expect(current.provenance).toEqual(p.provenance)
+    expect(current.revision).toBe(first.items[0]!.revision)
+    expect(current.alternatives).toHaveLength(index + 1)
+    expect(current.alternatives.at(-1)).toMatchObject({ origin: 'bibtex', citation: { title: 'Desert soils', raw: input } })
+    await expect(l.add('file-' + index, input, createSyntheticPdf([['Desert soils']]))).rejects.toThrow('Ambiguous')
+    expect(l.store.require(p.id)).toEqual(current)
+  }
+  const matched = await l.add('match', '@article{x,title={Arctic tides},doi={10.1234/tides},abstract={Verified title}}')
+  expect(matched.citation.abstract).toBe('Verified title')
+})
+
+test('a conflicting index title without a summary cannot supply authors or links, retaining the same-DOI Crossref year', async () => {
+  using l = library()
+  for (const provider of ['arxiv', 'crossref'] as const) {
+    const draft = provider === 'arxiv'
+    const p = await l.add(provider, draft ? '@misc{p,arxiv={2401.01234v1},title={Aerosols}}'
+      : '@article{p,doi={10.1234/aerosols},title={Aerosols}}')
+    const enrich = createPaperEnricher({ transport: async () => draft ? new Response(
+      '<feed><entry><id>https://arxiv.org/abs/2401.01234v1</id><title>Salinity</title>' +
+      '<author><name>Other</name></author><published>2020-01-01</published><doi>10.1234/salt</doi></entry></feed>',
+    ) : Response.json({ message: {
+      DOI: '10.1234/aerosols', title: ['Salinity'], author: [{ name: 'Other' }], published: { 'date-parts': [[2020]] },
+    } }) })
+    const result = await enrichPaper(l.op, p.id, {
+      requestId: 'look-' + provider, expectedRevision: p.revision, network: true, provider,
+    }, enrich)
+    expect(result).toMatchObject({ status: 'ok', conflict: true })
+    const current = l.store.require(p.id)
+    expect(current.citation).toEqual(draft ? p.citation : { ...p.citation, year: 2020 })
+    expect(current.alternatives).toMatchObject([{ origin: provider, citation: { title: 'Salinity', authors: ['Other'] } }])
+  }
+})
+
+test('changing an arXiv resolver DOI cannot keep a stale draft or its lookup under another identifier', async () => {
+  using l = library()
+  const url = 'https://doi.org/10.48550/arXiv.2401.11234v1'
+  const p = await l.add('resolver', url)
+  const lookup = createPaperEnricher({ transport: async () => new Response(
+    '<feed><entry><id>https://arxiv.org/abs/2401.11234v1</id><title>Original</title>' +
+    '<summary>Prior results</summary><author><name>Earlier</name></author></entry></feed>',
+  ) })
+  await enrichPaper(l.op, p.id, {
+    requestId: 'lookup', network: true, provider: 'arxiv', expectedRevision: p.revision,
+  }, lookup)
+  const prior = l.store.require(p.id)
+  expect(prior.citation).toMatchObject({ arxiv: '2401.11234v1', authors: ['Earlier'], title: 'Original' })
+  const next = editPaper(l.op, p.id, editSchema.parse({
+    requestId: 'correct', expectedRevision: prior.revision, citation: { doi: '10.1234/new', abstract: 'Reader addition' },
+  }))
+  const current = l.store.require(p.id, next.revision)
+  expect(current.citation).toEqual({ source: 'identifier', raw: url, doi: '10.1234/new', abstract: 'Reader addition' })
+  expect(current.alternatives.at(-1)).toMatchObject({ origin: 'previous', citation: {
+    title: 'Original', abstract: 'Prior results', arxiv: '2401.11234v1', authors: ['Earlier'],
+  } })
+})
+
+test('an imported resolver alias for a different draft cannot bridge into an exact existing version', async () => {
+  using l = library()
+  const prior = await l.add('draft', 'arXiv:2401.91234v1')
+  const input = '@misc{bad,arxiv={2401.91234v1},doi={10.48550/arXiv.2401.91234v2},abstract={Other edition}}'
+  const receipt = await importPaper(l.op, importSchema.parse({ requestId: 'bridge', input }))
+  expect(receipt.items).toMatchObject([{ id: prior.id, outcome: 'conflict' }])
+  const after = l.store.require(prior.id)
+  expect(after.citation).toEqual(prior.citation)
+  expect(after.provenance).toEqual(prior.provenance)
+  expect(after.alternatives).toMatchObject([{ origin: 'bibtex', citation: { raw: input, abstract: 'Other edition' } }])
+  const matched = await l.add('base', '@misc{x,arxiv={2401.91234v1},doi={10.48550/arXiv.2401.91234},abstract={Matched}}')
+  expect(matched.citation.abstract).toBe('Matched')
+})
+
 test('a publication returned for the DOI of a preprint cannot fill its missing journal and year', async () => {
   using l = library()
   const original = await l.add('preprint', '@misc{a,type={preprint},doi={10.1234/formal}}')

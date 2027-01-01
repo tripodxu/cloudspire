@@ -1,8 +1,11 @@
 import { z } from 'zod/v4'
 import { researchIdSchema as id } from '../../../../shared/research.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
-import { citationSchema, type Citation } from './bibliography.js'
-import { combineFields, compareIdentifiers, editionKind, labelPatch, recordAlternative, withoutRaw, type Paper } from './model.js'
+import { citationSchema, normalizeArxiv, normalizeDoi, type Citation } from './bibliography.js'
+import { matchesArxivDoi } from './discoveryIdentity.js'
+import {
+  combineFields, compareIdentifiers, disputedDraft, disputedTitle, editionKind, labelPatch, recordAlternative, withoutRaw, type Paper,
+} from './model.js'
 import { createPaperEnricher } from './enrichment.js'
 import { type Operation } from './ingest.js'
 import { selectionSchema } from './operations.js'
@@ -28,6 +31,40 @@ function metadata(paper: Paper) {
 
 function saveMetadata(op: Operation, paper: Paper, previous: string) {
   return previous === metadata(paper) ? { id: paper.id, revision: paper.revision } : op.store.update(paper)
+}
+
+// A provider lookup belongs to the identifier used for that lookup. Retire
+// stale fields into the same 'previous' record as the corrected identifier.
+// Clearing a field or writing a replacement in this edit takes precedence.
+function retireLookup(paper: Paper, before: Citation) {
+  const current = paper.citation
+  const alias = normalizeArxiv(before.doi ?? '')
+  // A resolver link can supply both identifiers on import. If one side
+  // goes away, retire its implicit counterpart and the lookup it keyed.
+  if (alias && before.doi !== current.doi && current.arxiv === alias && paper.provenance.arxiv !== 'user') {
+    delete current.arxiv
+    delete paper.provenance.arxiv
+  }
+  if (alias && before.arxiv !== current.arxiv && current.doi === before.doi && paper.provenance.doi !== 'user' &&
+      (!current.arxiv || !matchesArxivDoi(current.arxiv, current.doi))) {
+    delete current.doi
+    delete paper.provenance.doi
+  }
+  const doiChanged = !!before.doi && before.doi !== current.doi
+  const draftChanged = !!before.arxiv && before.arxiv !== current.arxiv
+  if (!doiChanged && !draftChanged) return
+  const url = before.url ?? ''
+  for (const key of Object.keys(before)) {
+    const origin = paper.provenance[key]
+    if (origin === 'user' || key === 'source') continue
+    const provider = origin === 'arxiv' && draftChanged || origin === 'crossref' && doiChanged
+    const oldLink = key === 'url' && (doiChanged && normalizeDoi(url) === before.doi ||
+      draftChanged && normalizeArxiv(url) === before.arxiv)
+    if (provider || oldLink || key === 'abstract') {
+      delete current[key]
+      delete paper.provenance[key]
+    }
+  }
 }
 
 export function editPaper(op: Operation, paperId: string, input: z.output<typeof editSchema>) {
@@ -56,6 +93,7 @@ export function editPaper(op: Operation, paperId: string, input: z.output<typeof
           paper.provenance[field] = 'user'
         }
       }
+      retireLookup(paper, before)
       // A correction records only the replaced fields. A title correction
       // must not make another persisted copy of a long abstract.
       const previous = Object.fromEntries(Object.entries(before).filter(([key, value]) =>
@@ -127,6 +165,14 @@ export function organizePapers(op: PaperAccess, input: z.output<typeof organizeS
 
 const remote = createPaperEnricher()
 
+function disputedIdentifiers(current: Citation, candidate: Citation) {
+  if (disputedDraft(current, candidate)) return true
+  // The repository DOI of a preprint and its publication DOI can coexist.
+  // Two different publication DOIs must not share a new abstract or authors.
+  return !!(current.doi && candidate.doi && current.doi !== candidate.doi &&
+    !normalizeArxiv(current.doi) && !normalizeArxiv(candidate.doi))
+}
+
 export async function enrichPaper(op: Operation, paperId: string, input: z.infer<typeof enrichmentSchema>, enrich = remote) {
   op.check()
   const replay = op.store.replay<{ status: 'ok'; id: string; revision: string; conflict: boolean }>(
@@ -148,13 +194,13 @@ export async function enrichPaper(op: Operation, paperId: string, input: z.infer
     // A latest-version URL would pin a versionless ID on reimport. Keep
     // the entire response separate when its revision or publication differs.
     const incoming = editionKind(candidate)
-    const otherRevision = current.citation.arxiv && candidate.arxiv && current.citation.arxiv !== candidate.arxiv
-    if (otherRevision || incoming !== 'other' && current.edition !== 'other' && incoming !== current.edition) {
+    if (disputedIdentifiers(current.citation, candidate) ||
+        incoming !== 'other' && current.edition !== 'other' && incoming !== current.edition) {
       recordAlternative(current, candidate, input.provider)
       return { status: 'ok' as const, conflict: true, ...saveMetadata(op, current, snapshot) }
     }
     const linkedPublication = current.edition === 'preprint' && candidate.doi && !current.citation.doi
-    if (linkedPublication) {
+    if (linkedPublication && !disputedTitle(current.citation, candidate)) {
       recordAlternative(current, candidate, input.provider)
       delete candidate.doi
     }

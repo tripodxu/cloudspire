@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod/v4'
 import { evidenceLinkSchema, researchIdSchema as id } from '../../../../shared/research.js'
 import { citationSchema, type Citation } from './bibliography.js'
+import { comparableTitle, matchesArxivDoi } from './discoveryIdentity.js'
 
 export function fingerprint(data: string | Uint8Array) {
   return createHash('sha256').update(data).digest('hex')
@@ -160,14 +161,39 @@ export function recordAlternative(paper: Paper, candidate: Citation, origin: str
   }
 }
 
+// Compare across fields as well: the DOI may be a resolver for a different
+// arXiv revision even if both rows supplied the same explicit eprint ID.
+export function disputedDraft(current: Citation, candidate: Citation) {
+  if (current.arxiv && candidate.arxiv && current.arxiv !== candidate.arxiv) return true
+  const draft = current.arxiv ?? candidate.arxiv
+  return !!draft && (!matchesArxivDoi(draft, current.doi) || !matchesArxivDoi(draft, candidate.doi))
+}
+
+// A source may omit a subtitle, but matching identifiers alone must not
+// splice the content of a different work into a selected edition.
+export function disputedTitle(current: Citation, candidate: Citation) {
+  if (!current.title || !candidate.title) return false
+  const title = comparableTitle(current.title)
+  const incoming = comparableTitle(candidate.title)
+  return title !== incoming && !incoming.startsWith(title + ':') && !title.startsWith(incoming + ':')
+}
+
 // Preserve the supplied record and source of each field. A new source never
 // overwrites an existing value or a field the reader explicitly cleared.
 export function combineFields(paper: Paper, candidate: Citation, origin: string) {
   const existing = paper.citation
   const updates: Record<string, unknown> = {}
-  let conflict = false
+  const disputed = disputedTitle(existing, candidate)
+  // A reader may rename a paper and still obtain its venue on reimport.
+  // Keep the same-DOI Crossref year lookup too. Neither exception admits
+  // content, authors, new identifiers, or fields from a different draft.
+  const samePublication = paper.edition !== 'preprint' && existing.doi && existing.doi === candidate.doi &&
+    !existing.arxiv && !candidate.arxiv && !candidate.abstract
+  const venue = paper.provenance.title === 'user' && ['bibtex', 'ris', 'zotero'].includes(origin)
+  let conflict = disputed
   for (const [key, value] of Object.entries(candidate)) {
     if (key === 'source' || key === 'raw' || value === undefined) continue
+    if (disputed && !(samePublication && (key === 'year' && origin === 'crossref' || key === 'journal' && venue))) continue
     const before = existing[key as keyof Citation]
     if (before === undefined && paper.provenance[key] !== 'user') {
       updates[key] = value

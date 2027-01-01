@@ -96,6 +96,49 @@ test('retains an actual edition with both identifiers when an earlier hit only c
   expect(result.items).toHaveLength(1)
 })
 
+test('rank matching editions before choosing a representative without borrowing a sibling abstract or DOI', async () => {
+  const abstract = 'Regional precipitation is measured independently using gauges.'
+  const draft = atom('2309.12345v1', 'Radar observations', '<arxiv:doi>10.1234/journal</arxiv:doi>')
+  const revision = atom('2309.12345v2', 'Radar observations').replace('Not a full text', abstract)
+  for (const entries of [[draft, revision], [revision, draft]]) {
+    const result = await discoverPapers('radar precipitation', signal, {
+      transport: async url => url.includes('crossref') ? rows() : feed(...entries),
+    })
+    expect(result.items).toMatchObject([{ arxiv: '2309.12345v2', url: 'https://arxiv.org/abs/2309.12345v2', abstract }])
+    expect(result.items[0]).not.toHaveProperty('doi')
+  }
+})
+
+test('a resolver DOI cannot change the explicit arXiv revision of an index entry', async () => {
+  const entry = (id: string, suffix: string) => atom(id, query, '<arxiv:doi>10.48550/arXiv.' + suffix + '</arxiv:doi>')
+  const result = await discoverPapers(query, signal, {
+    transport: async url => url.includes('crossref') ? rows() : feed(
+      entry('2309.12345v2', '2309.12345v1'), entry('2309.22345v2', '2309.22345'),
+      entry('2309.32345v2', '2309.32345v2'), entry('2309.42345v1', '2309.52345'),
+    ),
+  })
+  expect(result.items.map(row => row.arxiv)).toEqual(['2309.22345v2', '2309.32345v2'])
+})
+
+test('different explicit revisions can be retitled, but conflicting names for one revision remain unresolved', async () => {
+  const result = await discoverPapers(query, signal, { transport: async url => url.includes('crossref') ? rows() : feed(
+    atom('2309.12345v1', 'Upper ocean measurements'), atom('2309.12345v2', query),
+    atom('2309.22345v1', 'Upper ocean measurements'), atom('2309.22345v1', query),
+    atom('2309.32345', 'Upper ocean measurements'), atom('2309.32345v1', query),
+  ) })
+  expect(result.items.map(row => row.arxiv)).toEqual(['2309.12345v2'])
+})
+
+test('Chinese title wrapping preserves the same DOI without equating distinct words or numeric signs', async () => {
+  const result = await discoverPapers('台风暴雨', signal, { transport: async () => rows(
+    record('valid', '台风暴雨的结构'), record('VALID', '台风\n暴雨的结构'),
+    record('different', '台风暴雨的结构'), record('different', '暴雨台风的结构'),
+    record('sign', '台风暴雨变化 +2'), record('sign', '台风暴雨变化 -2'),
+    record('other', '台风暴雨的结构'),
+  ) })
+  expect(result.items.map(row => row.doi)).toEqual(['10.1234/valid', '10.1234/other'])
+})
+
 test('empty primary discovery can fall back to arXiv, retaining a verified version and ignoring foreign IDs', async () => {
   const calls: string[] = []
   const result = await discoverPapers(query, signal, { transport: async url => {
@@ -251,6 +294,19 @@ test('malformed or oversized metadata is discarded and empty results remain dist
   expect(empty).toEqual({ status: 'empty', items: [] })
   expect(await discoverPapers(query, signal, { transport: async () => { throw Error('secret provider details') } }))
     .toEqual({ status: 'network', items: [] })
+})
+
+test('an index containing only contradictory records is unavailable even if the other index found nothing', async () => {
+  for (const malformed of ['crossref', 'arxiv']) {
+    const result = await discoverPapers(query, signal, { transport: async url => url.includes('crossref')
+      ? malformed === 'crossref' ? rows({ ...record('one', query), URL: 'https://doi.org/10.1234/two' }) : rows()
+      : malformed === 'arxiv' ? feed(atom('2309.12345v2', query, '<arxiv:doi>10.48550/arXiv.2309.12345v1</arxiv:doi>')) : feed(),
+    })
+    expect(result).toEqual({ status: 'unavailable', items: [] })
+  }
+  const excluded = await discoverPapers(query, signal, { transport: async url => url.includes('crossref')
+    ? rows({ ...record('data', query), type: 'dataset' }) : feed() })
+  expect(excluded).toEqual({ status: 'empty', items: [] })
 })
 
 test('a local fallback spacing guard never changes a primary network error into a provider rate limit', async () => {

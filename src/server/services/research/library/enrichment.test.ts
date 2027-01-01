@@ -73,6 +73,25 @@ describe('explicit, bounded metadata lookups', () => {
     expect(report).not.toHaveProperty('citation.kind')
   })
 
+  test('single-record lookups reject contradictory resolver fields while preserving valid DOI spellings', async () => {
+    const crossref = (URL: string, status = 'ok') => createPaperEnricher({
+      transport: async () => Response.json({ status, message: { ...message, URL } }),
+    })(citation, authorization())
+    expect(await crossref('https://doi.org/10.1234/different')).toEqual({ status: 'invalid' })
+    expect(await crossref('HTTPS://DX.DOI.ORG/10.1234%2FDOI')).toMatchObject({ status: 'ok' })
+    expect(await crossref('https://doi.org/10.1234/doi', 'failed')).toEqual({ status: 'invalid' })
+
+    const arxiv = (suffix: string) => createPaperEnricher({
+      transport: async () => new Response(atom.replace('10.1234/Pub', '10.48550/arXiv.' + suffix)),
+    })({ arxiv: '2401.12345v2' }, authorization())
+    for (const suffix of ['2401.12345v1', '2401.12346']) {
+      expect(await arxiv(suffix)).toEqual({ status: 'invalid' })
+    }
+    for (const suffix of ['2401.12345', '2401.12345v2']) {
+      expect(await arxiv(suffix)).toMatchObject({ status: 'ok', citation: { arxiv: '2401.12345v2' } })
+    }
+  })
+
   test('an arXiv Atom response must match the requested revision, and one connection waits 3 s between starts', async () => {
     let time = 0
     const requests: string[] = []
