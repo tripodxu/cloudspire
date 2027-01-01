@@ -18,6 +18,7 @@ import {
 } from './studySessionProvider'
 import { digest, validName, type StudySource } from './studySessionTools'
 import { createReadbackTrace } from './studyReadback'
+import { createStudyTiming } from './studyTiming'
 import { createStudySandbox } from './studySandbox'
 import { deadlineReport } from './studyDeadline'
 import { partialReportTitles } from '../../../src/tools/ResearchStudyTool/reportNotes'
@@ -713,6 +714,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
   })
   const expected = expectedStudyTools(options.baseline)
   const started = Date.now()
+  const timing = createStudyTiming(started)
   try {
     const config = { mcpServers: { study: {
       type: 'stdio', command: process.execPath, args: ['--no-env-file', join(import.meta.dir, 'studySessionTools.ts'), home,
@@ -855,6 +857,7 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
                 continue
               }
               call.failed = !!block.is_error
+              timing.finish(call, frame)
               readback.finish(call, block.content)
               const details = frame.message.content.length === 1 ? frame.tool_use_result : undefined
               if (call.tool === nativeStudyTool) {
@@ -891,8 +894,10 @@ async function runCli(home: string, prompt: string, target: StudyTarget, options
         gateway.receipts.every((row, i, all) => row.status === 200 ||
           (i === all.length - 1 && row.status === 0 && row.failure === 'aborted'))
         ? (sources: StudySource[], tools: unknown[]) => deadlineReport(home, raw, prompt, promptId, sources, tools) : undefined
+      const elapsedMs = Date.now() - started
       return {
-        answer, readback, status, model: target.model, elapsedMs: Date.now() - started, exit, subtype, resultError, stopReason,
+        answer, readback, status, model: target.model, elapsedMs, exit, subtype, resultError, stopReason,
+        ...(!malformed && { timing: timing.report(calls, elapsedMs, status === 'completed') }),
         replay,
         partialReport: status === 'failed' && !malformed && !answer && resultError && exit !== 0 ? partialReport : undefined,
         streamStopReason: malformed || gateway.blocked() ? 'unknown' : stream.last(gateway.receipts.length),

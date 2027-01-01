@@ -49,6 +49,8 @@ bun --no-env-file $blind freeze "$review/plan.json" "$review/frozen.json"
 
 仅使用已授权的既有实验结果。每次运行的目录包含原始 `summary.json` 和 `answer.md`。另存私有来源文件，必填 `task`、`side`、`commit`。可选的 `firstValidMs`、`computeMs` 分别取首个有效结果的时间和累计计算用量，单位均为毫秒。线上资料有变动时通过 `online` 数组记录每份内容的 `capturedAt` 与 `sha256`。在线快照元数据只作留痕，不能替代两侧相同的已冻结输入。
 
+[计时器](../../scripts/quality-gate/research/studyTiming.ts)只用 SDK 单个工具结果上的生成时间与执行时长。新记录中的 `timing.calculations[].call` 是完整 `calls` 序列中从 1 开始的编号。独立复核人员先核对资料版本、目标、共同样本及单位，再将通过的编号传给 `reviewedStudyTiming(summary, verified)`，将返回值并入该次运行的私有来源文件。不得直接取第一次 `computed`。首个有效结果从隔离 CLI 启动算起，累计计算量是 `analyze`、`series` 和域内 `summarize` 各次执行的墙钟毫秒之和，包含失败和重试，并行时可能有重叠。这里不测 CPU、GPU 占用，也不涵盖外部队列。旧版无时钟记录、计算帧不完整或结果未经审定时，缺失指标保持空缺。
+
 ```powershell
 bun --no-env-file $blind normalize "$review/control-run" "$review/control-origin.json" "$review/control.json"
 bun --no-env-file $blind normalize "$review/candidate-run" "$review/candidate-origin.json" "$review/candidate.json"

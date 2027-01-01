@@ -1539,6 +1539,16 @@ for (const baseline of [true, false]) test('real CLI, isolated study tools and v
     expect(saved.requests[1]).toMatchObject({ forcedNoTools: false, studyReminder: !baseline, finalReminder: false })
     expect(saved.requests.at(-1)).toMatchObject({ forcedNoTools: !baseline, studyReminder: !baseline, finalReminder: !baseline })
     expect(saved.calls.map((item: { tool: string }) => item.tool)).toEqual(scripted.map(([name]) => name))
+    const measurements = saved.timing?.calculations
+    expect(measurements?.map((row: { call: number }) => row.call)).toEqual(baseline ? [2] : [4, 8])
+    let execution = 0
+    for (const row of measurements) {
+      expect(row.finishedMs).toBeLessThanOrEqual(saved.elapsedMs)
+      expect(row.durationMs).toBeGreaterThanOrEqual(0)
+      expect(row.durationMs).toBeLessThanOrEqual(row.finishedMs)
+      execution += row.durationMs
+    }
+    expect(saved.timing).toEqual({ calculations: measurements, computeMs: execution })
     if (!baseline) {
       expect(saved.calls[0]).toMatchObject({ action: 'plan', status: 'planned', deliverable: 'program', reply: 1 })
       expect(saved.calls[8]).toMatchObject({ tool: 'mcp__study__write', reply: 9, failed: false })
