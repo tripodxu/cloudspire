@@ -1,5 +1,5 @@
 import { withoutLocalDirectives } from '../../../../../src/shared/researchLocal'
-import { withoutMeasurementSlash, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
+import { researchTopics, withoutMeasurementSlash, withoutResearchSourceScope } from '../../../../../src/shared/researchTopics'
 export { withoutLocalDirectives }
 import type { SourceSelection } from '@/components/research/library/libraryApi'
 import type { TranslationKey } from '@/i18n'
@@ -401,6 +401,29 @@ function followUpScope(text: string) {
   if (selectedSubject.test(text) && (paperSubject.test(text) || repositorySubject.test(text) || materialSubject.test(text))) {
     return sourceReadingScope(text)
   }
+}
+
+// A standalone source exclusion narrows discovery. Never strip it from the
+// submitted question or interpret a longer refusal as permission to search.
+function singleSourceQuestion(text: string) {
+  if (hasResearchSource(text) || selectedSubject.test(text) || folderCommand(text) || folderAction.test(text) ||
+      /(?:arxiv|doi)\s*[:：]|私有|私人|内部|內部|本地|附件|\b(?:private|internal|local|attachments?)\b/iu.test(text)) return false
+  const topics = researchTopics(text)
+  if (topics.status !== 'ready' || !!topics.paper === !!topics.repository) return false
+  const rest = withoutResearchSourceScope(text)
+  if (negative.test(rest) || folderDenial.test(rest)) return false
+  return text.split(/[，。；,.;!?！？\n]/u).every(clause =>
+    !negative.test(clause) || /^(?:[请請]|please)?$/iu.test(withoutResearchSourceScope(clause).trim()))
+}
+
+// A topical follow-up still belongs to the active selection. Leaving a
+// public repository requires both a separate question and a public search.
+function newPublicTopic(text: string) {
+  const input = text.normalize('NFKC')
+  const fresh = /^(?:[请請]?\s*(?:另起|另[开開]|[换換]|新[开開])(?:一?[个個])?新?(?:[课課][题題]|[话話][题題]|研究方向)|(?:please )?(?:(?:start|switch to) (?:a )?)?new (?:research )?(?:topic|question|project))(?=[ ,，。；;.!！:：\n])/iu
+  const search = /(?:^|[,，。；;.!！:：\n])\s*(?:[请請]?(?:只|[仅僅])?(?:查找?|找|[检檢]索|搜[索尋]?)\s*公[开開]|(?:please )?(?:only )?(?:find|search(?: for)?|look up) public\b)/iu
+  const continuing = /上次|上[轮輪]|原有|已有|接着|接著|[继繼][续續]|\b(?:continue|resume|prior|existing|last (?:turn|topic))\b/iu
+  return fresh.test(input) && search.test(input) && !continuing.test(input) && singleSourceQuestion(input)
 }
 
 function relativeFile(line: string) {
@@ -827,10 +850,11 @@ function directoryOverview(text: string, { input, mentions }: MentionDraft) {
     /^(?:please )?(?:explain|describe|summari[sz]e|give (?:me )?an overview of)(?: (?:this |the )?(?:folder|directory))?(?: (?:structure|layout|purpose))?$/iu.test(task)
 }
 
-export function planResearch({ text: raw, enabled, workDir, attachments, reuse, catalog, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory, pendingFolder, pendingResources, tree, index, draft }: {
+export function planResearch({ text: raw, enabled, workDir, attachments, reuse, publicRepositoriesOnly, catalog, loaded, pendingTrial, pendingTable, pendingColumns, pendingInventory, pendingFolder, pendingResources, tree, index, draft }: {
   text: string; enabled: boolean; workDir: string; attachments: ComposerSource[]; reuse: boolean
   draft?: MentionDraft
   catalog?: boolean
+  publicRepositoriesOnly?: boolean
   loaded?: { readable: number; repositories: readonly string[] }
   tree?: boolean
   index?: TreeIndex
@@ -967,8 +991,14 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
   const quoted = text.search(/^\[[^\r\n\]]{1,120}\]\r?\n/m)
   const pasted = enabled && quoted !== -1 ? pastedEvidence(text.slice(quoted)) : undefined
   const prompt = pasted ? text.slice(0, quoted) + pasted.question : text
+  const denied = negative.test(pasted ? withoutLocalDirectives(prompt) : commands)
+  const freeQuestion = enabled && !protectedTurn && !source && !pasted && !followUp &&
+    !pendingTrial && !pendingTable && !pendingInventory && !pendingFolder && !pendingResources
+  const independent = freeQuestion && reuse && publicRepositoriesOnly && loaded?.readable === 0 &&
+    loaded.repositories.length > 0 && newPublicTopic(text)
+  const sourceLimit = denied && (independent || (freeQuestion && !reuse && !loaded && singleSourceQuestion(text)))
   if ((quoted !== -1 && !pasted) || isCommand(prompt, table) || /(?:^|\n)[ \t]*(?:\x60{3}|~{3})/.test(prompt) ||
-      negative.test(pasted ? withoutLocalDirectives(prompt) : commands) || chatOnly.test(prompt)) {
+      (denied && !sourceLimit) || chatOnly.test(prompt)) {
     return protectedTurn || pasted || (enabled && quoted !== -1) ? problem() : undefined
   }
   const request: ResearchRequest = {
@@ -1215,7 +1245,7 @@ export function planResearch({ text: raw, enabled, workDir, attachments, reuse, 
       if (hasBooleanLookup(withoutResearchSourceScope(commands))) return problem('research.assistant.lookupFormat')
       return { ...request, catalogOnly: true, implicitReading: undefined }
     }
-    if (!reuse) return localOnly ? problem() : { type: 'agent' }
+    if (!reuse || independent) return localOnly ? problem() : { type: 'agent' }
     if (followUp && /\b(?:doi|arxiv)\s*[:：]/iu.test(request.question)) return problem()
     if (followUp && loaded) {
       if (followUp === 'papers' && !loaded.readable) return problem('research.assistant.noText')

@@ -181,6 +181,7 @@ export function useResearchComposer({ eligible, workDir, sessionId, visible, run
     const pendingColumns = slot?.progress?.tables?.map(table => table.columns.map(column => column.name))
     return planResearch({
       text, attachments, workDir, enabled, reuse, draft, loaded: slot?.progress?.loaded, pendingTrial, pendingTable, pendingColumns,
+      publicRepositoriesOnly: slot?.worker?.publicRepositoriesOnly,
       pendingInventory, pendingFolder: !!folder, pendingResources: !!folder?.resources,
       index: slot?.index, catalog: enabled && (!sessionId || !!slot?.workspace),
     })

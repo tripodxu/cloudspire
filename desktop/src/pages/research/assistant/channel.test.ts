@@ -1066,6 +1066,44 @@ test('a folder and a repository are resolved before selection, then a question r
   expect(startResearch('chat', turn({ reuse: true }))).toBe(false)
 })
 
+test('only a live public repository without any local or pasted sources permits a separate search', async () => {
+  expect(startResearch('chat', turn({ papers: [], repositories: ['org/x'], sync: true }))).toBe(true)
+  await done()
+  const worker = active()!.worker!
+  expect(worker.publicRepositoriesOnly).toBe(true)
+  expect(startResearch('chat', turn({ papers: [], reuse: true, question: 'Which controls?' }))).toBe(true)
+  await done()
+  expect(worker.publicRepositoriesOnly).toBe(true)
+  clearResearch('chat')
+  expect(worker.publicRepositoriesOnly).toBe(false)
+  for (const extra of [
+    { papers: [{ path }] }, { materials: [{ title: 'Extract', text: 'Local observer note.' }] }, { localOnly: true },
+  ]) {
+    expect(startResearch('chat', turn({ papers: [], repositories: ['org/x'], ...extra }))).toBe(true)
+    await done()
+    expect(active()!.worker?.publicRepositoriesOnly).toBe(false)
+    clearResearch('chat')
+  }
+  repositories.mockResolvedValueOnce({ ids: ['chosen'], names: ['org/x'], publicOnly: false, incomplete: false, close: vi.fn() })
+  expect(startResearch('chat', turn({ papers: [], repositories: ['org/x'] }))).toBe(true)
+  await done()
+  expect(active()?.progress?.error).toBe('research.brainstorm.changed')
+  expect(active()?.worker).toBeUndefined()
+})
+
+test('a paper-only follow-up uses only the selected papers in a mixed session', async () => {
+  expect(startResearch('chat', turn({ repositories: ['org/x'] }))).toBe(true)
+  await done()
+  expect(active()!.worker?.publicRepositoriesOnly).toBe(false)
+  const question = '仅查文献，比较降水观测偏差'
+  expect(startResearch('chat', turn({ papers: [], reuse: true, question }))).toBe(true)
+  await done()
+  const request = create.mock.calls[1]![0]
+  expect(request).toMatchObject({ question, chosen: { papers: selection.papers, online: false }, model: { kinds: ['paper'] } })
+  expect(request.chosen.github).toBeUndefined()
+  expect(request.githubOverview).not.toBe(true)
+})
+
 test('a directory question resolves its local PDFs and displays the original reading without another turn', async () => {
   const folder = 'D:\\Papers'
   const route = planResearch({ text: '论文都在 ' + folder + '，请比较方法', enabled: false, workDir: '', attachments: [], reuse: false })

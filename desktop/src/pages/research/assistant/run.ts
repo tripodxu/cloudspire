@@ -158,6 +158,11 @@ export class ResearchSession {
 
   get closed() { return this.controller.signal.aborted }
   get restricted() { return this.localOnly }
+  // A readable PDF, pasted excerpt or private folder can also be reusable.
+  // Only the repository client can attest that every linked source is public.
+  get publicRepositoriesOnly() {
+    return this.reusable && !this.localOnly && this.github?.publicOnly === true && !this.papers && !this.excerpts.length
+  }
   get reusable() { return !this.closed && !this.mixed && !this.resources && !!(this.papers?.readable || this.github?.ids.length || this.excerpts.length) }
 
   private lost = () => {

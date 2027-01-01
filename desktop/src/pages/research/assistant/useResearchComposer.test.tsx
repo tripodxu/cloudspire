@@ -49,6 +49,22 @@ it('gives a registered slash command precedence over a spaced POSIX folder unles
   expect(result.current.plan('"' + text + '"', [], commands)).toMatchObject({ folders: [text] })
 })
 
+it.each([true, false])('only leaves a proven public repository for an explicit new public search (%s)', publicRepositoriesOnly => {
+  useServerConnectionStore.setState({ activeMode: 'local', switching: false })
+  const worker = { reusable: true, publicRepositoriesOnly, restricted: false, close: async () => {} } as ResearchSession
+  useResearchChannel.setState({ active: {
+    sessionId: 'chat', enabled: true, worker, progress: { stage: 'ready', runs: [],
+      loaded: { readable: 0, titles: [], repositories: ['org/code'], incomplete: false } },
+  } })
+  const { result } = renderHook(() => useResearchComposer({
+    eligible: true, visible: true, sessionId: 'chat', workDir: '/project', generation: '1',
+  }))
+  const next = result.current.plan('另起一个课题，只查公开文献，评估降水偏差', [])
+  if (publicRepositoriesOnly) expect(next).toEqual({ type: 'agent' })
+  else expect(next).toMatchObject({ type: 'local', reuse: true })
+  expect(result.current.plan('继续验证刚才的降水偏差', [])).toMatchObject({ type: 'local', reuse: true })
+})
+
 it('preserves the same live research when browsing sources and drops it before another conversation', async () => {
   useServerConnectionStore.setState({ activeMode: 'local', switching: false })
   const tabs = useTabStore.getState()

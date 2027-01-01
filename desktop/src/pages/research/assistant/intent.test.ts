@@ -639,6 +639,66 @@ describe('one composer for research', () => {
       reuse: false, repositories: ['owner/repo'], sync: false, confirmFollow: true,
     })
   })
+  it.each([
+    '仅查论文，降水临近预报有多大不确定性，不要使用代码',
+    '请查 GitHub 中的高温预报项目，不要使用论文',
+    '仅查文献，评估积雪融化的影响，请不要使用代码。',
+    'Only use papers on tropical cyclones. Do not use code.',
+    "Only search GitHub for radar rainfall. Don't use papers.",
+  ])('keeps a fresh single-source question in the research agent despite a source exclusion: %s', text => {
+    expect(route(text)).toEqual({ type: 'agent' })
+    expect(route(text, false)).toBeUndefined()
+    expect(route(text, true, [], true)).toBeUndefined()
+  })
+
+  it('does not turn a broader refusal, private material or an existing selection into public discovery', () => {
+    const question = '只查论文，研究降水偏差，不要使用代码'
+    for (const text of [
+      question + '中的私有数据', question + '，不要分析', question + '，不要执行任何脚本',
+      question + '，不要使用论文', question + '，保密', question + '，只聊天', question + '，只看之前的资料',
+      question + '，不要联网', question + '，仅在本地处理', question + '，arXiv:2106.04554',
+      question + '\n/clear', question + '\nD:\\private\\observations.csv', question + '\nhttps://github.com/owner/repo',
+      'Only search GitHub for radar rainfall. Do not use papers from my project.',
+      'Use only papers about wind. Do not use code. Never run a script.',
+      'Only search GitHub for rainfall. Do not use papers. No network.',
+      'Use only papers about wind. Do not use code. Do not search.',
+    ]) expect(route(text)?.type, text).not.toBe('agent')
+    expect(route(question, true, [{ path: 'D:\\private', isDirectory: true }])).toMatchObject({
+      type: 'local', localOnly: true, sync: false,
+    })
+    for (const attachment of [{ path: 'D:\\lab.pdf' }, { name: 'file.pdf', data: 'bytes' }]) {
+      expect(route(question, true, [attachment])).toMatchObject({ type: 'error' })
+    }
+    const base = { text: question, enabled: true, reuse: false, workDir: cwd, attachments: [] }
+    expect(planResearch({ ...base, pendingFolder: true, pendingInventory: ['obs'] })?.type).not.toBe('agent')
+    expect(planResearch({ ...base, loaded: { readable: 1, repositories: [] } })?.type).not.toBe('agent')
+  })
+
+  it('requires a new independent public inquiry before leaving a repository selection', () => {
+    const current = { enabled: true, reuse: true, publicRepositoriesOnly: true, workDir: cwd, attachments: [],
+      loaded: { readable: 0, repositories: ['org/project'] } }
+    const text = '另起一个课题，只查公开文献，评估降水偏差'
+    for (const query of [text, '换个话题，检索公开仓库，研究气候变化，仅查GitHub',
+      'New topic. Search public papers only on tropical cyclone rainfall.', text + '，不要使用代码']) {
+      expect(planResearch({ ...current, text: query }), query).toEqual({ type: 'agent' })
+    }
+    for (const query of ['只查公开文献，评估降水偏差', '另起一个课题，评估降水偏差', '另起一个课题，只查论文，评估降水偏差',
+      '不要换个话题，只查公开文献，研究气候敏感度', text + '，只用已有资料', text + '，同时使用昨天的私有数据',
+      text + '，不要联网', text + '，结合刚才的材料', text + '，继续上次的研究', text + '，别搜外网',
+      text + '，只聊天', text + '，引用本地资料', text + '\n/clear', text + '\nD:\\data\\model.csv',
+      text + '\nhttps://github.com/org/test', text + '，doi:10.1234/example',
+      'New topic. Search public papers only on tropical cyclones. Use our internal data.',
+      'New topic. Search public papers only on tropical cyclones. Keep the previous scope.']) {
+      expect(planResearch({ ...current, text: query })?.type, query).not.toBe('agent')
+    }
+    for (const changes of [
+      { publicRepositoriesOnly: false }, { publicRepositoriesOnly: undefined }, { enabled: false },
+      { loaded: { readable: 1, repositories: ['org/project'] } }, { loaded: undefined },
+      { pendingInventory: [] }, { pendingFolder: true }, { pendingTable: ['daily.csv'] },
+      { attachments: [{ path: 'D:\\private.pdf' }] }, { attachments: [{ name: 'private.csv', data: 'columns' }] },
+    ]) expect(planResearch({ ...current, text, ...changes })?.type, JSON.stringify(changes)).not.toBe('agent')
+  })
+
   it('keeps compound privacy instructions local, including requests on dropped files and follow-ups', () => {
     const path = 'D:\\研究\\新论文.pdf'
     for (const text of ['仅本机处理，不上传，也不要联网', '仅在本地处理，不调用模型', '不要把附件发给模型',
