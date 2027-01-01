@@ -96,6 +96,65 @@ describe('search content index', () => {
     }
   })
 
+  it('locates two-character hits from postings and tails without scanning unrelated bodies', async () => {
+    const { database, index } = await setup()
+    try {
+      const items = (lines: string[], start = 1) => lines.map((body, i) => ({
+        jsonlLine: start + i, byteStart: (start + i) * 100, byteLength: 100,
+        segmentIndex: 0, role: 'user' as const, messageId: null, timestamp: null,
+        body, normalizedBody: normalizeSearchContent(body),
+      }))
+      const docs = [
+        '气象', '跨月气象🌱', '海洋气象', '气象气象学与气象', '气象\0学', '尾\0气象',
+        '在A站', 'a站观测', 'カナ語', '한글', '中文 English', 'é文', 'αβ', '京・都', '𠀀雨', '未命中',
+      ]
+      const owner = source()
+      index.replaceSource(owner, items(docs))
+      index.setReadiness({ state: 'ready', discovered: 1, indexed: 1 })
+      const plans: string[][] = []
+      const inspected = createSearchContentIndex({ ...database,
+        read: operation => database.read(reader => operation({ ...reader,
+          all: (sql, ...bindings) => {
+            plans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
+            return reader.all(sql, ...bindings)
+          },
+        })),
+      }, { scope: index.getReadiness()!.scope })
+      expect(inspected.querySessionSuggestions('气象')?.sessions).toHaveLength(1)
+      const hits = inspected.query('气象', { matchesPerSession: 20 })?.sessions[0]
+      expect(hits?.matchCount).toBe(6)
+      expect(hits?.matches.map(hit => hit.lineNumber)).toEqual([1, 2, 3, 4, 5, 6])
+      expect(plans).toHaveLength(2)
+      for (const plan of plans) {
+        expect(plan.some(step => step.includes('search_document_terms'))).toBe(true)
+        expect(plan.some(step => step.includes('search_documents_tail_idx'))).toBe(true)
+        expect(plan.some(step => step.startsWith('SCAN document'))).toBe(false)
+      }
+      for (const query of ['A站', 'カナ', '한글', 'é文', 'αβ', '京・', '𠀀雨', '雨', 'en', '无关']) {
+        const expected = docs.filter(body => body.toLowerCase().includes(query.toLowerCase()))
+        const result = index.query(query, { matchesPerSession: 20 })
+        expect(result?.sessions.flatMap(group => group.matches.map(hit => hit.body))).toEqual(expected)
+        expect(index.querySessionSuggestions(query)?.sessions.length).toBe(expected.length ? 1 : 0)
+      }
+      expect(index.query('A站', { caseSensitive: true })?.sessions[0]?.matchCount).toBe(1)
+      expect(index.query('气象', { project: 'other' })?.sessions).toHaveLength(0)
+      index.appendSource(owner, items(['气象站'], docs.length + 1))
+      expect(index.query('气象')?.sessions[0]?.matchCount).toBe(7)
+      index.replaceSource(owner, items(['替换通过']))
+      expect(index.querySessionSuggestions('气象')?.sessions).toHaveLength(0)
+      expect(index.query('替换')?.sessions[0]?.matchCount).toBe(1)
+      index.deleteSource(owner.path)
+      expect(index.query('通过')?.sessions).toHaveLength(0)
+      index.replaceSource(owner, items(['高温'.repeat(200)]))
+      expect(index.querySessionSuggestions('高温')?.sessions).toHaveLength(1)
+      index.replaceSource(owner, items(['降水']))
+      expect(index.query('高温')?.sessions).toHaveLength(0)
+      expect(index.querySessionSuggestions('降水')?.sessions).toHaveLength(1)
+    } finally {
+      database.close()
+    }
+  })
+
   it('returns null until the global projection is completely ready', async () => {
     const { database, index } = await setup()
     try {
@@ -183,12 +242,12 @@ describe('search content index', () => {
         sourceIndexedBytes: 300,
         sourceParserVersion: 1,
       })
-      expect(index.query('搜索')?.sessions[0]?.matches[0].lineNumber).toBe(1)
+      expect(index.query('搜索')?.sessions[0]?.matches[0]?.lineNumber).toBe(1)
       expect(index.query('sqlite')?.sessions).toHaveLength(1)
       expect(index.query('sqlite', { caseSensitive: true })?.sessions).toEqual([])
       expect(index.query('SQLite', { caseSensitive: true })?.sessions).toHaveLength(1)
-      expect(index.query('.* [needle]')?.sessions[0]?.matches[0].lineNumber).toBe(2)
-      expect(index.query('A"B')?.sessions[0]?.matches[0].lineNumber).toBe(2)
+      expect(index.query('.* [needle]')?.sessions[0]?.matches[0]?.lineNumber).toBe(2)
+      expect(index.query('A"B')?.sessions[0]?.matches[0]?.lineNumber).toBe(2)
       expect(index.query('missing')?.sessions).toEqual([])
     } finally {
       database.close()

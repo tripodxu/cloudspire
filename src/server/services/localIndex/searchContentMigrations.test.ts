@@ -69,6 +69,36 @@ describe('search content migrations', () => {
     }
   })
 
+  it('upgrades populated v1 sources without rewriting their FTS rows or readiness', async () => {
+    const database = new Database(await databasePath())
+    try {
+      migrateSearchContentDatabase(database)
+      database.exec(`
+        DROP TABLE IF EXISTS search_document_terms;
+        DROP INDEX IF EXISTS search_documents_tail_idx;
+        PRAGMA user_version = 1;
+        INSERT INTO search_sources VALUES (
+          'a', 'p', 'owner', 'a', 10, 100, 10, NULL, 'v1', 100, 2, 1, 'ready', NULL, 10
+        );
+        INSERT INTO search_documents VALUES
+          (41, 'a', 1, 0, 50, 0, 'user', NULL, NULL, '气象台', '气象台'),
+          (42, 'a', 2, 50, 50, 0, 'assistant', NULL, NULL, '气象', '气象');
+        INSERT INTO search_backfill_state VALUES ('p', 'ready', 7, 1, 1, 0, NULL, 10);
+      `)
+      migrateSearchContentDatabase(database)
+      migrateSearchContentDatabase(database)
+      expect(database.query('PRAGMA user_version').get()).toEqual({ user_version: SEARCH_CONTENT_SCHEMA_VERSION })
+      expect(database.query("SELECT state, generation FROM search_backfill_state WHERE scope = 'p'").get())
+        .toEqual({ state: 'ready', generation: 7 })
+      expect(database.query("SELECT doc FROM search_document_terms WHERE term = '气象台'").all())
+        .toEqual([{ doc: 41 }])
+      expect(database.query("SELECT id FROM search_documents INDEXED BY search_documents_tail_idx WHERE normalized_body = '气象'").all())
+        .toEqual([{ id: 42 }])
+    } finally {
+      database.close(true)
+    }
+  })
+
   it('rejects a newer schema without mutating it', async () => {
     const database = new Database(await databasePath())
     try {

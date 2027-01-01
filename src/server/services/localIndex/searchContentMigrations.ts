@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 
-export const SEARCH_CONTENT_SCHEMA_VERSION = 1
+export const SEARCH_CONTENT_SCHEMA_VERSION = 2
 export const SEARCH_CONTENT_SCHEMA_UNSUPPORTED =
   'SEARCH_CONTENT_SCHEMA_UNSUPPORTED' as const
 export const SEARCH_CONTENT_SCHEMA_CORRUPT = 'SQLITE_CORRUPT' as const
@@ -9,6 +9,8 @@ const REQUIRED_SCHEMA_OBJECTS = [
   ['table', 'search_sources'],
   ['table', 'search_documents'],
   ['table', 'search_documents_fts'],
+  ['table', 'search_document_terms'],
+  ['index', 'search_documents_tail_idx'],
   ['table', 'search_backfill_state'],
   ['trigger', 'search_documents_after_insert'],
   ['trigger', 'search_documents_after_delete'],
@@ -110,6 +112,18 @@ CREATE TABLE search_backfill_state (
 );
 `
 
+// Every internal two-codepoint occurrence starts a trigram. The final two
+// codepoints (including documents of length two) need a separate lookup.
+// SQLite substr() stops at NUL, so those rare rows always get a literal check.
+export const SEARCH_DOCUMENT_TAIL =
+  "CASE WHEN instr(normalized_body, char(0)) > 0 THEN '' ELSE substr(normalized_body, -2) END"
+
+const SCHEMA_V2 = `
+CREATE VIRTUAL TABLE search_document_terms
+  USING fts5vocab(search_documents_fts, instance);
+CREATE INDEX search_documents_tail_idx ON search_documents (${SEARCH_DOCUMENT_TAIL});
+`
+
 export class UnsupportedSearchContentSchemaError extends Error {
   readonly code = SEARCH_CONTENT_SCHEMA_UNSUPPORTED
 
@@ -153,7 +167,8 @@ export function migrateSearchContentDatabase(database: Database): void {
   if (currentVersion === SEARCH_CONTENT_SCHEMA_VERSION) return
 
   database.transaction(() => {
-    database.exec(SCHEMA_V1)
+    if (currentVersion < 1) database.exec(SCHEMA_V1)
+    if (currentVersion < 2) database.exec(SCHEMA_V2)
     database.exec(`PRAGMA user_version = ${SEARCH_CONTENT_SCHEMA_VERSION}`)
   })()
 }

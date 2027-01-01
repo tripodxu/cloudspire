@@ -3,6 +3,7 @@ import type {
   SearchContentDatabase,
   SearchContentWriteOperation,
 } from './searchContentDatabase.js'
+import { SEARCH_DOCUMENT_TAIL } from './searchContentMigrations.js'
 
 export type SearchContentRole = 'user' | 'assistant'
 export type SearchContentSourceState = 'ready' | 'pending' | 'degraded'
@@ -334,11 +335,55 @@ function ftsPhrase(value: string): string {
   return `"${value.replace(/"/g, '""')}"`
 }
 
+const SHORT_POSTINGS = `
+  SELECT doc FROM search_document_terms WHERE term >= ? AND term <= ?
+  UNION ALL
+  SELECT id FROM search_documents WHERE ${SEARCH_DOCUMENT_TAIL} IN (?, '')
+`
+
 export function createSearchContentIndex(
   database: SearchContentDatabase,
   options: { scope: string; now?: () => number },
 ): SearchContentIndex {
   const now = options.now ?? Date.now
+
+  // Remember only a dense-query plan hint for this projection. Even if a
+  // concurrent writer changes the data, a scan still checks the live rows.
+  let denseHint: { term: string; generation: number; updatedAt: number } | undefined
+
+  // For sparse pairs seek the existing trigram postings and the final two
+  // characters separately. IN deduplicates repeated postings before ranking.
+  // Recheck the literal in SQL, in the same snapshot as the candidate lookup.
+  function indexedSelection(normalized: string, ready: ReadinessRow) {
+    if (Array.from(normalized).length >= 3) {
+      return {
+        from: `search_documents_fts
+          JOIN search_documents AS document ON document.id = search_documents_fts.rowid`,
+        filter: 'search_documents_fts MATCH ?',
+        bindings: [ftsPhrase(normalized)],
+      }
+    }
+    // Only use ranges whose lowercase forms are stable in SQLite's tokenizer.
+    if (!/^[a-z0-9\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\uf900-\ufaff]{2}$/.test(normalized)) return null
+    if (denseHint?.term === normalized && denseHint.generation === ready.generation &&
+        denseHint.updatedAt === ready.updated_at_ms) return null
+    const bounds = [normalized, normalized + '\u{10ffff}', normalized]
+    // A common pair can have millions of occurrences. A bounded probe lets
+    // suggestions keep stopping at each source's first match on dense input.
+    const frequent = database.read(reader => reader.get(
+      `SELECT 1 FROM (${SHORT_POSTINGS}) LIMIT 1 OFFSET ?`,
+      ...bounds, Math.min(2048, Math.max(64, ready.indexed * 2)),
+    ))
+    if (frequent) {
+      denseHint = { term: normalized, generation: ready.generation, updatedAt: ready.updated_at_ms }
+      return null
+    }
+    return {
+      from: 'search_documents AS document',
+      filter: `document.id IN (${SHORT_POSTINGS})`,
+      bindings: bounds,
+    }
+  }
 
   return {
     getSource(path) {
@@ -444,15 +489,11 @@ export function createSearchContentIndex(
       ))
       if (ready?.state !== 'ready') return null
       const limit = clampInteger(requestedLimit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT)
-      const useFts = Array.from(normalized).length >= 3
-      // Scan global FTS matches once. Correlating MATCH with each source
-      // repeats that global scan for every transcript on common long queries.
-      // Short queries instead seek each source and stop at its first segment.
-      const selection = useFts
-        ? `FROM search_documents_fts
-           JOIN search_documents AS document ON document.id = search_documents_fts.rowid
+      const indexed = indexedSelection(normalized, ready)
+      const selection = indexed
+        ? `FROM ${indexed.from}
            JOIN search_sources AS source ON source.path = document.source_path
-           WHERE search_documents_fts MATCH ? AND source.state = 'ready'
+           WHERE ${indexed.filter} AND source.state = 'ready'
              AND instr(document.normalized_body, ?) > 0`
         : `FROM search_sources AS source
            WHERE source.state = 'ready' AND EXISTS (
@@ -468,7 +509,7 @@ export function createSearchContentIndex(
         GROUP BY source.owner_transcript_path
         ORDER BY modified_at_ms DESC, source.owner_transcript_path
         LIMIT ?
-      `, ...(useFts ? [ftsPhrase(normalized)] : []), normalized, limit + 1))
+      `, ...(indexed?.bindings ?? []), normalized, limit + 1))
       return {
         sessions: rows.slice(0, limit).map(row => ({ ownerSessionId: row.owner_session_id,
           ownerTranscriptPath: row.owner_transcript_path, projectPath: row.project_path, modifiedAtMs: row.modified_at_ms })),
@@ -483,8 +524,7 @@ export function createSearchContentIndex(
         'SELECT * FROM search_backfill_state WHERE scope = ?',
         options.scope,
       ))
-      const readiness = readinessRow ? readinessFromRow(readinessRow) : null
-      if (!readiness || readiness.state !== 'ready') return null
+      if (readinessRow?.state !== 'ready') return null
 
       const limit = clampInteger(
         queryOptions.limit,
@@ -502,9 +542,9 @@ export function createSearchContentIndex(
           ? 'instr(document.body, ?) > 0'
           : 'instr(document.normalized_body, ?) > 0',
       ]
-      const bindings: SearchContentBinding[] = []
-      const useFts = Array.from(normalizedQuery).length >= 3
-      if (useFts) bindings.push(ftsPhrase(normalizedQuery))
+      const indexed = indexedSelection(normalizedQuery, readinessRow)
+      const bindings: SearchContentBinding[] = indexed?.bindings ?? []
+      if (indexed) filters.unshift(indexed.filter)
       bindings.push(queryOptions.caseSensitive ? literalQuery : normalizedQuery)
       if (queryOptions.project !== undefined) {
         filters.push('source.project_path = ?')
@@ -520,16 +560,8 @@ export function createSearchContentIndex(
       }
       bindings.push(limit + 1, matchesPerSession)
 
-      const fromClause = useFts
-        ? `search_documents_fts
-           JOIN search_documents AS document
-             ON document.id = search_documents_fts.rowid
-           JOIN search_sources AS source
-             ON source.path = document.source_path`
-        : `search_documents AS document
-           JOIN search_sources AS source
-             ON source.path = document.source_path`
-      const ftsFilter = useFts ? 'search_documents_fts MATCH ? AND ' : ''
+      const fromClause = `${indexed?.from ?? 'search_documents AS document'}
+        JOIN search_sources AS source ON source.path = document.source_path`
       // Rank narrow locators before looking up payloads. A broad match can
       // otherwise spill every body and source fingerprint to temporary storage
       // multiple times, even for a page showing only a handful of segments.
@@ -543,7 +575,7 @@ export function createSearchContentIndex(
             document.jsonl_line,
             document.segment_index
           FROM ${fromClause}
-          WHERE ${ftsFilter}${filters.join(' AND ')}
+          WHERE ${filters.join(' AND ')}
         ),
         owner_counts AS (
           SELECT
