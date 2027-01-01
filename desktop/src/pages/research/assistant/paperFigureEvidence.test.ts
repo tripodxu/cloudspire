@@ -119,6 +119,81 @@ test('a continuation of a long reference on a different page stays with the ment
   expect(result.items[0]?.continuations).toEqual([])
 })
 
+function segment(text: string, paragraph: number, x: number, y: number, start = 0, end = text.length) {
+  const ref = createEvidenceRef({
+    kind: 'paper', scopeId: 'project', sourceId: 'pdf', revision: 'file-r1', unitId: 'page.2.part.' + paragraph, text,
+  }, start, end)
+  return { ref, quote: text.slice(start, end), page: 2, paragraph, method: 'text', pageWidth: 300, pageHeight: 400,
+    bounds: { x, y, width: 50, height: 10 } }
+}
+
+const multi = 'Average  Maximum'
+const lines = [
+  [segment('in the reference period.', 2, 10, 40)],
+  [segment(multi, 3, 10, 60, 0, 7), segment(multi, 3, 110, 60, 9)],
+]
+function review(changes: Record<string, unknown> = {}, queries = ['Table A2']) {
+  const found = response()
+  const table = { ...found.figures[0], label: span('表 A2'), number: 'A2',
+    caption: span('表 A2. Observations'), columns: undefined, evidence: 'review', reason: 'uncertain-layout',
+    reviewLines: lines, ...changes }
+  return readPaperFigures({ signal: new AbortController().signal,
+    post: vi.fn().mockResolvedValue({ ...found, figures: [table] }) }, picks, titles, queries)
+}
+
+test('keeps individually located, unassigned fragments for the explicitly selected printed table only', async () => {
+  const result = await review({}, ['Figure 1', '表 A２'])
+  expect(result.incomplete).toBe(true)
+  expect(result.items).toMatchObject([{ title: 'Methods paper', evidence: 'review', reviewLines: lines }])
+  expect(result.items[0]?.columns).toBeUndefined()
+  for (const queries of [[], ['Table 2'], ['Figure A2'], ['Table A2a'], ['See Table A2'],
+    ['Table 1', 'Table 2', 'Table 3', 'Table 4', 'Table A2']]) {
+    await expect(review({}, queries)).rejects.toThrow()
+  }
+  for (const extra of [
+    { kind: 'figure', label: span('Figure A2') }, { panel: 'a' }, { label: span('Table A2b') },
+    { caption: span('表 A21. Other results') }, { caption: span('表 A2 shows other results.') },
+    { panelText: span('a') }, { reason: 'duplicate-label' }, { reason: undefined }, { evidence: 'caption-only' },
+    { columns: response().figures[0]!.columns }, { textComparison: { condition: span('12 h'), value: span('2') } },
+    { continuations: [lines[0]![0]] }, { mentions: [lines[1]![0]] },
+  ]) await expect(review(extra)).rejects.toThrow()
+})
+
+test('rejects unverified, duplicated, reordered or out-of-page fragments without exposing adjacent text', async () => {
+  const first = lines[0]![0]!
+  const { bounds } = first
+  function replacement(sourceId: string, revision: string, page = 2) {
+    const ref = createEvidenceRef({
+      kind: 'paper', scopeId: 'project', sourceId, revision, unitId: 'page.' + page + '.part.2', text: first.quote,
+    }, 0, first.quote.length)
+    return { ref, page }
+  }
+  for (const change of [
+    { quote: 'a different paragraph.' }, { method: 'ocr' }, { paragraph: 3 }, { page: 3 },
+    replacement('other', 'file-r1'), replacement('pdf', 'file-r2'), replacement('pdf', 'file-r1', 3),
+    { bounds: undefined }, { pageWidth: 301 }, { pageHeight: 0 },
+    { bounds: { ...bounds, x: -1 } }, { bounds: { ...bounds, y: 391 } }, { bounds: { ...bounds, x: 251 } },
+    { bounds: { ...bounds, width: 0 } }, { bounds: { ...bounds, height: -1 } },
+    segment('x'.repeat(161), 2, 10, 40), segment('two\nlines', 2, 10, 40),
+  ]) await expect(review({ reviewLines: [[{ ...first, ...change }], lines[1]] })).rejects.toThrow()
+
+  const many = Array.from({ length: 9 }, (_, i) => Array.from({ length: 9 }, (_, j) => {
+    const piece = segment('item', 10 + i * 9 + j, 5 + 30 * j, 40 + 15 * i)
+    piece.bounds.width = 20
+    return piece
+  }))
+  const limit = [many[0]!.slice(0, 8), many[1]!.slice(0, 6), ...many.slice(2, 8).map(line => line.slice(0, 1))]
+  expect((await review({ reviewLines: limit })).items[0]?.reviewLines).toEqual(limit)
+  for (const reviewLines of [
+    [], [lines[0]], [[], lines[1]], [lines[1], lines[0]], [lines[0], [...lines[1]!].reverse()],
+    [lines[0], [{ ...first, bounds: { ...bounds, y: 60 } }]],
+    [lines[0], [lines[1]![0], segment(multi, 3, 115, 60, 5)]],
+    [lines[0], [lines[1]![0], segment('misaligned', 4, 110, 85)]],
+    [lines[0], [lines[1]![0], segment('overlap', 4, 50, 60)]],
+    many.slice(0, 3).map(line => line.slice(0, 7)), many.map(line => line.slice(0, 1)), many.slice(0, 2),
+  ]) await expect(review({ reviewLines })).rejects.toThrow()
+})
+
 test('a sparse first page cannot push the visible scan past the row budget', async () => {
   const found = response()
   const post = vi.fn().mockImplementation((_route, { cursor, limit }) => {

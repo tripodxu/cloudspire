@@ -115,3 +115,50 @@ it('does not treat a partial reading as proof that a requested figure is absent'
   expect(screen.getByText(/coverage is incomplete/i)).toBeVisible()
   expect(screen.queryByRole('button')).toBeNull()
 })
+
+it('keeps nearby printed lines collapsed and unpaired, opening each fragment in its own paper', async () => {
+  await ensureLocaleLoaded('zh')
+  const onOpen = vi.fn()
+  function example(id: string, quote: string): PaperFigureItem {
+    const piece = (unit: string, text: string, x: number, y: number) => ({
+      ...span(id, 'v1', unit, text), method: 'text' as const, pageWidth: 300, pageHeight: 400,
+      bounds: { x, y, width: 50, height: 10 },
+    })
+    return {
+      ...row(id, 'v1', 1, '1.2'), evidence: 'review', reason: 'uncertain-layout', columns: undefined,
+      continuations: undefined, reviewLines: [
+        [piece('part1', quote, 10, 40)],
+        [piece('part2', 'Min', 10, 60), piece('part3', 'Max', 100, 60)],
+      ],
+    }
+  }
+  const long = 'x'.repeat(160)
+  const first = example('alpha', long)
+  const other = example('beta', 'Different observation period')
+  render(<PaperFigures result={{ items: [first, other], files: 2, checked: 2, incomplete: true }}
+    onOpen={onOpen} t={(key, params) => translate('zh', key, params)} />)
+  const summaries = screen.getAllByText(/表号附近的原文节选/)
+  expect(summaries).toHaveLength(2)
+  const details = summaries[0]!.closest('details')!
+  expect(details.open).toBe(false)
+  fireEvent.click(summaries[0]!)
+  expect(details.open).toBe(true)
+  expect(summaries[1]!.closest('details')!.open).toBe(false)
+  expect(details).toHaveTextContent(/未确认.*列.*不能据此读数/)
+  expect(details).not.toHaveTextContent('Different observation period')
+  expect(screen.queryByRole('table')).toBeNull()
+  const buttons = within(details).getAllByRole('button')
+  expect(buttons.map(button => button.textContent)).toEqual([long, 'Min', 'Max'])
+  expect(buttons[0]!.closest('li')).not.toBe(buttons[1]!.closest('li'))
+  expect(buttons[1]!.closest('li')).toBe(buttons[2]!.closest('li'))
+  for (const button of buttons) {
+    expect(button).toHaveAttribute('title', '核对原页')
+    expect(button).toHaveAttribute('type', 'button')
+    button.focus()
+    expect(button).toHaveFocus()
+    fireEvent.click(button)
+  }
+  fireEvent.click(summaries[1]!)
+  fireEvent.click(within(summaries[1]!.closest('details')!).getByRole('button', { name: /Max/ }))
+  expect(onOpen.mock.calls).toEqual([...first.reviewLines!.flat().map(s => [s.ref]), [other.reviewLines![1]![1]!.ref]])
+})

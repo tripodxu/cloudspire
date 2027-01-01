@@ -98,6 +98,28 @@ function PrintedRows({ rows, onOpen, t }: TableProps) {
   </div>
 }
 
+function ReviewLines({ lines, onOpen, t }: {
+  lines: NonNullable<PaperFigureItem['reviewLines']>; onOpen: Props['onOpen']; t: Translator
+}) {
+  // Keep only line order. Aligning fragments across lines would imply
+  // column relationships that have not been verified on the original page.
+  return <details className="min-w-0 space-y-1.5">
+    <summary className="cursor-pointer rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+      {t('research.assistant.figureReviewLines', { count: lines.length })}
+    </summary>
+    <p className="text-xs text-[var(--color-text-secondary)]">{t('research.assistant.figureReviewHint')}</p>
+    <ol className="space-y-1">
+      {lines.map(line => <li key={line[0]!.ref.digest} className="flex flex-wrap gap-1">
+        {line.map(({ ref, quote }) => <button key={ref.digest} type="button" title={t('research.library.verify')}
+          onClick={() => onOpen(ref)}
+          className="min-w-0 max-w-full cursor-pointer whitespace-pre-wrap rounded-[var(--radius-sm)] bg-[var(--color-surface-hover)] px-2 py-1 text-start [overflow-wrap:anywhere] hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]">
+          <bdi>{quote}</bdi>
+        </button>)}
+      </li>)}
+    </ol>
+  </details>
+}
+
 export function PaperFigures({ result, onOpen, t: requested }: Props) {
   const locale = useTranslation()
   const t = requested ?? locale
@@ -134,6 +156,7 @@ export function PaperFigures({ result, onOpen, t: requested }: Props) {
           <PrintedRows rows={rows} onOpen={onOpen} t={t} />
           <TextComparison rows={rows} onOpen={onOpen} t={t} />
         </>}
+        {item.reviewLines && <ReviewLines lines={item.reviewLines} onOpen={onOpen} t={t} />}
         {!!mentions.length && <details className="space-y-1.5">
           <summary className="cursor-pointer rounded-[var(--radius-sm)] text-xs text-[var(--color-text-secondary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
             {t('research.assistant.figureMentions', { count: mentions.length })}

@@ -8,13 +8,24 @@ import { matchesPaperQuote } from './studyPages'
 const span = z.object({
   ref: evidenceRefSchema, page: z.int().positive(), quote: z.string().min(1).max(MAX_EVIDENCE_CHARS),
 })
+const reviewSpan = span.extend({
+  quote: z.string().min(1).max(160).regex(/^[^\r\n\t\u2028\u2029]+$/u),
+  method: z.literal('text'), paragraph: z.int().positive().optional(),
+  pageWidth: z.number().positive(), pageHeight: z.number().positive(),
+  bounds: z.object({
+    x: z.number().nonnegative(), y: z.number().nonnegative(), width: z.number().positive(), height: z.number().positive(),
+  }),
+}).refine(({ ref, bounds, paragraph, pageWidth, pageHeight }) =>
+  bounds.x + bounds.width <= pageWidth && bounds.y + bounds.height <= pageHeight &&
+  (!paragraph || ref.unitId.endsWith('.part.' + paragraph)))
 const figure = z.object({
   kind: z.enum(['figure', 'table']), number: z.string(), panel: z.string().optional(),
-  evidence: z.enum(['review', 'caption-only', 'printed-row']),
+  evidence: z.enum(['review', 'caption-only', 'printed-row']), reason: z.string().optional(),
   label: span, caption: span, panelText: span.optional(),
   continuations: z.array(span).optional(), mentions: z.array(span),
   columns: z.array(z.object({ heading: span, value: span, unit: span.optional() })).min(2).optional(),
   textComparison: z.object({ condition: span, value: span }).optional(),
+  reviewLines: z.array(z.array(reviewSpan).min(1).max(8)).min(2).max(8).optional(),
 })
 const page = z.object({
   figures: z.array(figure).max(20), imageRead: z.literal(false), rawDataRead: z.literal(false),
@@ -46,6 +57,42 @@ export function paperFigureQueries(question: string) {
 
 function changed(): never {
   throw new ApiError(409, null)
+}
+
+function exactTable(text: string, number: string) {
+  const [label] = printedLabels(text)
+  return label?.kind === 'table' && !label.panel && label.number === number && label.start === 0 && label.end === text.length
+}
+
+// Run bounds can reject a malformed excerpt, but cannot establish which
+// column a number belongs to. Only a verified text reference opens a page.
+function nearbyText(item: z.infer<typeof figure>, queries: string[]) {
+  const { reviewLines, caption, label } = item
+  if (!reviewLines) return []
+  if (item.kind !== 'table' || item.panel !== undefined || item.panelText || item.columns || item.textComparison ||
+      item.evidence !== 'review' || item.reason !== 'uncertain-layout' || !exactTable(label.quote, item.number) ||
+      !queries.some(query => exactTable(query, item.number)) || caption.ref.unitId !== label.ref.unitId ||
+      caption.ref.start !== label.ref.start || !caption.quote.startsWith(label.quote) ||
+      !/^[.:：。]/u.test(caption.quote.slice(label.quote.length))) changed()
+  const used = new Set([label, caption, ...item.mentions, ...(item.continuations ?? [])].map(part => part.ref.unitId))
+  const first = reviewLines[0]![0]!
+  const spans: PaperFigureSpan[] = []
+  let previousTop = -1
+  for (const line of reviewLines) {
+    const top = Math.max(...line.map(s => s.bounds.y))
+    if (top <= previousTop || line.some(s => s.bounds.y + s.bounds.height <= top)) changed()
+    previousTop = top
+    let previousRight = -1
+    for (const part of line) {
+      const { bounds, ref } = part
+      if (spans.length >= 20 || part.pageWidth !== first.pageWidth || part.pageHeight !== first.pageHeight ||
+          bounds.x <= previousRight || used.has(ref.unitId) || spans.some(({ ref: seen }) =>
+            seen.unitId === ref.unitId && seen.start < ref.end && ref.start < seen.end)) changed()
+      previousRight = bounds.x + bounds.width
+      spans.push(part)
+    }
+  }
+  return spans
 }
 
 export async function readPaperFigures(
@@ -96,7 +143,8 @@ export async function readPaperFigures(
         item.mentions.push(...continued)
         item.continuations = item.continuations!.filter(c => !continued.includes(c))
       }
-      const samePage = [item.caption, ...(item.continuations ?? []), ...(item.panelText ? [item.panelText] : []), ...cells]
+      const samePage = [item.caption, ...(item.continuations ?? []), ...(item.panelText ? [item.panelText] : []),
+        ...cells, ...nearbyText(item, queries)]
       if (samePage.some(piece => piece.page !== item.label.page)) changed()
       const fragments = [item.label, ...samePage, ...item.mentions]
       if (item.textComparison) {

@@ -1383,6 +1383,8 @@ export const jp: Record<TranslationKey, string> = {
   'research.assistant.figurePartial': "一部の内容は未確認です。原文の該当ページをご確認ください。",
   'research.assistant.figureEmpty': "一致する図表がありません。",
   'research.assistant.figureMentions': "本文での言及 · {count} 件",
+  'research.assistant.figureReviewLines': "表番号付近の原文抜粋 · {count} 行",
+  'research.assistant.figureReviewHint': "各断片がどの列に属するかは未確認です。抜粋から数値を読み取らず、断片を選んで元のページを確認してください。",
   'research.assistant.figureDifference': "表と本文で数値が異なります",
   'research.assistant.figureCondition': "条件",
   'research.assistant.figureTable': "表",

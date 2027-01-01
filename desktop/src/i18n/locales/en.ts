@@ -1381,6 +1381,8 @@ export const en = {
   'research.assistant.figurePartial': "Coverage is incomplete. Check the original pages.",
   'research.assistant.figureEmpty': "No matching figure or table.",
   'research.assistant.figureMentions': "Mentions in the text · {count}",
+  'research.assistant.figureReviewLines': "Excerpts near the table number · {count} lines",
+  'research.assistant.figureReviewHint': "Column assignments are unverified. Do not read values from these excerpts. Select a fragment to check the original page.",
   'research.assistant.figureDifference': "Table and text values differ",
   'research.assistant.figureCondition': "Condition",
   'research.assistant.figureTable': "Table",

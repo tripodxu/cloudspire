@@ -1383,6 +1383,8 @@ export const zh: Record<TranslationKey, string> = {
   'research.assistant.figurePartial': "本次核對不完整，部分內容需要回看原頁。",
   'research.assistant.figureEmpty': "未找到相符的圖表。",
   'research.assistant.figureMentions': "內文提及 · {count} 處",
+  'research.assistant.figureReviewLines': "表號附近的原文節錄 · {count} 行",
+  'research.assistant.figureReviewHint': "尚未確認各片段屬於哪一欄，不能據此判讀數值。選取片段可核對原頁。",
   'research.assistant.figureDifference': "表格與正文數值不同",
   'research.assistant.figureCondition': "條件",
   'research.assistant.figureTable': "表格",

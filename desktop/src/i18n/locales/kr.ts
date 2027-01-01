@@ -1383,6 +1383,8 @@ export const kr: Record<TranslationKey, string> = {
   'research.assistant.figurePartial': "일부 내용이 확인되지 않았습니다. 원본 페이지를 확인하세요.",
   'research.assistant.figureEmpty': "일치하는 그림이나 표가 없습니다.",
   'research.assistant.figureMentions': "본문에서 언급한 곳 · {count}개",
+  'research.assistant.figureReviewLines': "표 번호 주변의 원문 발췌 · {count}줄",
+  'research.assistant.figureReviewHint': "각 부분이 어느 열에 속하는지 확인되지 않았습니다. 발췌문만으로 수치를 판단하지 마세요. 각 부분을 선택하면 원본 페이지를 확인할 수 있습니다.",
   'research.assistant.figureDifference': "표와 본문의 수치가 다릅니다",
   'research.assistant.figureCondition': "조건",
   'research.assistant.figureTable': "표",
