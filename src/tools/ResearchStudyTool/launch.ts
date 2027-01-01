@@ -47,6 +47,20 @@ async function inspection(tool: string, command: unknown) {
   return false
 }
 
+// A plan and shell call may arrive in one streaming response. ResearchStudy
+// runs serially. Once its analysis plan is dispatched, wait for the actual
+// receipt before starting programs. Other conversations stay unchanged.
+export function openingLaunchGate() {
+  let planning = false
+  return async (tool: string, input: unknown) => {
+    if (!input || typeof input !== 'object') return
+    if (tool === 'ResearchStudy' && 'action' in input && input.action === 'plan' &&
+        'purpose' in input && input.purpose === 'analysis') planning = true
+    if (planning && (tool === 'Bash' || tool === 'PowerShell') && 'command' in input &&
+        !(await inspection(tool, input.command))) return launchPauseMessage('history')
+  }
+}
+
 // Scope to the current native study. This gate only *narrows* the normal
 // tool permissions after hooks and permission edits. It cannot grant a run.
 export function studyLaunchGate(rows: Parameters<typeof collectStudyReceipts>[0], remaining: number) {
@@ -56,13 +70,22 @@ export function studyLaunchGate(rows: Parameters<typeof collectStudyReceipts>[0]
   const runs = attempts(history.receipts, plan.index)
   const limit = (plan.result as { objectives: string[] }).objectives.length * maxTrials
   const reserved = new Set<string>()
+  let mutated = false
   return async (tool: string, input: unknown) => {
+    // This response's results are not in history yet. A permission edit
+    // can even retarget a write. Rebuild from fresh receipts next turn.
+    if (tool === 'Write' || tool === 'Edit' || tool === 'NotebookEdit') {
+      mutated = true
+      return
+    }
+    if (tool !== 'Bash' && tool !== 'PowerShell') return
     if (!input || typeof input !== 'object' || !('command' in input)) return
     const program = invokedProgram(tool, input.command)
     if (!program) {
       if (await inspection(tool, input.command)) return
       return launchPauseMessage('trace')
     }
+    if (mutated) return launchPauseMessage('read')
     if (history.truncated || !history.available) return launchPauseMessage('history')
     if (remaining < 3) return launchPauseMessage('review')
     const key = dependencyKey(program.script)

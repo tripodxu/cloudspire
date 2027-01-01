@@ -1,5 +1,18 @@
 import { expect, test } from 'bun:test'
-import { studyLaunchGate } from './launch.js'
+import { openingLaunchGate, studyLaunchGate } from './launch.js'
+
+test('plan dispatch waits for its receipt without enrolling other chats', async () => {
+  const ordinary = openingLaunchGate()
+  const shell = { command: 'node -e "console.log(1)"' }
+  expect(await ordinary('PowerShell', shell)).toBeUndefined()
+  await ordinary('ResearchStudy', { action: 'plan', purpose: 'design' })
+  expect(await ordinary('Bash', shell)).toBeUndefined()
+  const study = openingLaunchGate()
+  await study('ResearchStudy', { action: 'plan', purpose: 'analysis' })
+  expect(await study('Bash', { command: 'pwd' })).toBeUndefined()
+  expect(await study('Bash', shell)).toContain('planning and execution records')
+  expect(await ordinary('Bash', shell)).toBeUndefined()
+})
 
 function study(purpose = 'analysis') {
   const messages: unknown[] = [{ uuid: 'start', type: 'user', message: { content: 'Compare the forecasts.' } }]
@@ -19,6 +32,19 @@ function study(purpose = 'analysis') {
 }
 
 const command = 'python3 /study/compare.py /data/a.csv'
+
+test('a program cannot run in the same response as a mutation, even with a newer Read in that response', async () => {
+  for (const tool of ['Write', 'Edit', 'NotebookEdit']) {
+    const request = study().gate()!
+    await request(tool, { file_path: '/study/compare.py', notebook_path: '/study/compare.ipynb' })
+    await request('Read', { file_path: '/study/compare.py' })
+    expect(await request('Bash', { command: 'pwd' })).toBeUndefined()
+    expect(await request('Bash', { command })).toContain('Read')
+    expect(await request('PowerShell', { command: 'python C:/study/compare.py' })).toContain('Read')
+  }
+  // A different response with no such write is unaffected.
+  expect(await study().gate()!('Bash', { command })).toBeUndefined()
+})
 
 test('a poll must identify the launch and prove completion, polling does not consume program slots', async () => {
   const { add, gate } = study()

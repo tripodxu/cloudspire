@@ -125,7 +125,7 @@ import { interruptedStudyReport } from './tools/ResearchStudyTool/reviewBrief.js
 import { emptyStudyResponse, reviewedReportReady, studyBudget, studyDeliveryFailure, studyExecutionCheck, withStudyCutoff, withStudyPlanning, withStudyReminder } from './tools/ResearchStudyTool/progress.js'
 import { reportRecovery, studyHandoff, studyRestart } from './tools/ResearchStudyTool/reportNotes.js'
 import { libraryPublicationFilter, studyPublicationFilter } from './tools/ResearchStudyTool/publications.js'
-import { studyLaunchGate } from './tools/ResearchStudyTool/launch.js'
+import { openingLaunchGate, studyLaunchGate } from './tools/ResearchStudyTool/launch.js'
 import { buildQueryConfig } from './query/config.js'
 import { productionDeps, type QueryDeps } from './query/deps.js'
 import type { Terminal, Continue } from './query/transitions.js'
@@ -823,9 +823,11 @@ async function* queryLoop(
             maxOutputTokensRecoveryCount > 0,
           ))
           const activeStudy = !projection && !toolUseContext.agentId && requestMessages !== messagesForQuery
-          if (!toolUseContext.agentId && studyFilter?.hasPlan && nativeStudyTool(modelTools) &&
+          if (!toolUseContext.agentId && hasStudy && nativeStudyTool(modelTools) &&
               modelTools.some(tool => tool.name === 'Bash' || tool.name === 'PowerShell')) {
-            const gate = studyLaunchGate(messagesForQuery, Math.min(remaining ?? Infinity, sharedAttempts?.remaining ?? Infinity))
+            const gate = studyFilter?.hasPlan
+              ? studyLaunchGate(messagesForQuery, Math.min(remaining ?? Infinity, sharedAttempts?.remaining ?? Infinity))
+              : openingLaunchGate()
             if (gate) {
               executionContext = { ...executionContext, studyLaunchGate: gate }
               if (streamingToolExecutor) {

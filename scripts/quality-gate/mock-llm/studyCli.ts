@@ -9,6 +9,7 @@ type StudyFixture = {
   prompt: string
   partialMessages?: boolean
   inventory?: boolean
+  write?: boolean
   shell?: 'Bash' | 'PowerShell'
   reply(request: MockRequest): MockReply
 }
@@ -38,7 +39,7 @@ export async function runStudyCli(rootDir: string, artifactDir: string, label: s
       join(rootDir, 'src/entrypoints/cli.tsx'),
     ]
     const base = fixture.inventory ? 'Glob,Read,ResearchStudy' : 'Read,ResearchStudy'
-    const tools = fixture.shell ? base + ',' + fixture.shell : base
+    const tools = [base, fixture.shell, fixture.write ? 'Write' : undefined].filter(Boolean).join(',')
     const running = Bun.spawn([
       ...cli, '--print', '--model', 'mock-model', '--max-turns', '12',
       '--tools', tools, '--allowedTools', tools,

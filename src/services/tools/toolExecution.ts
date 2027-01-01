@@ -1239,7 +1239,8 @@ async function checkPermissionsAndCallTool(
   }
   try {
     if (toolUseContext.studyLaunchGate && !toolUseContext.agentId &&
-        (tool.name === BASH_TOOL_NAME || tool.name === POWERSHELL_TOOL_NAME)) {
+        (tool.name === BASH_TOOL_NAME || tool.name === POWERSHELL_TOOL_NAME || tool.name === 'ResearchStudy' ||
+          tool.name === FILE_WRITE_TOOL_NAME || tool.name === FILE_EDIT_TOOL_NAME || tool.name === NOTEBOOK_EDIT_TOOL_NAME)) {
       const stop = await toolUseContext.studyLaunchGate(tool.name, callInput)
       if (toolUseContext.abortController.signal.aborted) throw new AbortError()
       if (stop) throw new Error(stop)
