@@ -71,6 +71,37 @@ class SlurmTest(unittest.TestCase):
         args = shlex.split(data["script"].splitlines()[-1])
         self.assertEqual(args[-4:], ["run", str(self.plan), str(self.sample), str(self.result)])
 
+    def test_repeated_terminal_status_does_not_replay_or_certify_a_receipt(self):
+        self.invoke("--submit", status="submitted")
+        self.accounting = "42|NAME|COMPLETED|0:0|23"
+        # A login-node query must neither open the receipt nor start a worker,
+        # even after the result file appears or another caller requests polling.
+        with patch.object(slurm.compute, "execute", side_effect=AssertionError("unexpected replay")), \
+                patch("time.sleep") as sleep:
+            for content in (None, b'{"outputDigest":"invented"}'):
+                if content:
+                    self.result.write_bytes(content)
+                report = self.invoke("--status", "--checks", "3", status="unknown")
+                self.assertEqual(report, dict(status="unknown", reason="verification-required",
+                                              state="COMPLETED", jobId="42", exitCode=0, signal=0,
+                                              actualSeconds=23, receiptVerified=False))
+            sleep.assert_not_called()
+        self.assertEqual([row[0] for row in self.calls], ["sbatch", "sacct", "sacct"])
+
+    def test_replay_options_reject_incompatible_commands_before_submission(self):
+        paths = [str(self.plan), str(self.sample), str(self.result)]
+        before = set(self.plan.parent.iterdir())
+        for flags in (["--verify"], ["--submit", "--verify"], ["--submit", "--handoff", "out.json"],
+                      ["--status", "--handoff", ""], ["--status", "--handoff", "out.csv"],
+                      ["--submit", "--checks", "1"], ["--submit", "--interval", "15"],
+                      ["--status", "--verify", "--checks", "9"], ["--status", "--handoff", "out.json", "--interval", "0"]):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as fail:
+                    slurm.main([*paths, *flags])
+                self.assertEqual(fail.exception.code, 2)
+        self.assertFalse(self.calls)
+        self.assertEqual(set(self.plan.parent.iterdir()), before)
+
     def test_bounded_status_handoff_preserves_the_receipt_and_matches_its_job(self):
         self.invoke("--submit", status="submitted")
         with redirect_stdout(io.StringIO()):
@@ -82,10 +113,13 @@ class SlurmTest(unittest.TestCase):
             self.assertGreaterEqual(seconds, 5)
             self.accounting = "42|NAME|COMPLETED|0:0|29"
 
-        with patch("time.sleep", side_effect=finish) as sleep:
+        with patch("time.sleep", side_effect=finish) as sleep, \
+                patch.object(slurm.compute, "execute", wraps=slurm.compute.execute) as execute:
             report = self.invoke("--status", "--checks", "3", "--handoff", str(export), status="finished")
             sleep.assert_called_once()
+            execute.assert_called_once()
         self.assertEqual([row[0] for row in self.calls], ["sbatch", "sacct", "sacct"])
+        self.assertTrue(report["receiptVerified"])
         saved = json.loads(export.read_bytes())
         self.assertEqual(saved["format"], "cloudspire-slurm-v1")
         self.assertEqual(saved["receipt"], json.loads(self.result.read_bytes()))
@@ -95,7 +129,8 @@ class SlurmTest(unittest.TestCase):
         self.assertEqual(accounting, dict(jobId="42", actualSeconds=29, exitCode=0, signal=0, state="COMPLETED",
                                           outputDigest=report["outputDigest"]))
         self.assertNotIn(str(self.sample), export.read_text(encoding="utf-8"))
-        self.invoke("--status", "--handoff", str(export), status="unknown")
+        with patch.object(slurm.compute, "execute", side_effect=AssertionError("duplicate handoff replay")):
+            self.invoke("--status", "--handoff", str(export), status="unknown")
         self.assertEqual(checksum, json.loads(export.read_bytes())["accounting"]["checksum"])
 
     def test_unknown_state_stops_polling_and_never_creates_a_handoff_or_resubmits(self):
@@ -134,14 +169,23 @@ class SlurmTest(unittest.TestCase):
         self.accounting = "42|NAME|RUNNING|0:0|5"
         self.invoke("--status", status="submitted")
         self.accounting = "42|NAME|COMPLETED|0:0|11"
-        self.invoke("--status", status="unknown")
+        self.assertEqual(self.invoke("--status", "--verify", status="unknown")["reason"], "unverified-receipt")
         with patch.dict(os.environ, {"SLURM_JOB_ID": "42"}, clear=True):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(slurm.compute.main(shlex.split(self.script.splitlines()[-1])[5:]), 0)
-        report = self.invoke("--status", status="finished")
+        report = self.invoke("--status", "--verify", status="finished")
+        self.assertTrue(report["receiptVerified"])
         self.assertEqual((report["actualSeconds"], report["exitCode"], report["outcome"]), (11, 0, "complete"))
-        self.result.write_bytes(b"{}")
-        self.invoke("--status", status="unknown")
+        tampered = json.loads(self.result.read_bytes())
+        tampered["summary"] += " Extra conclusion."
+        self.result.write_text(json.dumps(tampered), encoding="utf-8")
+        export = self.result.with_name("tampered.json")
+        for flags in (["--verify"], ["--handoff", str(export)]):
+            failed = self.invoke("--status", *flags, status="unknown")
+            self.assertEqual(failed["reason"], "unverified-receipt")
+            self.assertFalse(failed["receiptVerified"])
+            self.assertNotIn("outputDigest", failed)
+        self.assertFalse(export.exists())
 
     def test_connection_loss_never_retries_and_can_bind_confirmed_job(self):
         self.submit_reply = ""
@@ -197,8 +241,8 @@ printf '123|%s|COMPLETED|0:0|2\\n' "${job#--job-name=}"
 """, encoding="ascii")
             submit.chmod(0o700)
             accounting.chmod(0o700)
-            for option, expected in (("--submit", "submitted"), ("--status", "finished")):
-                command = [sys.executable, "-I", "-B", slurm.__file__, plan, sample, result, option]
+            for flags, expected in ((["--submit"], "submitted"), (["--status", "--verify"], "finished")):
+                command = [sys.executable, "-I", "-B", slurm.__file__, plan, sample, result, *flags]
                 completed = subprocess.run(command, capture_output=True, cwd=folder, env={"PATH": location},
                                            timeout=15, text=True)
                 self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
