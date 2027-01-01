@@ -32,6 +32,7 @@ import { isModelReasoningEffort } from '../../../src/shared/modelReasoning'
 import { OPENAI_OFFICIAL_PROVIDER_ID } from '../constants/openaiOfficialProvider'
 import { ANTIGRAVITY_ACP_DEFAULT_MODEL_ID, ANTIGRAVITY_ACP_PROVIDER_ID } from '../constants/antigravityAcp'
 import { useTabStore } from './tabStore'
+import { expireSelectionScope, getSelectionScope, subscribeSelectionExpiry } from './selectionScope'
 import { randomSpinnerVerb } from '../config/spinnerVerbs'
 import { notifyDesktop } from '../lib/desktopNotifications'
 import { playCompletionSound } from '../lib/completionSound'
@@ -40,6 +41,7 @@ import { createAsyncRefreshCoalescer } from '../lib/asyncRefreshCoalescer'
 import { deriveSessionTitle, isPlaceholderSessionTitle } from '../lib/sessionTitle'
 import { formatBytes } from '../lib/formatBytes'
 import { checkUserMessageBudget } from '../lib/userMessageBudget'
+import { isSelectionQuestion } from '../lib/selectionQuestion'
 import { t } from '../i18n'
 import {
   VISUAL_SELECTION_BATCH_PROMPT_HEADER,
@@ -137,6 +139,8 @@ export type RepositoryLaunchDraftState = {
 }
 
 export type QueuedUserMessage = {
+  /** Memory-only binding captured at enqueue time. Never copy it into transcript rows. */
+  paperScope?: string
   sessionReferences?: Array<{ sessionId: string }>
   id: string
   content: string
@@ -144,6 +148,15 @@ export type QueuedUserMessage = {
   displayContent: string
   displayAttachments?: DisplayAttachmentRef[]
   createdAt: number
+}
+
+function validSelectionTurn(
+  content: string,
+  attachments?: AttachmentRef[],
+  options?: Pick<QueuedUserMessage, 'displayAttachments' | 'sessionReferences'>,
+) {
+  return !attachments?.length && !options?.displayAttachments?.length && !options?.sessionReferences?.length &&
+    isSelectionQuestion(content)
 }
 
 export type ComposerReferenceInsertion = {
@@ -687,8 +700,8 @@ type ChatStore = {
   disconnectSession: (sessionId: string, options?: { keepTranscript?: boolean }) => void
   prewarmOnInput: (sessionId: string) => void
   /**
-   * Returns `false` during a session memory write or when the frame exceeds
-   * the server's input budget. Nothing was sent, so keep the draft.
+   * Returns `false` during a session memory write, for unavailable selections
+   * or over-budget frames. Nothing was sent, so keep the draft.
    */
   sendMessage: (
     sessionId: string,
@@ -775,7 +788,7 @@ type ChatStore = {
   setPreparingTurn: (sessionId: string, preparing: boolean) => void
   queueUserMessage: (
     sessionId: string,
-    message: Omit<QueuedUserMessage, 'id' | 'createdAt'>,
+    message: Omit<QueuedUserMessage, 'id' | 'createdAt' | 'paperScope'>,
   ) => string
   updateQueuedUserMessage: (
     sessionId: string,
@@ -3994,6 +4007,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       return sessions === patch.sessions ? patch : { ...patch, sessions }
     })
   }
+  subscribeSelectionExpiry(sessionId => {
+    pendingGuidedMessageStash.delete(sessionId)
+    if (get().sessions[sessionId]?.queuedUserMessages?.length) {
+      set(s => ({ sessions: updateSessionIn(s.sessions, sessionId, () => ({ queuedUserMessages: [] })) }))
+    }
+  })
   const rejectOversizedMessage = (sessionId: string, message: ClientMessage): boolean => {
     const budget = checkUserMessageBudget(message)
     if (budget.ok) return false
@@ -4492,11 +4511,17 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       subagentTab?.sourceSessionId && subagentTab.subagentToolUseId,
     )
     const isDirectAgentSession = isMemberSession || isSubagentSession
+    // The transport normally flushes buffered frames before reconnect sync.
+    // A selection can expire during that gap. Keep an offline question in the editor.
+    const selectionScope = getSelectionScope(sessionId)
+    if (selectionScope && (!selectionScope.active || !wsManager.isConnected(sessionId) ||
+        isDirectAgentSession || !validSelectionTurn(content, attachments, options))) return false
     const outgoing: ClientMessage = {
       type: 'user_message',
       content,
       attachments,
-      ...(!isDirectAgentSession && !attachments?.length && !options?.sessionReferences?.length &&
+      ...(selectionScope && { paperScope: selectionScope.paperScope }),
+      ...(!selectionScope && !isDirectAgentSession && !attachments?.length && !options?.sessionReferences?.length &&
         discoverOnSend(sessionId, content) && { researchDiscovery: true as const }),
       ...(options?.sessionReferences?.length ? { sessionReferences: options.sessionReferences } : {}),
     }
@@ -5956,6 +5981,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
 
   queueUserMessage: (sessionId, message) => {
+    const selectionScope = getSelectionScope(sessionId)
+    if (selectionScope && (!selectionScope.active || !validSelectionTurn(message.content, message.attachments, message))) return ''
     const id = `queued-user-${Date.now()}-${Math.random().toString(36).slice(2)}`
     set((state) => {
       const session = state.sessions[sessionId] ?? createDefaultSessionState()
@@ -5968,6 +5995,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               ...(session.queuedUserMessages ?? []),
               {
                 ...message,
+                ...(selectionScope && { paperScope: selectionScope.paperScope }),
                 id,
                 createdAt: Date.now(),
               },
@@ -5981,6 +6009,14 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
   updateQueuedUserMessage: (sessionId, messageId, content, patch) => {
     const nextDisplayContent = content.trim()
+    const selectionScope = getSelectionScope(sessionId)
+    if (selectionScope && (!selectionScope.active ||
+        !validSelectionTurn(patch?.modelContent ?? nextDisplayContent, patch?.attachments, patch))) {
+      // Guiding a running turn sends this ID immediately after editing. Never
+      // fall back to sending the earlier question when an edit was refused.
+      get().removeQueuedUserMessage(sessionId, messageId)
+      return
+    }
     if (
       !nextDisplayContent &&
       !patch?.modelContent?.trim() &&
@@ -6023,6 +6059,13 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     const session = get().sessions[sessionId]
     const queuedMessage = (session?.queuedUserMessages ?? []).find((message) => message.id === messageId)
     if (!session || !queuedMessage || pendingMemoryChange(sessionId)) return
+    const selectionScope = getSelectionScope(sessionId)
+    if (selectionScope?.paperScope !== queuedMessage.paperScope || selectionScope &&
+        (!selectionScope.active || !validSelectionTurn(queuedMessage.content, queuedMessage.attachments, queuedMessage))) {
+      get().removeQueuedUserMessage(sessionId, messageId)
+      return
+    }
+    if (selectionScope && !wsManager.isConnected(sessionId)) return
 
     if (session.chatState === 'idle') {
       const sent = get().sendMessage(
@@ -6041,7 +6084,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
     const outgoing: ClientMessage = {
       type: 'user_message', content: queuedMessage.content, attachments: queuedMessage.attachments,
-      ...(!queuedMessage.attachments?.length && !queuedMessage.sessionReferences?.length &&
+      ...(selectionScope && { paperScope: selectionScope.paperScope }),
+      ...(!selectionScope && !queuedMessage.attachments?.length && !queuedMessage.sessionReferences?.length &&
         discoverOnSend(sessionId, queuedMessage.content) && { researchDiscovery: true as const }),
       ...(queuedMessage.sessionReferences?.length ? { sessionReferences: queuedMessage.sessionReferences } : {}),
     }
@@ -7873,6 +7917,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           }
         }
         if (msg.subtype === 'paper_library_revoked') {
+          const current = getSelectionScope(sessionId)
+          if (current && typeof msg.paperScope === 'string' && msg.paperScope !== current.paperScope) break
+          expireSelectionScope(sessionId)
           // A pending discovery from the paired CLI must not restore the
           // retired skill. Keep user, project and plugin commands intact.
           advanceSlashCommandGeneration(sessionId)
