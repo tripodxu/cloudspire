@@ -82,6 +82,11 @@ it('shows the three originals and a conflicting bibliography without losing the 
   for (const label of ['本机复核', 'MAE', 'RMSE', 'candidate.csv', '2, 3, 1', '10.5555/first', '10.5555/second', '不一致']) {
     expect(panel).toHaveTextContent(label)
   }
+  const example = screen.getByText(/去掉 006/).closest('details')
+  expect(example).toHaveTextContent('obs.csv · 1')
+  expect(example).toHaveTextContent('candidate.csv · 2')
+  expect(example).toHaveTextContent('baseline.csv · 2')
+  expect(example).toHaveTextContent('1.5')
   expect(panel).not.toHaveTextContent('/project/')
   expect(panel).not.toHaveTextContent(resources[0]!.version)
 })

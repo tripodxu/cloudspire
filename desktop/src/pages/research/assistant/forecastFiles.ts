@@ -18,6 +18,7 @@ type Reason = 'roles' | 'support' | 'timing' | 'values'
 export type ForecastComparison = { status: 'blocked', reason: Reason } | {
   status: 'scored'
   triple: TripleResult
+  sensitivity: ReturnType<typeof deletionExamples>
   sources: Record<Role, Origin>
   keys: string[]
   variable: string
@@ -180,6 +181,37 @@ function clock(product: Product, name: string) {
   return stamp.replace(/^(\d{4}-\d\d-\d\d) /u, '$1T')
 }
 
+// The review has already tried every valid row. Re-score only the
+// first change per metric, preserving the actual source ordinals and
+// the same common-sample and decimal handling as the main result.
+function deletionExamples(
+  text: string, columns: ReturnType<typeof joinForecastTables>['columns'],
+  review: NonNullable<ReturnType<typeof reviewBaseline>>,
+) {
+  const mae = review.absolute?.leaveOneOut?.firstChangedRow
+  const mse = review.leaveOneOut?.firstChangedRow
+  if (!mae && !mse) return []
+  const { sample } = parseSample(text, columns)
+  const { fields, records, cells } = table(text)
+  const key = fields.includes('station') ? fields.indexOf('station') : fields.indexOf('cell_id')
+  return [...new Set([mae, mse])].flatMap(row => {
+    if (!row) return []
+    const i = sample.ordinals.indexOf(row)
+    requireField(i >= 0, 'values')
+    const raw = cells(records[row - 1]!)[key]?.trim()
+    const rest = [fields.join('\t'), ...records.filter((_, j) => j + 1 !== row)].join('\n')
+    const { paired, baseline } = scoreTable(rest, columns)
+    requireField(paired && baseline, 'values')
+    return [{
+      row, key: raw && /^[\p{L}\p{N}._-]{1,48}$/u.test(raw) ? raw : '#' + row,
+      metrics: [mae === row && 'MAE', mse === row && 'MSE'].filter(Boolean),
+      reference: sample.reference[i]!,
+      estimate: { value: sample.estimate[i]!, mae: paired.mae, rmse: paired.rmse },
+      baseline: { value: sample.baseline[i]!, mae: baseline.mae, rmse: baseline.rmse },
+    }]
+  })
+}
+
 function compare(reference: Product, estimate: Product, baseline: Product): ForecastComparison {
   const { keys, unit, variable, statistic, level, area } = reference
   const support = keys.includes('station') ? 'station' : 'grid'
@@ -236,6 +268,7 @@ function compare(reference: Product, estimate: Product, baseline: Product): Fore
   statistics.paired.compare = sources.estimate.name
   statistics.baseline.compare = sources.baseline.name
   return { status: 'scored', sources, keys, variable, unit, statistic, level, support,
+    sensitivity: deletionExamples(text, columns, review),
     issuedAt, decisionTime, validTime, windowStart, decisionLeadHours: timing.decisionLeadHours,
     limited: !statistic || !level || statistics.valid !== statistics.rows || support === 'grid',
     triple: { reference: sources.reference.name, estimate: sources.estimate.name, baseline: sources.baseline.name,

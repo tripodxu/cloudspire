@@ -29,6 +29,37 @@ function ForecastResult({ result, t }: {
         <p className="text-xs text-[var(--color-text-secondary)]">{t('research.review.equal')}</p>
       </div>}
       <TripleCheck triple={triple} translate={t} />
+      {result.sensitivity.map(example => {
+        const i = sources.reference.rows.indexOf(example.row)
+        const rows = [
+          [sources.reference, { value: example.reference, mae: null, rmse: null }],
+          [sources.baseline, example.baseline],
+          [sources.estimate, example.estimate],
+        ] as const
+        return <details key={example.row} className="space-y-1 text-xs">
+          <summary className="cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
+            {t('research.review.omit', { key: example.key })} · {example.metrics.join(' / ')}
+          </summary>
+          <div className="overflow-x-auto rounded-[var(--radius-control)] bg-[var(--color-surface-hover)] px-3 py-2">
+            <table className="w-full text-end">
+              <thead className="text-[var(--color-text-secondary)]">
+                <tr>
+                  <th scope="col" className="text-start">{t('research.review.origin')}</th>
+                  <th scope="col">{t('research.review.raw')} ({unit})</th>
+                  <th scope="col">MAE</th><th scope="col">RMSE</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(([source, data]) => <tr key={source.name}>
+                  <th scope="row" className="py-1 pe-2 text-start font-normal"><bdi>{source.name} · {source.rows[i]}</bdi></th>
+                  <td>{data.value}</td>
+                  <td className="px-2">{numberLabel(data.mae)}</td><td>{numberLabel(data.rmse)}</td>
+                </tr>)}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      })}
       <details className="space-y-1 text-xs text-[var(--color-text-secondary)]">
         <summary className="cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {t('research.review.rows')} · <bdi>{keys.join(', ')}</bdi>

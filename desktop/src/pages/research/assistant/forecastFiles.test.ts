@@ -44,6 +44,12 @@ describe('local comparison of complete forecast files', () => {
       },
     })
     if (result.status !== 'scored') throw Error('Expected a score')
+    expect(result.sensitivity).toEqual([
+      { row: 1, key: '008', metrics: ['MAE'], reference: 5,
+        estimate: { value: 5, mae: 2.5, rmse: expect.closeTo(Math.sqrt(12.5)) }, baseline: { value: 3, mae: 2, rmse: 2 } },
+      { row: 3, key: '015', metrics: ['MSE'], reference: 4,
+        estimate: { value: 9, mae: 0, rmse: 0 }, baseline: { value: 6, mae: 2, rmse: 2 } },
+    ])
     expect(result.triple.statistics.mseSkill).toBeCloseTo(-13 / 12)
     expect(result.triple.statistics.paired?.rmse).toBeCloseTo(Math.sqrt(25 / 3))
     expect(compareForecastFiles(all)).toEqual(result)
@@ -172,6 +178,8 @@ describe('local comparison of complete forecast files', () => {
     expect(partial).toMatchObject({ status: 'scored', limited: true,
       sources: { reference: { rows: [1, 3] }, estimate: { rows: [2, 1] }, baseline: { rows: [3, 2] } },
       triple: { statistics: { valid: 2, missing: 1, byArea: { listed: 21, used: 11 } } } })
+    if (partial.status !== 'scored') throw Error('Expected a valid partial grid')
+    expect(partial.sensitivity.map(example => [example.key, example.row])).toEqual([['015', 3]])
     expect(compareForecastFiles(grid).status).toBe('blocked')
     expect(compareForecastFiles([truth, grid[1]!, add(grid[2]!, 'cell_area_km2', '2')]).status).toBe('blocked')
   })
