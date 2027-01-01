@@ -32,7 +32,9 @@ const excerpt = z.object({
 
 // Use the same UTF-16 offsets and fixed field order as matchesEvidenceQuote
 // in the native reader, without importing the server's Node crypto module.
-async function matches(ref: EvidenceRef, quote: string) {
+export async function matchesPaperQuote(ref: EvidenceRef, quote: string, page: number, paragraph?: number) {
+  const unit = /^page\.([1-9]\d*)(?:\.part\.([1-9]\d*))?$/.exec(ref.unitId)
+  if (!unit || Number(unit[1]) !== page || (paragraph && Number(unit[2]) !== paragraph)) return false
   if (ref.end - ref.start !== quote.length || !quote.trim() || /[\uD800-\uDFFF]/u.test(quote)) return false
   const bytes = new TextEncoder().encode(JSON.stringify([
     1, ref.scopeId, ref.kind, ref.sourceId, ref.revision, ref.unitId, ref.start, ref.end, quote,
@@ -117,9 +119,7 @@ export async function studyPages(messages: readonly UIMessage[], turn: string): 
       if (item.truncated || item.method !== 'text' || (section !== 'figure' && section !== 'table')) continue
       if (input.action === 'read' && (ref.start !== (input.charOffset ?? 0) ||
           (input.page && page !== input.page) || (input.section && section !== input.section))) continue
-      const unit = /^page\.([1-9]\d*)(?:\.part\.([1-9]\d*))?$/.exec(ref.unitId)
-      if (!unit || Number(unit[1]) !== page || (paragraph && Number(unit[2]) !== paragraph) ||
-          !await matches(ref, quote)) continue
+      if (!await matchesPaperQuote(ref, quote, page, paragraph)) continue
       if (pages.has(ref.digest) && pages.get(ref.digest)?.item.section !== section) invalid.add(source)
       pages.set(ref.digest, { source, item: { title: edition.citation.title, revision: ref.revision, page, section, quote } })
     }

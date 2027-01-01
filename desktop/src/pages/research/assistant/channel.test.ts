@@ -109,6 +109,97 @@ function scopedFolder(question: string) {
   return turn({ question, folderScope: 'auto', folders: ['D:\\Papers'], papers: [], localOnly: true })
 }
 
+test('the same input reads cited figures locally and never hands ambiguous images to a generic study', async () => {
+  const figures = { items: [], files: 1, checked: 1, incomplete: false }
+  const readFigures = vi.fn().mockResolvedValue(figures)
+  const verifyOriginals = vi.fn().mockResolvedValue(undefined)
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readFigures, verifyOriginals, close: vi.fn() })
+  const first = turn({ question: '请核对论文的图 3（b）和表 2 中的单位', localOnly: true })
+  expect(startResearch('chat', first)).toBe(true)
+  await done()
+  expect(readFigures).toHaveBeenCalledWith(['Figure 3b', 'Table 2'])
+  expect(active()?.progress?.figures).toEqual(figures)
+  expect(active()?.worker?.restricted).toBe(true)
+  expect(startResearch('chat', turn({ reuse: true, papers: [], question: 'Now check Figure B1.' }))).toBe(true)
+  await done()
+  expect(readFigures).toHaveBeenLastCalledWith(['Figure B1'])
+  expect(library).toHaveBeenCalledTimes(1)
+  expect(active()?.worker?.restricted).toBe(true)
+  expect(create).not.toHaveBeenCalled()
+  expect(events).not.toContain('selection')
+})
+
+function figureTurn(question: string) {
+  const request = planResearch({ text: question + '\n"' + path + '"', enabled: true, workDir: '', attachments: [], reuse: false })
+  if (request?.type !== 'local') throw Error('Lost the selected paper')
+  const figures = { items: [], files: 1, checked: 1, incomplete: false }
+  const readFigures = vi.fn().mockResolvedValue(figures)
+  const passages = { papers: [{ title: 'Paper', items: [{ text: 'storm surge', page: 4, paragraph: 2 }] }], incomplete: false }
+  const readEvidence = vi.fn().mockResolvedValue(passages)
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readFigures, readEvidence, close: vi.fn() })
+  expect(startResearch('chat', turn(request))).toBe(true)
+  return { figures, readFigures, passages, readEvidence }
+}
+
+test.each([
+  ['根据论文图 2 分析原因，提出替代解释并给出检验方案。', 'Figure 2'],
+  ['Please verify Table 2, then generate an evidence-based research report.', 'Table 2'],
+  ['请基于表 3 复现论文中的统计检验。', 'Table 3'],
+  ['Read Figure 1, then propose a testable hypothesis.', 'Figure 1'],
+  ['Read Table 4 and verify the authors’ hypothesis.', 'Table 4'],
+  ['先读图 2，再比较三个情景的差异，给我一个统计检验。', 'Figure 2'],
+  ['读取图 2 并识别需要验证的假设。', 'Figure 2'],
+  ['Read Figure 2, then validate the hypothesis.', 'Figure 2'],
+])('a compound figure question preserves the additional study and its budget (%s)', async (question, label) => {
+  const { figures, readFigures } = figureTurn(question)
+  await done()
+  expect(readFigures).toHaveBeenCalledExactlyOnceWith([label])
+  expect(create).toHaveBeenCalledOnce()
+  expect(create.mock.calls[0]![0]).toMatchObject({
+    question, paperOverview: true, chosen: { online: false, papers: selection.papers },
+    budget: { calls: 2, tokens: 65536 }, model: { id: 'bound', kinds: ['paper'] },
+  })
+  expect(active()?.progress).toMatchObject({ stage: 'ready', figures, runs: [{ view: { runId: 'result' } }] })
+})
+
+test('a directed local passage lookup and a figure request both survive without model traffic', async () => {
+  const { figures, readFigures, passages, readEvidence } = figureTurn('仅本机，检索论文中“storm surge”的证据，再看图 2。')
+  await done()
+  expect(readFigures).toHaveBeenCalledExactlyOnceWith(['Figure 2'])
+  expect(readEvidence).toHaveBeenCalledExactlyOnceWith(['storm surge'])
+  expect(active()?.progress).toMatchObject({ stage: 'ready', figures, paperReading: passages })
+  expect(create).toHaveBeenCalledOnce()
+  expect(create.mock.calls[0]![0]).toMatchObject({ budget: { calls: 0, tokens: 0 }, chosen: { online: false } })
+  expect(create.mock.calls[0]![0]).not.toHaveProperty('model')
+})
+
+test.each([
+  '请复核图 2 中实验组和对照组的单位。', '只看表 2，不需要提出假设。',
+  'Check Figure 2 in the research report.', 'Please verify the units in Table 1 of this study.',
+  '请验证图 2 的坐标轴。', '请给出图 3 在研究报告中的原始单位。', 'Find Figure 2 in this study.',
+  '请核查图 2 中的假设检验结果。',
+])('a pure figure lookup does not start a study for a caption subject or a declined task (%s)', async question => {
+  const { figures, readFigures } = figureTurn(question)
+  await done()
+  expect(readFigures).toHaveBeenCalledOnce()
+  expect(active()?.progress).toMatchObject({ stage: 'ready', figures, runs: [] })
+  expect(create).not.toHaveBeenCalled()
+  expect(events).not.toContain('selection')
+})
+
+test('a figure-only follow-up does not silently rerun a prior joint study', async () => {
+  const readFigures = vi.fn().mockResolvedValue({ items: [], files: 1, checked: 1, incomplete: false })
+  library.mockResolvedValueOnce({ picks: [pick], titles: ['Paper'], readable: 1, readFigures, close: vi.fn() })
+  expect(startResearch('chat', turn({ question: 'Compare the paper and repository', repositories: ['org/x'] }))).toBe(true)
+  await done()
+  expect(create).toHaveBeenCalledOnce()
+  expect(startResearch('chat', turn({ reuse: true, papers: [], question: 'Now check Figure 2.' }))).toBe(true)
+  await done()
+  expect(readFigures).toHaveBeenCalledExactlyOnceWith(['Figure 2'])
+  expect(active()?.progress?.runs).toEqual([])
+  expect(create).toHaveBeenCalledOnce()
+})
+
 test('an explicit folder question follows the selected paper into local reading and innovation only', async () => {
   const evidence = { papers: [{ title: 'Paper', items: [{ text: 'Located rainfall', page: 5, paragraph: 4 }] }], incomplete: false }
   const readEvidence = vi.fn(async () => evidence)

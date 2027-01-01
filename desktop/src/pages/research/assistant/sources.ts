@@ -12,6 +12,7 @@ import { GitHubClient, messageFor, type Job, type Subscription } from '@/pages/r
 import { normalizeArxiv, normalizeDoi } from '../../../../../src/server/services/research/library/bibliography'
 import { researchIdSchema } from '../../../../../src/shared/research'
 import { readPaperEvidence } from './paperReading'
+import { readPaperFigures } from './paperFigureEvidence'
 import { readRepositoryEvidence } from './repositoryReading'
 
 export class AssistantSourceError extends Error {
@@ -218,8 +219,25 @@ export async function openAssistantPapers(
     const { api } = lease
     const selection = picks ? await selectedPapers(api, picks) : await choosePapers(api, inputs)
     api.signal.throwIfAborted()
-    return { ...selection, close, readEvidence: (terms?: readonly string[]) =>
-      readPaperEvidence(api, selection.picks, selection.titles, terms) }
+    const { picks: expectedPicks, titles, verifyOriginals } = selection
+    const reader = { sessionId, revision: lease.state.revision, picks: expectedPicks, api, verifyOriginals, subscribe: lease.subscribe }
+    return {
+      ...selection, close, reader,
+      async readFigures(queries: string[]) {
+        try {
+          const result = await readPaperFigures(api, expectedPicks, titles, queries)
+          // The managed PDF may be current while the user's path now points
+          // at a different edition. Withdraw the result in that case.
+          await verifyOriginals()
+          api.signal.throwIfAborted()
+          return result
+        } catch (cause) {
+          if (cause instanceof AssistantSourceError) throw cause
+          throw new AssistantSourceError(libraryError(cause))
+        }
+      },
+      readEvidence: (terms?: readonly string[]) => readPaperEvidence(api, expectedPicks, titles, terms),
+    }
   } catch (error) {
     await close()
     signal.throwIfAborted()

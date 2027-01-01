@@ -362,6 +362,25 @@ export function tableReportRequest(question: string) {
   if (report) return { follow: report.index === 0, analysis: trimLabel(text.slice(0, report.index)) }
 }
 
+// A term in a caption (e.g. an experimental group) isn't an instruction
+// to start a study. Require an additional requested task or comparison.
+const figureStudyTask = /提出|生成|[设設][计計]|制定|[给給][出我]|[寻尋]找|[构構]建|推[导導]|[检檢][验驗]|[验驗][证證]|[评評]估|交付|撰[写寫]|\b(?:propose|generate|formulate|design|devise|develop|test|verify|validate|evaluate|assess|find|provide|write|prepare|deliver)\b/iu
+const figureStudyGoal = /假[设設]|替代解[释釋]|反[证證例]|[实實][验驗](?![组組])|[统統][计計][检檢][验驗]|[检檢][验驗](?:方案|[设設][计計])|[机機]制|\b(?:hypothes[ie]s|counterevidence|alternative explanations?|experiments?|counterexamples?|mechanisms?|statistical tests?)\b/iu
+const studyDelivery = /(?:交付|撰[写寫]|生成|整理|[输輸]出|[给給]我).{0,16}[报報]告|\b(?:deliver|generate|write|prepare|produce)\b.{0,48}\breport\b/iu
+
+export function requestsFigureStudy(question: string, repository: boolean, excerpts: boolean) {
+  const text = withoutLocalDirectives(question).normalize('NFKC')
+  return text.split(/[，,。；;!?！？\n]/u).some(part => {
+    const clause = part.trim()
+    if (!clause || /不要|不必|不用|不需|[无無]需|禁止|勿|(?:^|[请請]|也|但)[别別]|\b(?:do not|don['’]t|never|skip|without|no need)\b/iu.test(clause)) return false
+    if (repository && repositorySubject.test(clause) || excerpts && materialSubject.test(clause)) return true
+    if (/[头頭][脑腦][风風]暴|[复復][现現]|[证證][伪偽]|\b(?:brainstorm|replicate|reproduce|falsify)\b/iu.test(clause)) return true
+    if (reportSuffix.test(clause) || studyDelivery.test(clause)) return true
+    const action = figureStudyTask.exec(clause)
+    return !!action && figureStudyGoal.test(clause.slice(action.index + action[0].length))
+  })
+}
+
 function tableStudyContinuation(text: string) {
   if (paperOnlySubject(text) || repositorySubject.test(text) || codingTask.test(text) || chatOnly.test(text)) return false
   if (studyCommand.test(text) || openTableStudy(text)) return true

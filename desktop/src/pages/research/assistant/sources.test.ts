@@ -131,6 +131,29 @@ it('uses the scanned version when reading or rechecking a folder paper and never
   expect(readResearchFile).not.toHaveBeenCalled()
 })
 
+it('withdraws a figure lookup if the local PDF changed while its managed copy stayed readable', async () => {
+  const { calls } = serve('papers', ({ route, body }) => {
+    if (route === 'import') return { items: [receipt] }
+    if (route === 'paper') return edition
+    if (route === 'choose') return { ...selection('papers', true), revision: 'grant', picks: body?.picks }
+    if (route === 'figures') {
+      expect(body).toEqual({ expectedPicks: [pick], sourceIds: ['pdf'], queries: ['Table 2'], limit: 20 })
+      readResearchFile.mockResolvedValueOnce({ name: 'same.pdf', data: btoa('different file') })
+      return {
+        figures: [], coverage: [{ sourceId: 'pdf', matched: 0, status: 'text' }],
+        incomplete: false, imageRead: false, rawDataRead: false,
+      }
+    }
+  })
+  const source = await openAssistantPapers('chat', [input], new AbortController().signal, vi.fn())
+  try {
+    await expect(source.readFigures(['Table 2'])).rejects.toMatchObject({ key: 'research.brainstorm.changed' })
+    expect(calls.some(c => c.route === 'chat')).toBe(false)
+  } finally {
+    await source.close()
+  }
+})
+
 it('reads the staged edition without importing, reselecting or opening another attachment', async () => {
   const { calls } = serve('papers', ({ route, body }) => {
     if (route === 'review') {

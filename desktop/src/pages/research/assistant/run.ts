@@ -12,9 +12,14 @@ import { readFolderSelection, type FolderSelection } from './folderReading'
 import type { FolderReview, FolderReviewMemory } from './folderReview'
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
-import { folderCheckScope, folderReadingScope, openTableStudy, paperSearch, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
+import {
+  folderCheckScope, folderReadingScope, openTableStudy, paperSearch, requestsFigureStudy, requestsFolderRows,
+  requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest,
+} from './intent'
 import { requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
 import type { PaperReading } from './paperReading'
+import { paperFigureQueries, type PaperFigureResult } from './paperFigureEvidence'
+import { researchSourceScope } from '../../../../../src/shared/researchTopics'
 import { comparisonPassages, paperLookupTerms } from './passageMatch'
 import type { RepositoryReading } from './repositoryReading'
 import { prepareStudy, StudyInputError, type ResearchTarget } from './study'
@@ -49,6 +54,7 @@ export type Progress = {
   tableHeader?: { name: string; fields: string[] }
   dataset?: { name: string; metadata: ResearchDatasetMetadata }
   paperReading?: PaperReading
+  figures?: PaperFigureResult
   repositoryReading?: RepositoryReading[]
   error?: TranslationKey
   recordError?: TranslationKey
@@ -161,6 +167,7 @@ export class ResearchSession {
 
   get closed() { return this.controller.signal.aborted }
   get restricted() { return this.localOnly }
+  get paperReader() { return this.closed ? undefined : this.papers?.reader }
   // A readable PDF, pasted excerpt or private folder can also be reusable.
   // Only the repository client can attest that every linked source is public.
   get publicRepositoriesOnly() {
@@ -278,12 +285,14 @@ export class ResearchSession {
     let tables: LocalTable[] | undefined
     let folder: FolderInventory | undefined
     let paperReading: PaperReading | undefined
+    let figures: PaperFigureResult | undefined
     const update = (stage: Progress['stage'], model?: string) => {
       signal.throwIfAborted()
       report({ stage, loaded: this.loaded, runs: [...runs], model,
         ...(this.recordError && { recordError: this.recordError }),
         ...(stage === 'ready' && folder && { folder }),
         ...(stage === 'ready' && tables && { tables }),
+        ...(stage === 'ready' && figures && { figures }),
         ...(stage === 'ready' && paperReading && { paperReading }) })
     }
     signal.throwIfAborted()
@@ -548,6 +557,23 @@ export class ResearchSession {
     const scope = request.samples.length ? undefined : request.implicitReading ?? sourceReadingScope(request.question)
     const lookup = scope === 'papers' && paperSearch.test(request.question)
     const localLookup = this.localOnly && lookup
+    // A caption or printed cell needs an original, not a generic summary.
+    // Read it locally first, even when the next model call is unavailable.
+    if (request.innovate && this.papers?.readable && !request.samples.length && !folder?.reading &&
+        researchSourceScope(request.question).papers) {
+      const queries = paperFigureQueries(request.question)
+      if (queries) {
+        update('reading')
+        figures = await this.papers.readFigures(queries)
+        signal.throwIfAborted()
+        // Prior sources can remain open for a follow-up without becoming
+        // part of a new study merely because this turn asks for a figure.
+        const supplied = request.repositories.length || request.materials.length
+        if (!localLookup && !supplied && !requestsFigureStudy(request.question, !!this.github, !!this.excerpts.length)) {
+          return update('ready')
+        }
+      }
+    }
     if (!folder?.reading && (!request.innovate || request.implicitReading === 'github' || localLookup) && !request.samples.length) {
       if (!scope) return update('ready')
       update('reading')
