@@ -78,9 +78,18 @@ const qualified = /\b(?:not|no|never|cannot|without|unclear|unknown|if|would|cou
 const boundary = /[。；;！!\f|]|\.(?!\d)|\r?\n\s*\r?\n|[,，](?!\d)|\b(?:whereas|while|but|and)\b/giu
 const numeric = String.raw`[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?`
 const temperature = String.raw`(?:(?:[Δ∆]|delta_?)\s*)?(?:°\s*[CF]|[℃℉]|[摄攝华華]氏度|deg[CF]|(?:degrees?[ _]+)?(?:Celsius|Fahrenheit)|Kelvin|K)`
-const symbol = String.raw`(?:mm|cm|km|m)(?:\s*(?:\/\s*(?:h(?:r)?|s|d(?:ay)?)|[hds]\s*(?:⁻¹|\^?[−-]1)))?|毫米|厘米|千米|米|kts?|kn(?:ots?)?|[节節]|${temperature}|hPa|Pa|%|％|(?:minutes?|mins?|hours?|hrs?|h|days?|d|分钟|小时|天|日)`
-const quantity = new RegExp('(?<![.\\dA-Za-z])(?<!\\d,)(' + numeric + ')(?:(?:\\s*(' + symbol + '))?\\s*(?:[-–—~至到]|\\bto\\b)\\s*(' +
-  numeric + '))?\\s*(?:[-‐‑]\\s*)?(' + symbol + ')(?![A-Za-z0-9/⁻^])', 'giu')
+// Consume the complete denominator before considering a simple unit. In
+// particular, a vertical velocity in Pa s⁻¹ is not a pressure coordinate.
+const inverse = String.raw`(?:⁻¹|\^?[−-]1)`
+const denominator = String.raw`(?:s(?:ec(?:onds?)?)?|min(?:utes?)?|h(?:r|ours?)?|d(?:ays?)?)`
+const rate = String.raw`(?:(?:\s*\/\s*|\s+per\s+)${denominator}|\s*(?:[·⋅]\s*)?${denominator}\s*${inverse})`
+const inverseTime = new RegExp('(' + denominator + ')-1$', 'u')
+const area = String.raw`\s*(?:\/\s*m(?:²|\^?2)|(?:[·⋅]\s*)?m\s*(?:⁻²|\^?[−-]2))`
+const ratio = String.raw`k?g\s*(?:\/\s*kg|(?:[·⋅]\s*)?kg\s*${inverse})`
+const scaled = String.raw`(?:[mk]?[JW]|kg)${area}(?:${rate})?|${ratio}|(?:[hk]?Pa|mb(?:ar)?)(?:${rate})?`
+const symbol = String.raw`${scaled}|(?:mm|cm|km|m)(?:${rate})?|毫米|厘米|千米|米|kph|kts?|kn(?:ots?)?|[节節]|${temperature}|percent(?:age)?\s+points?|[个個]?百分[点點]|percent|%|％|(?:minutes?|mins?|hours?|hrs?|h|days?|d|分钟|小时|天|日)`
+const quantity = new RegExp('(?<![.\\dA-Za-z_])(?<!\\d,)(' + numeric + ')(?:(?:\\s*(' + symbol + '))?\\s*(?:[-–—~至到]|\\bto\\b)\\s*(' +
+  numeric + '))?\\s*(?:[-‐‑]\\s*)?(' + symbol + ')(?![\\p{Script=Latin}\\p{N}_/⁻^·⋅]|\\s*[/·⋅^]|\\s*[smhdK](?:⁻|\\^?[−-]\\d))', 'giu')
 
 function unique<T extends string>(patterns: Record<T, RegExp>, text: string): T | undefined {
   const found = (Object.keys(patterns) as T[]).filter(key => patterns[key].test(text))
@@ -107,7 +116,7 @@ function period(text: string) {
 
 function vertical(text: string, values: ReturnType<typeof quantities>) {
   const levels = values.flatMap(value => {
-    if (value.high !== undefined || !['pa', 'hpa', 'm'].includes(value.unit)) return []
+    if (value.high !== undefined || !['Pa', 'hPa', 'kPa', 'm'].includes(value.unit)) return []
     const after = text.slice(value.end)
     if (value.unit === 'm') {
       if (!/^\s*(?:above ground|AGL|wind speed|air temperature|高度|风速|气温)/iu.test(after)) return []
@@ -115,7 +124,7 @@ function vertical(text: string, values: ReturnType<typeof quantities>) {
     }
     if (!/\bat\s*$/iu.test(text.slice(0, value.start)) &&
         !/^\s*(?:level|layer|wind speed|air temperature|层|等压面|风速|气温)/iu.test(after)) return []
-    return [numericLevel('pressure', value.low, value.unit === 'hpa' ? 'hPa' : 'Pa')]
+    return [numericLevel('pressure', value.low, value.unit)]
   })
   return levels.length === 1 ? levels[0] ?? undefined : undefined
 }
@@ -131,6 +140,7 @@ function describe(text: string, values = quantities(text)) {
 
 const aliases: Record<string, string> = {
   毫米: 'mm', 厘米: 'cm', 千米: 'km', 米: 'm',
+  kph: 'km/h', percent: '%',
   kn: 'kt', kts: 'kt', knot: 'kt', knots: 'kt', 节: 'kt', 節: 'kt',
   摄氏度: '°c', 攝氏度: '°c', degc: '°c', celsius: '°c', kelvin: 'k',
   华氏度: '°f', 華氏度: '°f', degf: '°f', fahrenheit: '°f',
@@ -140,8 +150,17 @@ const temperatureDifference = /\b(?:temperatures? (?:anomal(?:y|ies)|differences
 // Match equivalent printed units without rewriting the original text or
 // treating a temperature difference as an absolute thermometer reading.
 function printedUnit(symbol: string, difference: boolean) {
-  const raw = symbol.normalize('NFKC').replace(/\s/g, '').toLowerCase()
-    .replace(/([hsd])\^?[−-]1$/u, '/$1').replace(/\/hr$/u, '/h').replace(/\/day$/u, '/d')
+  if (/(?:points?|百分[点點])$/iu.test(symbol)) return 'percentage-points'
+  const compact = symbol.normalize('NFKC').replace(/\s+per\s+/iu, '/')
+    .replace(/[\s·⋅]/gu, '').replaceAll('−', '-').replace(/\^(?=-?[12])/gu, '')
+    .replace(/m-2/u, '/m2').replace(/kg-1$/u, '/kg')
+    .replace(inverseTime, '/$1').replace(/\/sec(?:onds?)?$/iu, '/s').replace(/\/minutes?$/iu, '/min')
+    .replace(/\/h(?:r|ours?)$/iu, '/h').replace(/\/days?$/iu, '/d')
+  // Preserve case on SI symbols (MJ and mJ differ by nine orders of magnitude).
+  if (/^(?:[mk]?[JW]|k?g|[hk]?Pa|mb(?:ar)?)/iu.test(compact)) {
+    return compact.replace(/^mb(?:ar)?(?=\/|$)/u, 'hPa')
+  }
+  const raw = compact.toLowerCase()
   const scale = raw.replace(/^(?:δ|∆|delta_?)/u, '')
   const label = scale.replace(/^degrees?_?(?=fahrenheit$|celsius$)/u, '')
   const unit = aliases[label] ?? label
@@ -206,8 +225,8 @@ function quantities(text: string) {
   const measurements = [...text.matchAll(quantity)].flatMap(match => {
     // In a calendar label 日 marks a day of month, not a duration.
     if (match[4] === '日' && text[match.index - 1] === '月') return []
-    // Chinese section numbers and the SI force symbol are not wind speeds.
-    if (match[4] === 'kN' || match[2] === 'kN') return []
+    // Keep data sizes (MB/Mb) distinct from millibars and force (kN) from knots.
+    if ([match[2], match[4]].some(token => token && /^(?:kN|MB|Mb|mB)$/u.test(token))) return []
     if (/[节節]/u.test(match[0]) && (/第\s*$/u.test(text.slice(0, match.index)) ||
       !/[风風]速|[阵陣][风風]|\b(?:wind|gusts?)\b/iu.test(text))) return []
     const raw = printedUnit(match[4]!, difference)
@@ -417,16 +436,21 @@ function claimsAgreement(sentence: string) {
 
 // Normalize exact decimal prefixes for comparison only. Leave quoted units,
 // the rate denominator, and absolute vs relative temperature unchanged.
+const prefixes: Record<string, [string, number]> = {
+  hPa: ['Pa', 2], kPa: ['Pa', 3], MJ: ['J', 6], g: ['kg', -3],
+  cm: ['mm', 1], m: ['mm', 3], km: ['mm', 6],
+}
+
 function comparable(value: Fact): Fact {
-  const [base, rate] = value.unit.split('/')
-  const exponent = base === 'hpa' ? 2 :
-    base === 'cm' ? 1 : base === 'm' ? 3 : base === 'km' ? 6 : 0
-  if (!exponent) return value
+  const base = value.unit.split('/', 1)[0]!
+  const prefix = prefixes[base]
+  if (!prefix) return value
+  const [canonical, exponent] = prefix
   function scale(n: number) {
     const [mantissa, power] = n.toString().split('e')
     return Number(mantissa + 'e' + (Number(power ?? 0) + exponent))
   }
-  const unit = (base === 'hpa' ? 'pa' : 'mm') + (rate ? '/' + rate : '')
+  const unit = canonical + value.unit.slice(base.length)
   return { ...value, unit, low: scale(value.low), high: value.high === undefined ? undefined : scale(value.high),
     replaced: value.replaced && { ...value.replaced, low: scale(value.replaced.low) } }
 }

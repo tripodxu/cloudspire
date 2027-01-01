@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { expect, test } from 'bun:test'
-import type { Message } from '../../types/message.js'
 import { studyPublicationFilter } from './publications.js'
+import type { StudyRow } from './receipts.js'
 import { runStudyAction, studyInput } from './study.js'
 
 const definition = 'For each station we selected the largest storm total within a 4-day window.'
@@ -9,14 +9,14 @@ const result = 'The maximum single-event rainfall was 82.4 mm.'
 
 function comparison(first = result, second = 'A peak storm total of 74 mm was observed.', method = definition,
   excerpt = first, secondMethod = method) {
-  const rows = [{ type: 'user', uuid: 'human', message: { content: 'Compare observations.' } }] as Message[]
+  const rows: StudyRow[] = [{ type: 'user', uuid: 'human', message: { content: 'Compare observations.' } }]
   function pair(name: string, input: object, output: object, content = JSON.stringify(output)) {
     const id = String(rows.length)
-    rows.push(...[
+    rows.push(
       { uuid: 'a' + id, type: 'assistant', message: { content: [{ type: 'tool_use', name, id, input }] } },
       { uuid: 'r' + id, type: 'user', sourceToolAssistantUUID: 'a' + id, toolUseResult: output,
         message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } },
-    ] as Message[])
+    )
   }
   function run(input: object) {
     const output = runStudyAction(studyInput.parse(input), rows)
@@ -458,6 +458,81 @@ test('knots and Fahrenheit readings require the cited paper, retaining Unicode u
   }
   for (const good of ['Reader (2022) reports a wind speed of 14 kn.', 'Field (2022) reports −4 °F.',
     'Field (2022) 第 2 节报告风速为 12 节。']) expect(show(good)).toBe(good)
+})
+
+test('surface energy and flux keep square metres, SI case and the attributed paper', () => {
+  const s = comparison('The flux was 123 W m−2. The accumulated energy was 1.25 MJ m⁻².',
+    'The flux was 118 W/m². The accumulated energy was 129 J/m^2.', '')
+  for (const claim of ['Flux reached 124 W/m².', 'The energy was 1.25 J m-2.', 'The flux was 123 J/m2.',
+    'The energy was 1.25 mJ/m².', 'The flux was 123 mW m⁻².', 'Energy reached 129 MJ m^-2.']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+  for (const claim of ['辐射通量是 123 W/m²。', 'Energy reached 1250000 J/m2.', 'Flux was 118 W·m⁻².',
+    'The energy was 1.25 MJ / m^2.']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'reviewed', assessments: [{ statements: {
+      checks: [{ kind: 'measurement' }],
+    } }] })
+  }
+  const show = s.display()
+  expect(show('Field (2022) reported 118 W m-2.')).not.toContain('118 W m-2')
+  const cited = 'Reader (2022) reported 118 W m-2.'
+  expect(show(cited)).toBe(cited)
+})
+
+test('water mass, mass flux and mixing ratio retain their complete denominators', () => {
+  const s = comparison('Precipitation was 2 kg m-2. Specific humidity was 7.5 g kg⁻¹.',
+    'Precipitation was 3 kg m−2 s⁻¹. Specific humidity was 0.006 kg/kg.', '')
+  for (const claim of ['Precipitation was 3 kg/m².', 'Precipitation was 2 kg m⁻² s⁻¹.',
+    '比湿为 6.1 g/kg。', 'Specific humidity was 7.5 kg/kg.', 'Precipitation was 3 kg/m²/h.']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+  for (const claim of ['降水量为 2 kg/m²。', 'Precipitation was 3 kg/m^2/s.', 'The flux was 3 kg·m⁻²·s⁻¹.',
+    'Specific humidity was 0.0075 kg/kg.', '比湿为 6 g/kg。']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'reviewed', assessments: [{ statements: {
+      checks: [{ kind: 'measurement' }],
+    } }] })
+  }
+})
+
+test('pressure tendencies cannot stand in for a pressure level, even before a line-end qualifier', () => {
+  const s = comparison('Wind speed at 85 kPa was 36 kph. The pressure tendency was −2 Pa s⁻¹.',
+    'The air pressure was 991 mb. The pressure tendency was 0.8 hPa/s.', '')
+  for (const claim of ['The air pressure was −2 Pa.', 'Air pressure was 80 Pa.', 'Pressure tendency was 991 mb/s.',
+    'The pressure tendency was 0.8 hPa h−1.', '700 hPa 层风速为 36 km/h。', 'The wind speed was 72 kph.']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+  for (const claim of ['850 hPa 层风速为 36 km/h。', 'Air pressure was 99.1 kPa.', 'Pressure was 991 mbar.',
+    'The pressure tendency was -2 Pa/s.', 'Pressure tendency was 80 Pa s^-1.']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'reviewed', assessments: [{ statements: {
+      checks: [{ kind: 'measurement' }],
+    } }] })
+  }
+})
+
+test('percent is a percentage and identifiers, byte sizes and ordinary English are not weather quantities', () => {
+  const s = comparison('Relative humidity was 82 percent.', 'The other site had relative humidity of 75%.', '')
+  expect(s.review('相对湿度为 82％。').status).toBe('reviewed')
+  expect(s.review('Relative humidity was 83 percent.').status).toBe('revise')
+  expect(s.review('Humidity rose by 82 percentage points.').status).toBe('revise')
+  const show = s.display()
+  for (const text of ['Field (2022) used 32 MB files.', 'Reader (2022) lists 7 papers and 9 percentiles.',
+    'Field (2022) used 12 kN.', 'Field (2022) references row_25 and 11 members.']) {
+    expect(show(text), text).toBe(text)
+  }
+})
+
+test('spelled time denominators, compact rates and percentage points keep their own scales', () => {
+  const s = comparison('The tendency was 8 Pa per second. The air pressure was 90 Pa.',
+    'The rate was 7 kg m−2 day−1. Humidity rose by 6 percentage points.', '')
+  for (const claim of ['The pressure was 8 Pa.', 'The rate was 7 kg/m².', 'Humidity rose by 6 percent.',
+    'Pressure fell by 90 Pa min⁻¹.', 'The rate was 7 kg/m²/s.']) {
+    expect(s.review(claim).status, claim).toBe('revise')
+  }
+  for (const claim of ['The rate was 8 Pas-1.', 'The rate was 7 kg/m²/day.', '湿度上升了 6 个百分点。']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'reviewed', assessments: [{ statements: {
+      checks: [{ kind: 'measurement' }],
+    } }] })
+  }
 })
 
 test('temperature differences and absolute readings cannot trade Fahrenheit values', () => {
