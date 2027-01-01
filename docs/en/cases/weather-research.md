@@ -142,6 +142,10 @@ The combined request stays local. Even with Research Brainstorm on, the paper ov
 
 ## Read the agent’s research results
 
+**Go from a finding to its source.** When a result in the research plan has a book icon, select it to open **View evidence**. Switch between passages, observations, forecasts, program definitions and outputs as available. Use the digest under **Version read in this turn** to distinguish revisions. Row numbers start after the header and include filtered records. Small tables highlight selections that can be located precisely. An unhighlighted table does not imply every row was used.
+
+Read the relevant material again if the original read is missing, has changed or was withdrawn. The viewer checks the current turn’s records without opening a newer file on disk. Under **Failed attempts**, check whether execution failed or a reproduction produced a different result before deciding what to change.
+
 Expand **Research plan** and check the **Alternative explanation** and **Test** for each question. The initial steps describe the intended work. The receipt count covers research tool calls that returned without an error or stop, including a call that records a plan. To see what actually ran, open **Brainstorm** at the top right, inspect **Research path**, then check the samples and original records behind the results.
 
 If you see **No confirmed plan received**, **Interrupted** or a tool error, check where work stopped. When verified material is available, you may see a **Partial research report** followed by the original error. A timeout, cancellation or unfinished step cannot count as a passed test. The session’s existing permissions still govern file access and commands.
@@ -151,6 +155,14 @@ If you see **No confirmed plan received**, **Interrupted** or a tool error, chec
 - **Review evidence** pairs the original evidence with a separate cross-check. **Records checked** means the evidence and test records were checked against this turn’s objectives. The scientific conclusion still depends on data quality and study design. **Evidence incomplete** flags unresolved questions. **Revision needed** means the material or procedure needs correction. Try asking “What is missing, and which check would best distinguish the two explanations?”
 
 The agent can revise just the flagged assessments. If only one quotation in a comparison needs correction, it can retain the located passage on the other side of the same objective. It then rechecks every objective and delivery record. A changed source requires a fresh read and a repeat of any affected analysis.
+
+### Compare observations and forecasts in separate files
+
+> Use the project folder "./forecast". Check the paper index against the actual articles, then compare the baseline and new forecast by station ID and valid time. The notes give the operational cutoff. Use the same valid sample, report both errors and identify the record most likely to reverse the ranking. If a file changes, repeat only the affected checks.
+
+Replace the folder with your own. Keep a common station or grid cell key and a valid time in each of the three tables. Preserve leading zeros in station IDs. To check whether a forecast was usable at the time, include initialization, issue or arrival times and the decision cutoff. Later observations are useful for scoring but cannot establish that an input was available earlier. Without the required times, limit the comparison to a retrospective assessment.
+
+If rankings disagree, ask for equal-cell and area-weighted results, the area column and coverage. Use explicitly supplied positive areas. Count each cell once, including at the 0°/360° longitude seam.
 
 ### Check whether one record drives the improvement
 
@@ -214,6 +226,8 @@ When the regular agent uses `ResearchStudy` to check a citation, it needs the co
 
 In a planned study, the agent checks recognized bibliographic entries in the answer. If you see “unverified citation”, provide a readable original and ask for a short body quotation and a location you can check. For repeated phrases or numbers cut off by a quotation, the agent may get line and column hints for the text it read. These coordinates cannot establish journal page numbers. Copies of one paper cannot provide independent verification. If the study reaches its call limit, check which calculations and reviews finished before resuming.
 
+**Start with captions and table headers.** Try “Do the color scales in Figure 2 of these papers run in the same direction and use the same units? Show the pages and any remaining uncertainty.” Open **Figures and tables read this turn** to revisit verified captions, table text or passages. A page visit alone does not establish a claim. If you need a model to see pixels, specify the figure and review the one-time permission. Inspect the original page yourself if the figure is ambiguous, cannot be isolated or the model cannot receive images.
+
 ## Check recent changes to research software
 
 Paste the repository’s main URL, for example [pydata/xarray](https://github.com/pydata/xarray), into the same chat box and ask “What changed recently?” With **Research Brainstorm** on, the agent adds the named repository to this project’s local watchlist by default and syncs public activity anonymously as needed.
@@ -224,6 +238,8 @@ With the switch off and no “local only” instruction, the update question pro
 
 - **Check the version.** Select a repository and open **Commit history**. The default **Local history** shows recorded relationships. Click a commit in the graph to see its full SHA, parents and merge relationships. Dashed lines lead to parents outside the current view. If connected and permitted to go online, switch to **Browse GitHub**. Check the matching source code and run results to determine whether a change affects your calculation.
 - **Use a repository and papers together.** With **Research Brainstorm** on, choose **Use in chat** on a synced public GitHub.com repository, then bring back your paper selection. Check the repository name and paper count next to the chat box, then ask “Which version differences could change the paper’s time aggregation results? Propose a minimal comparison.” To change sources, remove the corresponding label before sending a new path or link.
+
+- **Check the actual setting.** Try “Does this commit use the time window described in the paper? Compare the documentation and the configuration, with line numbers.” Ask for a new check after a commit changes. A configuration change can invalidate the setting while leaving the documentation intact. Check for throttling, missing files and incomplete history. Confirm the actual experimental setting against the run record.
 
 ## Exercise without a model {#practice}
 
@@ -311,7 +327,15 @@ The first command checks only the inputs. It prints `{"status":"ready"}` on succ
 
 To compare absolute errors at each valid time, run `python3 -I -B replay_local_trial.py --figure pairs.csv run-01.md pairs.svg` in the same directory. The script recomputes and verifies the record before creating a new SVG. It never overwrites a file. The last pair shows error rising from 2 K to 2.75 K despite the lower mean error. With a rainfall sample and its matching record, the plot shows cumulative rainfall and the threshold. Keep the figure in the data environment because it includes time-specific derived values and SHA-256 digests of both input files.
 
+### Verify gridded data and cluster receipts
+
+Select the node that needs a rerun in the research tree and export its approved ticket. For aligned NetCDF fields, prepare a `.grid.json` manifest in the data environment using the grid verification guide bundled with `extreme-weather-diagnosis`. Identify the observation or reference field, baseline, estimate, valid time, variable, units and source of area weights. Check coordinates, cell boundaries, vertical levels and ensemble members. The skill includes scripts. The environment needs Python, NumPy, xarray and a suitable NetCDF reader.
+
+For Slurm, check the budget and track the original job ID in the same shared ledger. If the status is unknown, check that job again to avoid submitting twice. Recompute within the data environment and import a verified receipt into its node only if the receipt may leave that environment. If the ticket expired or changed, recheck the sources and scope.
+
 ## Check the evidence before expanding the study
+
+The following exercise is optional. Use it for explicit control over evidence and budget. For a normal study, leave Research Brainstorm on and continue in the chat box.
 
 In the same panel choose **New study → Compare sources**. To try the synthetic example, fill in one local source and a research question.
 
