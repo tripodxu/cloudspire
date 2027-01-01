@@ -233,7 +233,38 @@ class GridTest(unittest.TestCase):
                         self.run_worker()
                 self.assertFalse(self.receipt.exists())
 
+    def test_noninstant_steps_block_scoring_even_if_cf_indicates_a_point(self):
+        for index, attrs in enumerate((
+            {"GRIB_stepType": "accum"},
+            {"stepType": "max"},
+            {"GRIB_stepType": "avg", "cell_methods": "time: point"},
+            {"stepType": "instant", "GRIB_stepType": "min"},
+            {"GRIB_stepType": "unknown"},
+            {"stepType": 0},
+            {"GRIB_stepType": "instant", "cell_methods": "time: sum"},
+            {"GRIB_stepType": "instant", "cell_methods": " "},
+        )):
+            with self.subTest(attrs=attrs):
+                self.receipt = self.root / f"test-{index}.json"
+                self.write("candidate", [[290, 290], [294, 294]])
+                self.edit("candidate", lambda ds: ds.field.attrs.update(attrs))
+                with self.assertRaisesRegex(compute.Rejected, "cell-method"):
+                    self.run_worker()
+                self.assertFalse(self.receipt.exists())
+
+    def test_step_types_must_agree_across_the_file_and_selected_field(self):
+        self.edit("baseline", lambda ds: ds.field.attrs.update(stepType="instant"))
+        self.edit("candidate", lambda ds: ds.field.attrs.update(GRIB_stepType="instant", cell_methods="time: point"))
+        self.edit("reference", lambda ds: ds.field.attrs.update(GRIB_stepType="instant"))
+        self.edit("reference", lambda ds: ds.attrs.update(stepType="accum"))
+        with self.assertRaisesRegex(compute.Rejected, "cell-method"):
+            self.run_worker()
+        self.edit("reference", lambda ds: ds.attrs.update(stepType="instant"))
+        receipt = self.run_worker()
+        self.assertEqual(receipt, self.run_worker(True))
+
     def test_time_bounds_cannot_silently_turn_an_interval_into_an_instant(self):
+        self.edit("candidate", lambda ds: ds.field.attrs.update(GRIB_stepType="instant"))
         for role in ("reference", "baseline", "candidate"):
             with self.subTest(role=role):
                 self.bounds(role, "time", [-1, 0])

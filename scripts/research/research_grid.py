@@ -395,8 +395,17 @@ def select_fields(stack, sources, spec, xr, np, tick):
                         for name, c in field.coords.items()), "selection-coordinate")
         selected = field.isel(select)
         field, support[role] = axes(ds, selected, select, "area" not in sources, np, tick)
-        method = field.attrs.get("cell_methods", "").strip()
-        require(not method or re.fullmatch(r"time:\s*point", method, re.IGNORECASE), "cell-method")
+        method = field.attrs.get("cell_methods")
+        if method is not None:
+            require(isinstance(method, str) and re.fullmatch(r"time:\s*point", method.strip(), re.IGNORECASE),
+                    "cell-method")
+        # A converted GRIB can retain only the ecCodes step type. Neither
+        # a CF point label nor a second alias may overrule an interval.
+        for attrs in (ds.attrs, field.attrs):
+            for key in ("GRIB_stepType", "stepType"):
+                if key in attrs:
+                    step = attrs[key]
+                    require(isinstance(step, str) and step.strip().lower() == "instant", "cell-method")
         require("grid_mapping" not in field.attrs, "projected-grid")
         if role == "area":
             require(field.attrs.get("standard_name") == "cell_area" and field.attrs.get("units") in
@@ -405,7 +414,7 @@ def select_fields(stack, sources, spec, xr, np, tick):
             require(field.attrs.get("units") == spec["unit"] and
                     field.attrs.get("standard_name") == spec["standardName"], "variable-unit")
             check_area_source(ds, field, path, sources, spec)
-            origins[role], levels[role] = clocks(ds, field, select, spec["validTime"], bool(method), np, tick)
+            origins[role], levels[role] = clocks(ds, field, select, spec["validTime"], method is not None, np, tick)
         check_coordinate_limits(packed, selected, select, np, tick)
         raw = packed.variables[variable]
         within = valid_mask(raw, np)

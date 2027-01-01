@@ -6,13 +6,17 @@
 
 | 读到的调用关系 | 在 Cloudspire 中落实的约束 |
 | --- | --- |
-| [WeatherBench 2 的分块与空间平均](https://github.com/google-research/weatherbench2/blob/87a0abd2c86cf54471757d9b23e1a53a282f2861/weatherbench2/metrics.py#L86-L165)把块内统计和后续聚合分开。块大小、缺测和空间权重都会影响平均 | [分块与累加](../../scripts/research/research_grid.py#L447)保留共同有效样本上的分母、绝对误差和平方误差之和，汇总后一次开方。禁止把各块 RMSE 再平均。另一路按同一输入重新累加作复验 |
-| [WeatherBench-X 的权重](https://github.com/google-research/weatherbenchX/blob/fd857ec5eaa16d9f8563d52867505c095096662b/weatherbenchX/weighting.py#L62-L130)由相邻纬度中心推断边界，处理降序、两极和归一化。无纬度维时接口可返回标量。[聚合状态](https://github.com/google-research/weatherbenchX/blob/fd857ec5eaa16d9f8563d52867505c095096662b/weatherbenchX/aggregation.py#L67-L125)分开合并权重与统计量 | [实际调用权重函数](../../scripts/research/research_grid.py#L430)前检查经纬度、经度步长、单元边界与格点重复。结果必须为逐纬度正权重。记录实际加载文件的散列。真实面积可用时优先读面积。依赖缺失、网格不符均停止该路径 |
+| [WeatherBench 2 的分块与空间平均](https://github.com/google-research/weatherbench2/blob/87a0abd2c86cf54471757d9b23e1a53a282f2861/weatherbench2/metrics.py#L86-L165)把块内统计和后续聚合分开。块大小、缺测和空间权重都会影响平均 | [分块与累加](../../scripts/research/research_grid.py#L456)保留共同有效样本上的分母、绝对误差和平方误差之和，汇总后一次开方。禁止把各块 RMSE 再平均。另一路按同一输入重新累加作复验 |
+| [WeatherBench-X 的权重](https://github.com/google-research/weatherbenchX/blob/fd857ec5eaa16d9f8563d52867505c095096662b/weatherbenchX/weighting.py#L62-L130)由相邻纬度中心推断边界，处理降序、两极和归一化。无纬度维时接口可返回标量。[聚合状态](https://github.com/google-research/weatherbenchX/blob/fd857ec5eaa16d9f8563d52867505c095096662b/weatherbenchX/aggregation.py#L67-L125)分开合并权重与统计量 | [实际调用权重函数](../../scripts/research/research_grid.py#L439)前检查经纬度、经度步长、单元边界与格点重复。结果必须为逐纬度正权重。记录实际加载文件的散列。真实面积可用时优先读面积。依赖缺失、网格不符均停止该路径 |
 | [Earth2Studio 的场映射](https://github.com/NVIDIA/earth2studio/blob/cc0ef89931d71ed56a834cf9d16080379a53b8f4/earth2studio/run/_fields.py#L37-L84)和[分析时次、时效处理](https://github.com/NVIDIA/earth2studio/blob/cc0ef89931d71ed56a834cf9d16080379a53b8f4/earth2studio/run/_fields.py#L203-L237)分别处理值和坐标 | [时间检查](../../scripts/research/research_grid.py#L244)要求起报与有效时间或时效自洽。回顾性比较与有实际到报证据的业务检验分开。支持核验已有输出。没有为做一次对比重跑推理或下载模型权重 |
 | [ESMValCore 的任务关系](https://github.com/ESMValGroup/ESMValCore/blob/b06a1107498be0a97bc4603f952dfcd0d3c5011f/esmvalcore/_task.py#L268-L314)和[诊断输出溯源](https://github.com/ESMValGroup/ESMValCore/blob/b06a1107498be0a97bc4603f952dfcd0d3c5011f/esmvalcore/_task.py#L684)分别处理上游和结果 | [输入指纹](../../scripts/research/research_grid.py#L38)覆盖清单和所有引用文件，回执再绑定研究节点、工单与资源。可以接收 ESMValTool 预处理后的合规场。未执行其上游 recipe 的环节保持未验证 |
-| [xarray 的坐标对齐](https://docs.xarray.dev/en/stable/generated/xarray.align.html)允许多种 join 语义。[CF 约定](https://cfconventions.org/Data/cf-conventions/cf-conventions-1.12/cf-conventions.html)另有边界、单元统计与面积变量 | [选场](../../scripts/research/research_grid.py#L371)要求精确对齐，另查层、成员、边界、单位、统计时段及面积指向。禁止靠取交集、转置后丢掉坐标或把累计量当瞬时量来取得分数 |
+| [xarray 的坐标对齐](https://docs.xarray.dev/en/stable/generated/xarray.align.html)允许多种 join 语义。[CF 约定](https://cfconventions.org/Data/cf-conventions/cf-conventions-1.12/cf-conventions.html)另有边界、单元统计与面积变量 | [选场](../../scripts/research/research_grid.py#L371)要求精确对齐，另查三场的层次、每个所选成员的标签、边界、单位及面积指向。禁止靠取交集或转置后丢掉坐标来取得分数 |
 
 [格点取值校验](../../scripts/research/research_grid.py#L309)依据 [Unidata 的属性约定](https://docs.unidata.ucar.edu/netcdf-c/current/attribute_conventions.html)先在存储值上比较显式的 `valid_range` 或 `valid_min`、`valid_max`。严格保留端点，合并填充值和解码后的缺测。任意一场越界，该格点从三场的共同样本剔除并报告覆盖率。范围声明冲突、坐标、边界或面积越界时停止评分。表格路径在筛选前按[格点标识与坐标](../../src/tools/ResearchStudyTool/spatialRows.ts)去重，0° 与 360° 不得重复计面积。
+
+[ecCodes 的时间键](https://codes.ecmwf.int/grib/format/edition-independent/2/)用 `stepType` 区分瞬时、平均、累计和极值等统计类型。[cfgrib 读取该键](https://github.com/ecmwf/cfgrib/blob/master/cfgrib/dataset.py#L37-L47)后[添加 `GRIB_` 前缀](https://github.com/ecmwf/cfgrib/blob/master/cfgrib/dataset.py#L271-L284)，转换后的文件可能仅保留这一线索。[选场时](../../scripts/research/research_grid.py#L398-L408)逐项检查文件和当前变量的 `GRIB_stepType`、`stepType`。只接受明确的 `instant`。任一声明为累计、未知或与 `time: point` 冲突，均在评分前停止。若时间边界有非零时长，单凭 `instant` 也不能替代 CF 的 `time: point`。
+
+普通 CF 文件可不含上述 GRIB 属性。时间坐标没有边界、也缺少统计说明时，程序能检查有效时刻，无法独立证明原始产品为瞬时值。需再核对产品定义并记录依据，无法确认时不采用该评分。同样，成员标签通过各自文件内的唯一性检查，不代表两个模式的同号成员对应同一扰动。
 
 ## 一次真实的反例
 
@@ -34,7 +38,7 @@
 
 1. 从当前研究节点导出已批准的计算工单。按[随包说明](../../src/skills/bundled/extreme-weather-diagnosis/references/07_grid_verification.md)生成清单。已有小表无需 Python 或 GPU。格点工作器需要计算环境提供 Python、NumPy、xarray 和适配文件的 NetCDF 后端。WeatherBench-X 仅在选用其权重时需要。
 2. [Slurm 入口](../../scripts/research/research_slurm.py)默认只预览。给定同一个共享账本和工单才允许跟踪。提交失联、工单变动或状态不明时保留占位。按原作业号查询 [sacct](https://slurm.schedmd.com/sacct.html)，不从“没有输出”推断“没有提交”。
-3. 完成时核对作业身份、终态、退出码、消耗及复算结果。通过后生成可带回的合并回执。研究树仅接受当前有效工单的结果。用户只授权域内计算时，不自动带出原始场或结果。
+3. 完成时核对作业身份、终态、退出码、消耗及复算结果。通过后生成可带回的合并回执。研究树仅接受当前有效工单的结果。[导入核对](../../src/server/services/research/brainstorm/resources.ts#L22-L51)能发现回执和工单错配，不能证明调度器身份。作业结束后，科研证据仍待复核。用户只授权域内计算时，不自动带出原始场或结果。
 
 在仓库根目录复核操作的等价命令如下。先预览。第二条仅用于之前已经提交且仍持有工单的任务。
 
