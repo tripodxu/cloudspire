@@ -337,22 +337,16 @@ describe('packaging exclusion patterns', () => {
     const desktopRoot = join(testDir, '..')
     const pkg = JSON.parse(readFileSync(join(desktopRoot, 'package.json'), 'utf8')) as {
       dependencies: Record<string, string>
-      build: { files: string[] }
+      build: { files: string[]; asarUnpack: string[] }
     }
     const patterns = pkg.build.files.filter(pattern => pattern.startsWith('!') && pattern.startsWith('!node_modules/'))
     expect(patterns.length).toBeGreaterThan(10)
     const { Minimatch } = require('../node_modules/minimatch') as { Minimatch: new (pattern: string, options?: { dot?: boolean }) => { match(path: string): boolean } }
     // Mirrors app-builder-lib minimatchAll: a positive "**/*" seeds match=true,
     // then negated patterns are applied in order until one excludes the path.
-    const excludedByPatterns = (path: string) => {
-      let match = true
-      for (const pattern of ['**/*', ...patterns]) {
-        if (!match) break
-        match = new Minimatch(pattern, { dot: true }).match(path)
-      }
-      return !match
-    }
-    const runtimePackages = new Set(['node-pty', 'sharp', 'detect-libc', 'semver', '@img/colour'])
+    const filters = ['**/*', ...patterns].map(pattern => new Minimatch(pattern, { dot: true }))
+    const excludedByPatterns = (path: string) => !filters.every(filter => filter.match(path))
+    const runtimePackages = new Set(['node-pty', 'sharp', 'detect-libc', 'semver', '@img/colour', '@napi-rs/canvas'])
     const readDeps = (name: string): string[] => {
       try {
         const p = JSON.parse(readFileSync(join(desktopRoot, 'node_modules', ...name.split('/'), 'package.json'), 'utf8'))
@@ -380,5 +374,27 @@ describe('packaging exclusion patterns', () => {
     }
     // Native target packages are pruned by afterPack, never excluded wholesale here.
     expect(excluded('@img/sharp-win32-x64')).toBe(false)
+
+    // The standalone sidecar reads both manifests and loads the renderer from
+    // app.asar.unpacked. The platform bindings are optionalDependencies, so the
+    // production dependency walk above cannot catch a filter dropping them.
+    const unpack = pkg.build.asarUnpack.map(pattern => new Minimatch(pattern, { dot: true }))
+    const assertUnpacked = (file: string) => {
+      const path = `node_modules/@napi-rs/${file}`
+      expect(excludedByPatterns(path), path).toBe(false)
+      expect(unpack.some(pattern => pattern.match(path)), path).toBe(true)
+    }
+    const canvas = require('@napi-rs/canvas/package.json') as { version: string; optionalDependencies: Record<string, string> }
+    expect(pkg.dependencies['@napi-rs/canvas']).toBe(canvas.version)
+    for (const file of ['package.json', 'index.js', 'js-binding.js', 'geometry.js', 'load-image.js']) {
+      assertUnpacked(`canvas/${file}`)
+    }
+    for (const target of [
+      'win32-x64-msvc', 'win32-arm64-msvc', 'darwin-x64', 'darwin-arm64', 'linux-x64-gnu', 'linux-arm64-gnu',
+    ]) {
+      expect(canvas.optionalDependencies[`@napi-rs/canvas-${target}`]).toBe(canvas.version)
+      assertUnpacked(`canvas-${target}/package.json`)
+      assertUnpacked(`canvas-${target}/skia.${target}.node`)
+    }
   })
 })
