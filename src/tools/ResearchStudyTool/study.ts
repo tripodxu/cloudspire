@@ -15,6 +15,7 @@ import { sampleRows } from './rowReferences.js'
 import { paperSampleKeys, paperScopeIssue, paperStatements } from './paperScope.js'
 import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
+import { inspectCalculation, inspectPage, seriesSupport, tableSupport, type Reopened } from './inspection.js'
 import { comparisons } from './series.js'
 import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
 import { selectSeriesRows } from './seriesSelection.js'
@@ -55,10 +56,10 @@ const analyze = z.strictObject({
 })
 const opening = [
   plan, z.strictObject({
-    action: z.literal('inspect'), offset: z.int().min(0).max(256).optional(),
+    action: z.literal('inspect'), offset: z.int().min(0).max(256).optional(), source: receiptId.optional(),
     detail: z.enum(['summary', 'standard', 'full']).optional()
-      .describe('summary: 8 receipts and priority leads. Default: 32 receipts and 10 leads. full: up to 20 leads. Page receipts with nextOffset.'),
-  }),
+      .describe('Up to 8/32/32 receipts and priority/10/20 leads. Follow nextOffset. source=calculation id reopens one summary by default. Omit offset.'),
+  }).refine(input => !input.source || input.offset === undefined, 'Choose a calculation or a list offset.'),
 ] as const
 export const openingStudyInput = z.discriminatedUnion('action', opening)
 const steps = [...opening, compare, analyze, timelineInput, trial] as const
@@ -74,6 +75,7 @@ type State = {
   plan: Plan
   index: number
   sources: StudySources
+  reopened?: Reopened
   trials: Trials
   rejectedReproductions: Set<string>
   disputes: Map<string, { since: number, evidence: Map<string, string> }>
@@ -312,7 +314,7 @@ function bindSeries(input: TimelineInput, state: State, original: StudySource, i
 
 // Reconstruct exclusively from successful tool pairs in the current turn.
 // A user-supplied JSON report or a model-authored string cannot restore state.
-function restore(history: History, sources: StudySources) {
+function restore(history: History, sources: StudySources, focus?: string) {
   let state: State | undefined
   for (const entry of history.checkpoints) {
     const parsed = studyInput.safeParse(entry.input)
@@ -413,6 +415,15 @@ function restore(history: History, sources: StudySources) {
           event: eventCase(comparison.comparison, columns, event, original.digest, original.text, decisionLeadHours),
           binding: fingerprint([original.digest, comparison.comparison]),
         }) })
+    }
+    // Capture the original definitions at this point in the verified replay.
+    // A later comparison may refer to a different table or window.
+    if (focus === result.id) {
+      state.reopened = { method: input.action, original: input.source,
+        support: input.action === 'series'
+          ? seriesSupport(input, 'settings' in result ? result.settings : undefined)
+          : tableSupport(input.time, state.comparisons.get(input.objective)?.input.comparison,
+            'decisionLeadHours' in result ? result.decisionLeadHours : undefined) }
     }
     const text = JSON.stringify(recorded)
     sources.set(result.id, { id: result.id, tool: STUDY_TOOL_NAME, kind: 'calculation', state: 'ok',
@@ -966,12 +977,23 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
 }
 
 export function runStudyAction(input: StudyAction, messages: readonly Message[], agentId?: string): Record<string, unknown> {
-  const screen = input.action === 'review' || (input.action === 'inspect' && !input.offset)
+  const focus = input.action === 'inspect' ? input.source : undefined
+  const screen = input.action === 'review' || (input.action === 'inspect' && !input.offset && !focus)
   const history = collectStudyReceipts(messages, agentId, screen)
   const { action } = input
   if (!history.available) return { action, status: 'unavailable', next: 'No intact main research turn. Re-read sources in the main conversation.' }
   const sources = studySources(history.receipts)
-  const state = restore(history, sources)
+  const state = restore(history, sources, focus)
+  if (input.action === 'inspect' && focus) {
+    const row = sources.get(focus)
+    const sample = state?.samples.get(focus)
+    if (history.truncated || !state?.reopened || !sample || sample.expired || row?.kind !== 'calculation' ||
+        !row.objective || !usableForCheck(row) || invalidReproduction(state, focus)) {
+      return { action, status: 'unavailable', next: 'Inspect current receipt IDs. Re-read the original and recompute if needed.' }
+    }
+    const goal = state.plan.objectives.find(item => item.id === row.objective)
+    return inspectCalculation(row, state.reopened, unresolvedMismatch(state.trials, row.objective), goal?.criterion, input.detail)
+  }
   const screening = screen && state?.plan.purpose === 'literature'
     ? searchProgress(state.plan.objectives, history.receipts, state.index, history.truncated) : []
   if (input.action === 'inspect') {
@@ -983,7 +1005,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       ? currentFiles(history, state) : undefined
     const outdated = files ? [...outdatedReports(files.reports)] : []
     const unregisteredRuns = !offset && state ? programRuns(state) : []
-    return { action, status: state ? 'working' : 'idle', truncated: history.truncated,
+    const header = { action, status: state ? 'working' : 'idle', truncated: history.truncated,
       objectives: state?.plan.objectives.map(row => row.id) ?? [],
       ...(drafts.length > 0 && { drafts }),
       ...(unregisteredRuns.length && { unregisteredRuns }),
@@ -995,15 +1017,17 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
       ...(!offset && state?.plan.purpose === 'literature' && { discovery: discoverySummary(history.receipts, history.truncated, screening, input.detail) }),
       ...(screening.length && { screening }),
       pendingComparisons: state?.plan.objectives.filter(row => alignment(state, row.id)).map(row => row.id) ?? [],
-      receipts: items.slice(offset, offset + pageSize).map(row => ({
-        id: row.id, tool: row.tool, kind: row.kind, state: row.state,
-        usable: usableForCheck(row) && !state?.samples.get(row.id)?.expired && !(state && invalidReproduction(state, row.id)),
-        ...(state?.samples.get(row.id)?.event && { event: state.samples.get(row.id)?.event?.summary }),
-        ...(row.kind === 'calculation' && { objective: row.objective, sourceHash: row.sourceHash }),
-        ...(row.scope && { scope: row.scope }),
-        ...(row.programRead && { programRead: row.programRead }),
-        ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),
-      })), nextOffset: offset + pageSize < items.length ? offset + pageSize : null }
+    }
+    const receipts = items.slice(offset, offset + pageSize).map(row => ({
+      id: row.id, tool: row.tool, kind: row.kind, state: row.state,
+      usable: usableForCheck(row) && !state?.samples.get(row.id)?.expired && !(state && invalidReproduction(state, row.id)),
+      ...(state?.samples.get(row.id)?.event && { event: state.samples.get(row.id)?.event?.summary }),
+      ...(row.kind === 'calculation' && { objective: row.objective, sourceHash: row.sourceHash }),
+      ...(row.scope && { scope: row.scope }),
+      ...(row.programRead && { programRead: row.programRead }),
+      ...(row.kind === 'read' && { complete: !!row.complete, generated: !!row.generated, ...(row.sourceHash && { sourceHash: row.sourceHash }) }),
+    }))
+    return inspectPage(header, receipts, offset, items.length, input.detail)
   }
   if (input.action === 'plan') {
     if (!state && !history.truncated && input.purpose === 'design' && requestsAnalysis(currentPrompt(messages))) {

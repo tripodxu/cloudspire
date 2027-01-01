@@ -617,6 +617,108 @@ test('reading assignments can move an earlier choice to cover a constrained thir
   expect(out.discovery).toMatchObject({ visibleHits: 5, candidates: 3, repeatedHits: 2, omitted: 0 })
 })
 
+test('inspect paginates complete receipt records by UTF-8 cost and does not skip a long non-ASCII tool name', () => {
+  const s = session()
+  s.run(plan)
+  for (let i = 0; i < 34; i++) s.record('mcp__' + '本地文献'.repeat(54) + '__' + i, {}, 'sensitive', true)
+  const ids = collectStudyReceipts(s.rows as Message[]).receipts.map(row => row.id).reverse()
+  expect(ids).toHaveLength(34)
+  for (const detail of ['summary', 'standard', 'full']) {
+    let offset: number | null = 0
+    const seen: string[] = []
+    for (let i = 0; i < ids.length && offset !== null; i++) {
+      const page = s.run({ action: 'inspect', detail, offset }) as { receipts: { id: string }[], nextOffset: number | null }
+      const payload = JSON.stringify(page)
+      expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(detail === 'summary' ? 4096 : detail === 'standard' ? 8192 : 20_000)
+      expect(payload).not.toContain('sensitive')
+      expect(page.receipts.length).toBeGreaterThan(0)
+      seen.push(...page.receipts.map(row => row.id))
+      offset = page.nextOffset
+      if (offset !== null) expect(offset).toBe(seen.length)
+    }
+    expect(offset).toBeNull()
+    expect(seen).toEqual(ids)
+  }
+})
+
+test('inspect reopens an exact calculation without inventing a new sample, losing its window, or replaying raw data', async () => {
+  const s = session()
+  s.run(plan)
+  const labels = Array.from({ length: 12 }, (_, i) => '2024-03-02T' + String(i).padStart(2, '0') + ':00Z')
+  const body = ['时间,风速,备注', ...labels.map((label, i) => [label, i === 4 ? 'NA' : i, 'PRIVATE_CELL'].join(','))].join('\n')
+  const source = s.readTable('private_name', body)
+  const quote = '风速 为过去 60 分钟的平均值。'
+  const proof = s.tool('mcp__docs__get', { name: 'guide' }, data('guide', quote)).id
+  const request = { action: 'series', source, objective: 'a', windowProof: { id: proof, quote },
+    series: { time: '时间', value: '风速', stepMinutes: 60, stamp: 'end', durationMinutes: 60, at: labels } }
+  const output = s.run(request)
+  expect(output.status).toBe('computed')
+  const inspect = { action: 'inspect', source: output.id }
+  const costs = []
+  for (const detail of ['summary', 'standard', 'full']) {
+    const page = s.run({ ...inspect, detail })
+    const body = JSON.stringify(page)
+    costs.push({ bytes: Buffer.byteLength(body), chars: body.length })
+    expect(page).toMatchObject({ action: 'inspect', status: 'working', detail, calculation: {
+      id: output.id, original: source, sourceHash: output.sourceHash, objective: 'a', method: 'series',
+      support: { time: '时间', value: '风速', stamp: 'end', durationMinutes: 60, stepMinutes: 60, windowProof: proof },
+      statistics: { rows: 12, valid: 11, missing: 1, max: { value: 11, first: { row: 12,
+        start: '2024-03-02T10:00:00.000Z', end: '2024-03-02T11:00:00.000Z' } } },
+    } })
+    expect(body).not.toMatch(/PRIVATE_CELL|private_name|平均值/)
+    if (detail === 'summary') {
+      expect(page.omitted).toContain('points')
+      expect(page.calculation).toMatchObject({ pointStatus: { ok: 11, missing: 1 } })
+    }
+    if (detail === 'full') {
+      expect(page.omitted).toEqual([])
+      expect((page.calculation as { statistics: object }).statistics).toEqual(output.statistics)
+    }
+  }
+  expect(costs[0]!.bytes).toBeLessThan(costs[2]!.bytes * 0.65)
+  expect(costs[0]!.chars).toBeLessThan(costs[2]!.chars * 0.65)
+  expect(costs[0]!.bytes).toBeLessThan(costs[1]!.bytes)
+  expect(costs[1]!.bytes).toBeLessThan(costs[2]!.bytes)
+  const compact = s.run({ ...inspect, detail: 'standard' })
+  expect(compact.calculation).toMatchObject({ statistics: { points: { p4: { status: 'missing' } } } })
+  expect(compact.omitted).toContain('points.p11')
+  const tool = openingStudyTool()
+  const args = tool.inputSchema.parse(inspect)
+  const context = { messages: s.rows as Message[] }
+  const call = await tool.call(args, context as Parameters<typeof tool.call>[1],
+    async () => { throw Error('Inspect never launches another tool') }, {} as Parameters<typeof tool.call>[3])
+  expect(call.data).toMatchObject({ detail: 'summary', calculation: { id: output.id } })
+  const scope = { action: 'review', assessments: [{ id: 'a', claim: 'The recorded peak was 11.',
+    basis: { id: output.id, metric: 'max.value', value: 11 }, verdict: 'inconclusive', limitation: 'One series.' }] }
+  expect(s.run(scope)).toMatchObject({ status: 'partial', assessments: [{ links: [{ value: 11 }] }] })
+  expect(s.inspect().receipts.filter(row => row.id === output.id)).toHaveLength(1)
+})
+
+test('inspect rejects retired, forged or truncated calculations and cannot open arbitrary receipts or another turn', () => {
+  const s = session()
+  s.run(plan)
+  const table = s.readTable('case', text)
+  const score = s.run({ action: 'analyze', source: table, objective: 'a', columns: { reference: 'ref', estimate: 'model' } })
+  const input = { action: 'inspect', source: score.id }
+  const replay = (rows: unknown[], agent?: string) => runStudyAction(studyInput.parse(input), rows as Message[], agent)
+  expect(replay(s.rows)).toMatchObject({ status: 'working', calculation: { id: score.id } })
+  const forged = structuredClone(s.rows)
+  const changed = forged.at(-1) as { toolUseResult: { statistics: { paired: { mae: number } } }, message: { content: { content: string }[] } }
+  changed.toolUseResult.statistics.paired.mae = 555
+  changed.message.content[0]!.content = JSON.stringify(changed.toolUseResult)
+  for (const result of [replay(forged), replay(s.rows, 'child'), replay(s.rows.slice(0, -1)),
+    replay([{ uuid: 'new', type: 'user', message: { content: 'New case' } }, ...s.rows.slice(1)]),
+    replay([...s.rows, { subtype: 'compact_boundary' }]), s.run({ action: 'inspect', source: table })]) {
+    expect(result.status).toBe('unavailable')
+    expect(result).not.toHaveProperty('calculation')
+  }
+  expect(studyInput.safeParse({ ...input, offset: 1 }).success).toBe(false)
+  s.readTable('case', text.replace('3,6', '3,8'))
+  expect(replay(s.rows).status).toBe('unavailable')
+  s.readTable('case', text)
+  expect(replay(s.rows).status).toBe('unavailable')
+})
+
 test('short inspection is pageable and full inspection exposes more leads without changing screening or sample status', () => {
   const s = literatureSearch()
   s.start()
@@ -1039,6 +1141,7 @@ test('a timestamped inventory distinguishes the documented measurement window, o
   const corrected = s.run({ ...input, series: { ...series, stamp: 'instant', durationMinutes: undefined }, windowProof: undefined })
   expect(corrected).toMatchObject({ status: 'computed' })
   expect(s.run(review(limited))).toMatchObject({ status: 'revise', issues: [{ code: 'objective' }] })
+  expect(s.run({ action: 'inspect', source: result.id }).status).toBe('unavailable')
 })
 
 test('time series cannot guess time zones, turn arbitrary rows into documentation or replace a paired measurement', () => {
@@ -1113,6 +1216,10 @@ test('raw point arithmetic under a physical objective cannot become a score, eve
   delete row.toolUseResult.scope
   row.message.content[0]!.content = JSON.stringify(row.toolUseResult)
   expect(runStudyAction(studyInput.parse(limited), copy as Message[]).status).toBe('revise')
+  expect(s.run({ action: 'inspect', source: point.id })).toMatchObject({ calculation: {
+    id: point.id, scope: 'diagnostic', support: { value: 'model',
+      combine: { column: 'ref', operation: 'difference', left: 4, right: 7 } }, statistics: point.statistics,
+  }, omitted: [], next: expect.stringContaining('inconclusive') })
   expect(s.inspect()).toMatchObject({ pendingComparisons: ['a'],
     receipts: expect.arrayContaining([expect.objectContaining({ id: point.id, scope: 'diagnostic' })]) })
   expect(s.run(limited)).toMatchObject({ status: 'partial', assessments: [{ links: [
@@ -1860,6 +1967,26 @@ test('a source number is not promoted by an unrelated calculation and an asserte
   }
 })
 
+test('inspect keeps a predeclared aggregate metric and exposes missing fields without making another observation', () => {
+  const s = session()
+  const criterion = { metric: 'aggregate.diagnostics.estimate.maxAbsoluteError', op: 'lt', value: 1 }
+  s.run({ ...plan, objectives: [{ ...plan.objectives[0], criterion }] })
+  const body = ['month,x,y', ...Array.from({ length: 12 }, (_, i) =>
+    '2020-' + String(i + 1).padStart(2, '0') + ',1,' + (i + 1))].join('\n')
+  const source = s.readTable('monthly', body)
+  const time = { column: 'month', cadence: 'month', aggregate: 'year', reduction: 'mean' }
+  const score = s.run({ action: 'analyze', objective: 'a', source, columns: { reference: 'x', estimate: 'y' }, time })
+  expect(score.status).toBe('computed')
+  const page = s.run({ action: 'inspect', source: score.id })
+  expect(page).toMatchObject({ calculation: { id: score.id, criterion, support: { time }, statistics: {
+    valid: 12, aggregate: { valid: 1, diagnostics: { estimate: { maxAbsoluteError: 5.5 } } },
+  } } })
+  expect(page.omitted).toContain('diagnostics')
+  expect(page.omitted).not.toContain('aggregate.diagnostics')
+  const same = { id: score.id, metric: criterion.metric }
+  expect(s.run(review({ basis: same, check: same }))).toMatchObject({ status: 'revise' })
+})
+
 test('metric references recover full precision and reject nulls, invalid paths and text masquerading as measurements', () => {
   const s = session()
   s.run(plan)
@@ -2157,6 +2284,9 @@ test('baseline sensitivity is citable only after exact replay of the recorded ra
     if (kind === 'legacy') delete stats.baselineReview
     if (kind === 'forged') stats.baselineReview!.worsened = 0
     s.record('ResearchStudy', input, JSON.stringify(actual), false, actual)
+    const expanded = s.run({ action: 'inspect', source: actual.id, detail: 'full' })
+    if (kind === 'forged') expect(expanded.status).toBe('unavailable')
+    else expect((expanded.calculation as { statistics: object }).statistics).toEqual(actual.statistics)
     const assess = (metric: string) => s.run(review({ verdict: 'inconclusive', basis: { id: actual.id, metric },
       limitation: 'Need a different sample.' }))
     expect(assess('mseSkill').status).toBe(kind === 'forged' ? 'revise' : 'partial')
@@ -2268,6 +2398,36 @@ function gridCase(s: ReturnType<typeof session>, day = '02', last = '2.5') {
   const source = s.readTable('grid-' + day, csv)
   return { csv, input: { action: 'analyze', objective: 'a', source, columns: gridColumns, comparison: { left, right } } }
 }
+
+test('inspect preserves grid coverage, weighting reversal and forecast timing at every detail level', () => {
+  for (const last of ['2.5', 'NA']) {
+    const s = session()
+    s.run(plan)
+    const { input } = gridCase(s, '02', last)
+    const score = s.run(input)
+    const reopen = { action: 'inspect', source: score.id }
+    const sizes = []
+    for (const detail of ['summary', 'standard', 'full']) {
+      const page = s.run({ ...reopen, detail })
+      sizes.push(Buffer.byteLength(JSON.stringify(page)))
+      expect(page).toMatchObject({ calculation: { id: score.id, original: input.source, method: 'analyze',
+        support: { end: input.comparison.left.end, timing: 'retrospective' },
+        ...(last === 'NA' && { scope: 'diagnostic' }),
+        statistics: { rows: 2, valid: last === 'NA' ? 1 : 2,
+          byArea: last === 'NA' ? { coverage: 0.75 } : { orderChanged: true, mseSkill: 0.36 },
+          baselineReview: { independent: false, verified: true },
+        },
+      } })
+      if (detail === 'summary') expect(page.omitted).toContain('diagnostics')
+      if (detail === 'full') expect((page.calculation as { statistics: object }).statistics).toEqual(score.statistics)
+    }
+    expect(sizes[0]!).toBeLessThan(sizes[1]!)
+    expect(sizes[1]!).toBeLessThan(sizes[2]!)
+    s.run({ action: 'compare', source: input.source, comparison: { left: input.comparison.left,
+      right: { ...input.comparison.right, unit: 'Pa' } }, objective: 'a' })
+    expect(s.run(reopen).status).toBe('unavailable')
+  }
+})
 
 test('listed area skill warns of a ranking reversal and keeps the metric through replay', () => {
   const s = session()
