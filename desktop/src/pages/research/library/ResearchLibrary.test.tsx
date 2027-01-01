@@ -21,6 +21,7 @@ vi.mock('@/stores/settingsStore', () => ({
 vi.mock('@/lib/desktopHost', () => ({ getDesktopHost: () => ({ isDesktop: host.desktop }) }))
 vi.mock('@/api/client', () => ({ getBaseUrl: host.base }))
 vi.mock('@/api/sessions', () => ({ sessionsApi: { create: host.create } }))
+vi.mock('@/stores/chatStore', () => ({ useChatStore: { subscribe: vi.fn() } }))
 vi.mock('@/stores/sessionStore', () => ({
   useSessionStore: Object.assign((select: (state: { sessions: Session[] }) => unknown) =>
     select({ sessions: host.sessions }), { getState: () => ({ createSession: () => { throw new Error('Do not activate a staging session') } }) }),
@@ -134,7 +135,7 @@ describe('ResearchLibrary activation', () => {
     expect(host.create).not.toHaveBeenCalled()
     expect(screen.queryByRole('combobox')).toBeNull()
     expect(screen.queryByText('Disable reader')).toBeNull()
-    expect(screen.queryByText('Pair chat')).toBeNull()
+    expect(button('Pair chat')).toBeEnabled()
     fireEvent.click(button('Stage selection'))
     expect(onUseSelection).toHaveBeenCalledWith(selection('beta'))
     fireEvent.click(button('Back to composer'))

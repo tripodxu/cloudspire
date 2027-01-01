@@ -19,6 +19,7 @@ import { useTranslation, type TranslationKey } from '@/i18n'
 import { libraryError, localLibraryAvailable, type Selection } from '@/components/research/library/libraryApi'
 import { acquireLibrary, type LibraryLease } from '@/components/research/library/libraryLease'
 import { LibraryWorkspace } from '@/pages/research/library/LibraryWorkspace'
+import { openPairedChat } from './pairedChat'
 
 type Open = LibraryLease & { workDir: string; controller: AbortController }
 
@@ -77,6 +78,7 @@ function ChatLibrary({ sessionId, workDir, onBack, onSelection, onUseSelection }
     <section aria-label={t('research.library.title')} className="absolute inset-0 z-[var(--z-raised)] flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--color-surface)] text-[var(--color-text-primary)]">
       {lease && !lease.api.signal.aborted && workDir ? (
         <LibraryWorkspace api={lease.api} subscribe={lease.subscribe} workDir={workDir} onBack={onBack}
+          onChat={selection => openPairedChat(selection, lease.api.signal, t('research.library.chat'))}
           onSelection={onSelection} onUseSelection={onUseSelection} />
       ) : (
         <div className="m-auto flex max-w-[480px] flex-col items-center gap-4 px-6">
