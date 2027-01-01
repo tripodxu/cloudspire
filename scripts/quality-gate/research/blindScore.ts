@@ -28,15 +28,25 @@ const audit = z.strictObject({
   })),
 })
 
-// Compare the shortest round-trip decimal values on a common scale.
-// Binary subtraction would wrongly reject 0.4 against 0.3 +/- 0.1.
-function within(actual: number, reference: number, tolerance: number) {
-  if (tolerance === 0) return actual === reference
-  const parts = [actual, reference, tolerance].map(n => {
-    const [digits, exponent] = String(n).split('e')
-    const [whole, fraction = ''] = digits!.split('.')
-    return { value: BigInt(whole! + fraction), power: Number(exponent ?? 0) - fraction.length }
-  })
+// Compare shortest round-trip decimals on a common scale. Binary subtraction
+// would wrongly reject 0.4 against 0.3 +/- 0.1.
+function decimal(n: number) {
+  const [digits, exponent] = String(n).split('e')
+  const [whole, fraction = ''] = digits!.split('.')
+  return { value: BigInt(whole! + fraction), power: Number(exponent ?? 0) - fraction.length }
+}
+
+function instant(stamp: string) {
+  // Date.parse truncates fractional seconds to milliseconds. Parse only the
+  // integral part that needs time-zone conversion and keep the recorded scale.
+  const fraction = /\.(\d+)/u.exec(stamp)?.[1] ?? ''
+  const seconds = Date.parse(stamp.replace(/\.\d+/u, '')) / 1000
+  requireThat(Number.isSafeInteger(seconds), 'invalid timestamp')
+  return { value: BigInt(seconds) * 10n ** BigInt(fraction.length) + BigInt(fraction || '0'), power: -fraction.length }
+}
+
+function within(actual: ReturnType<typeof decimal>, reference: ReturnType<typeof decimal>, tolerance: number) {
+  const parts = [actual, reference, decimal(tolerance)]
   const scale = Math.min(...parts.map(p => p.power))
   const [a, b, t] = parts.map(p => p.value * 10n ** BigInt(p.power - scale))
   return a! >= b! - t! && a! <= b! + t!
@@ -44,14 +54,20 @@ function within(actual: number, reference: number, tolerance: number) {
 
 export function matches(goal: Goal, r: Reading): boolean {
   switch (goal.kind) {
-    case 'number': return r.kind === 'number' && goal.unit === r.unit && within(r.value, goal.value, goal.tolerance)
-    case 'time': return r.kind === 'time' && Math.abs(Date.parse(r.value) - Date.parse(goal.value)) <= goal.seconds * 1000
+    case 'number': return r.kind === 'number' && goal.unit === r.unit &&
+      (goal.tolerance === 0 ? r.value === goal.value : within(decimal(r.value), decimal(goal.value), goal.tolerance))
+    case 'time': return r.kind === 'time' && within(instant(r.value), instant(goal.value), goal.seconds)
     case 'station': return r.kind === 'station' && goal.value === r.value
     case 'location': {
       if (r.kind !== 'location') return false
       const rad = Math.PI / 180
+      const delta = Math.abs(r.lon - goal.lon)
+      const sameMeridian = delta === 0 || (Math.abs(goal.lon) === 180 && Math.abs(r.lon) === 180)
+      if (goal.lat === r.lat && (Math.abs(goal.lat) === 90 || sameMeridian)) return true
+      if (goal.km === 0) return false
+      const lon = Math.min(delta, 360 - delta)
       const a = Math.sin((r.lat - goal.lat) * rad / 2) ** 2 +
-        Math.cos(goal.lat * rad) * Math.cos(r.lat * rad) * Math.sin((r.lon - goal.lon) * rad / 2) ** 2
+        Math.cos(goal.lat * rad) * Math.cos(r.lat * rad) * Math.sin(lon * rad / 2) ** 2
       return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, a))) <= goal.km
     }
     case 'event': {

@@ -122,6 +122,21 @@ test('numerical units, UTC offsets, station IDs, dates and event equality are ev
   expect(matches({ ...base, ...event, value: 5 }, { ...event, op: 'gt', happened: true })).toBe(false)
 })
 
+test('the same meridian and pole stay equal at zero tolerance and sub-millisecond clocks stay distinct', () => {
+  const base = { id: 'g1', question: 'Q', evidence: 'row' }, id = base.id
+  const point = { ...base, kind: 'location', lat: 13, lon: 180, km: 0 } as const
+  expect(matches(point, { kind: 'location', id, lat: 13, lon: -180 })).toBe(true)
+  expect(matches({ ...point, lat: -90 }, { kind: 'location', id, lat: -90, lon: 13 })).toBe(true)
+  expect(matches(point, { kind: 'location', id, lat: 13, lon: 179.99999999 })).toBe(false)
+  const stamp = { ...base, kind: 'time', value: '2025-01-01T00:00:00.000301Z', seconds: 0 } as const
+  expect(matches(stamp, { kind: 'time', id, value: '2025-01-01T08:00:00.000301+08:00' })).toBe(true)
+  expect(matches(stamp, { kind: 'time', id, value: '2025-01-01T00:00:00.000302Z' })).toBe(false)
+  expect(matches({ ...stamp, seconds: 0.000302 }, { kind: 'time', id, value: '2024-12-31T23:59:59.999999Z' })).toBe(true)
+  expect(matches({ ...stamp, seconds: 0.000301 }, { kind: 'time', id, value: '2024-12-31T23:59:59.999999Z' })).toBe(false)
+  expect(matches({ ...stamp, value: '1969-12-31T23:59:59.999999Z', seconds: 1e-6 },
+    { kind: 'time', id, value: '1970-01-01T00:00:00Z' })).toBe(true)
+})
+
 function timedStudy(id: string) {
   const read = { tool: 'mcp__study__read', failed: false }
   const failed = { tool: 'ResearchStudy', action: 'series', failed: true }
