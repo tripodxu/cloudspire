@@ -91,6 +91,42 @@ class GridTest(unittest.TestCase):
         self.write("candidate", [[first, 0], [3, 4]], variable=variable, unit=unit)
         self.save()
 
+    def test_units_metadata_cannot_silently_convert_an_absolute_temperature_to_a_difference(self):
+        for role in ("reference", "baseline"):
+            self.edit(role, lambda ds: ds.field.attrs.update(units_metadata="temperature: on_scale"))
+        for i, metadata in enumerate(("temperature: difference", "temperature: unknown", "", "on_scale", 7)):
+            with self.subTest(metadata=metadata):
+                self.receipt = self.root / f"invalid-{i}.json"
+                self.edit("candidate", lambda ds: ds.field.attrs.update(units_metadata=metadata))
+                with self.assertRaisesRegex(compute.Rejected, "temperature-metadata"):
+                    self.run_worker()
+                self.assertFalse(self.receipt.exists())
+        self.receipt = self.root / "valid.json"
+        self.edit("candidate", lambda ds: ds.field.attrs.update(units_metadata="temperature: on_scale"))
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+        self.run_worker(replay=True)
+        self.edit("reference", lambda ds: ds.field.attrs.update(units_metadata="temperature: difference"))
+        with self.assertRaisesRegex(compute.Rejected, "temperature-metadata"):
+            self.run_worker(replay=True)
+
+    def test_cf_declared_differences_require_compatible_quantities_and_do_not_override_the_floor(self):
+        self.temperature_grid("air_temperature_anomaly", "K", -2)
+        self.edit("reference", lambda ds: ds.field.attrs.update(units_metadata="temperature: difference"))
+        self.edit("baseline", lambda ds: ds.field.attrs.update(units_metadata="temperature: on_scale"))
+        with self.assertRaisesRegex(compute.Rejected, "temperature-metadata"):
+            self.run_worker()
+        self.edit("baseline", lambda ds: ds.field.attrs.update(units_metadata="temperature: difference"))
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+        self.run_worker(replay=True)
+        self.temperature_grid("temperature_range", "K", -2)
+        self.edit("candidate", lambda ds: ds.field.attrs.update(units_metadata="temperature: difference"))
+        with self.assertRaisesRegex(compute.Rejected, "variable-unit"):
+            self.run_worker()
+        self.temperature_grid("air_pressure", "Pa", 95000)
+        self.edit("candidate", lambda ds: ds.field.attrs.update(units_metadata="temperature: on_scale"))
+        with self.assertRaisesRegex(compute.Rejected, "temperature-metadata"):
+            self.run_worker()
+
     def test_signed_temperature_differences_score_in_native_units_and_replay(self):
         for variable, unit in (("air_temperature_anomaly", "K"), ("temperature_bias", "K"),
                                ("change_in_air_temperature", "K"), ("sea_surface_temperature_difference", "degC"),

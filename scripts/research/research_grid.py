@@ -38,9 +38,20 @@ def require(ok, reason):
         raise InvalidGrid(reason)
 
 
-def temperature_floor(variable, unit):
-    """Use the same explicit temperature names as ResearchStudy, without converting the grid."""
+def temperature_floor(arrays):
+    """Check native scale semantics before reducing a single cell, including during replay."""
+    field = arrays["reference"]
+    variable, unit = field.attrs["standard_name"], field.attrs["units"]
     match = TEMPERATURE.fullmatch(variable.lower().replace("-", "_"))
+    # CF 3.1.2. A positive value in K can still represent a difference.
+    # Older inputs can omit the attribute. An explicit conflict or an
+    # unresolved declaration may not silently inherit the reference scale.
+    for role, data in arrays.items():
+        if "units_metadata" in data.attrs:
+            value = data.attrs["units_metadata"]
+            require(role in MEASURED and match and isinstance(value, str), "temperature-metadata")
+            kind = "difference" if any(match.groups()) else "on_scale"
+            require(re.fullmatch(r"temperature:\s*" + kind, value.strip()), "temperature-metadata")
     if not match:
         # An opaque label, even "bias" alone, cannot establish a signed Kelvin difference.
         return 0 if unit in KELVIN else None
@@ -483,7 +494,7 @@ def benchmark_weights(field, np, info):
 def blocks(arrays, limits, tick, np, info):
     field = arrays["reference"]
     # All three standard names and units have already been matched exactly.
-    minimum = temperature_floor(field.attrs["standard_name"], field.attrs["units"])
+    minimum = temperature_floor(arrays)
     ny, nx = field.sizes["latitude"], field.sizes["longitude"]
     area = arrays.get("area")
     if area is None:
