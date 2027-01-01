@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, BookOpen, Database, FilePlus2, FolderInput, GitCompareArrows, LibraryBig, ListChecks, Maximize2, MessageSquareText, Minimize2, PanelLeft, Power, RefreshCw, X } from 'lucide-react'
-import { sessionsApi } from '@/api/sessions'
+import { bindSelectionChat, matches, selectionNames, type PendingChat } from './selectionChat'
 import { ResearchHeader } from '@/components/research/ResearchHeader'
 import { researchSessionLabel } from '@/components/research/researchSession'
 import { Button } from '@/components/ui/Button'
@@ -12,7 +12,6 @@ import { LoadingState } from '@/components/ui/LoadingState'
 import { Modal } from '@/components/ui/Modal'
 import { useElementSize } from '@/hooks/useElementSize'
 import { useTranslation, type TranslationKey } from '@/i18n'
-import { useSessionStore } from '@/stores/sessionStore'
 import { useUIStore } from '@/stores/uiStore'
 import { CatalogPane, isLibraryEmpty } from '@/components/research/library/CatalogPane'
 import { LibraryNavigator } from '@/components/research/library/LibraryNavigator'
@@ -34,22 +33,13 @@ type Props = {
   workDir: string
   onDisable?(): void
   onBack?(): void
-  onChat?(selection: Selection): void
+  onChat?(selection: Selection): void | Promise<void>
   onUseSelection?(selection: Selection): void
   onSelection?(selection: Selection): void
   subscribe?: LibraryLease['subscribe']
 }
 
 type Review = Pick<Selection, 'sessionId' | 'revision' | 'chatId' | 'picks'> & { api: LibraryApi; names: string[] }
-
-function matches(value: Selection, review: Review | Selection) {
-  return value.sessionId === review.sessionId && value.revision === review.revision &&
-    value.picks.length === review.picks.length && value.picks.every((pick, i) => {
-      const reviewed = review.picks[i]!
-      return pick.id === reviewed.id && pick.sourceId === reviewed.sourceId &&
-        pick.revision === reviewed.revision && pick.sourceRevision === reviewed.sourceRevision
-    })
-}
 
 export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSelection, onUseSelection, subscribe }: Props) {
   const t = useTranslation()
@@ -100,7 +90,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
     reviewed.revision === state.revision ? reviewed : undefined
   const [changing, setChanging] = useState(false)
   const [decide, setDecide] = useState<(approved: boolean) => void>()
-  const pendingChat = useRef<Awaited<ReturnType<typeof sessionsApi.create>>>()
+  const pendingChat = useRef<PendingChat>()
   const selectionEpoch = useRef(0)
   const mounted = useRef(true)
   const changingRef = useRef(false)
@@ -277,7 +267,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
         const current = await api.state()
         if (!mounted.current || api.signal.aborted || epoch !== selectionEpoch.current) return
         acknowledge(current)
-        if (current.chatId === state.chatId && matches(current, state)) onChat?.(current)
+        if (current.chatId === state.chatId && matches(current, state)) await onChat?.(current)
         else toast({ type: 'error', message: t('research.library.changed') })
         return
       }
@@ -299,11 +289,7 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
         else toast({ type: 'error', message: t('research.library.changed') })
         return
       }
-      const names = review.map(({ title, file }, i) => {
-        const pick = picks[i]!
-        const revision = (pick.sourceRevision ?? pick.revision).slice(0, 10)
-        return [title, file || t('research.library.metadata'), revision].filter(Boolean).join(' · ')
-      })
+      const names = selectionNames(review, picks, t('research.library.metadata'))
       setReviewed({ api, sessionId: state.sessionId, revision: state.revision, chatId: state.chatId, picks, names })
       setPanel(action)
     } catch (cause) {
@@ -325,50 +311,9 @@ export function LibraryWorkspace({ api, workDir, onDisable, onBack, onChat, onSe
         toast({ type: 'error', message: t('research.library.changed') })
         return
       }
-      // Creation must not activate the target before the server binds it.
-      // Check the grant again on explicit retries, including lost receipts.
-      const active = () => mounted.current && !api.signal.aborted
-      let selection = await api.state()
-      if (!active()) return
-      if (!matches(selection, sharing) || selection.chatId && selection.chatId !== pendingChat.current?.sessionId) {
-        acknowledge(selection)
-        toast({ type: 'error', message: t('research.library.changed') })
-        return
-      }
-
-      const target = pendingChat.current ?? await sessionsApi.create({ workDir, agentProfile: 'standard', permissionMode: 'default' }, { signal: api.signal, pinServer: true })
-      if (!active()) return
-      pendingChat.current = target
-      if (!selection.chatId) {
-        try {
-          selection = await api.chat(target.sessionId, sharing.picks)
-        } catch (cause) {
-          if (!active()) return
-          // The request might have committed. Never create another chat or
-          // discard a potentially live one based on a transport error.
-          selection = await api.state()
-          if (!active()) return
-          if (!selection.chatId) {
-            acknowledge(selection)
-            throw cause
-          }
-        }
-      }
-      if (!active()) return
-      acknowledge(selection)
-      if (selection.chatId !== target.sessionId || !matches(selection, sharing)) {
-        toast({ type: 'error', message: t('research.library.changed') })
-        return
-      }
-      pendingChat.current = undefined
-      const now = new Date().toISOString()
-      const directory = target.workDir ?? workDir
-      useSessionStore.getState().hydrateHistoricalSessions([{
-        id: target.sessionId, title: t('research.library.chat'), createdAt: now, modifiedAt: now, messageCount: 0,
-        workDir: directory, projectRoot: directory, workDirExists: true, projectPath: '',
-        agentProfile: 'standard', permissionMode: 'default',
-      }])
-      onChat(selection)
+      const selection = await bindSelectionChat(api, sharing, workDir, t('research.library.chat'), pendingChat,
+        () => mounted.current && !api.signal.aborted, acknowledge)
+      if (selection) await onChat(selection)
     } catch (cause) {
       if (mounted.current && !api.signal.aborted) toast({ type: 'error', message: t(libraryError(cause)) })
     } finally {
