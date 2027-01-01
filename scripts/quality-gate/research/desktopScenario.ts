@@ -130,8 +130,17 @@ type Name = 'papers' | 'github' | 'brainstorm'
 type Status = Record<Name, boolean>
 type State = MemorySelection & {
   version: number
+  chatId?: string; paperScope?: string
   picks: { sourceRevision?: string }[]
   access?: { mode: string; preferences: { notify: string; auto: string } }
+}
+async function readSelectionState(stage: string) {
+  const response = await fetch(base + '/api/research/selection/' + id, {
+    headers: { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors' },
+    redirect: 'error', signal: AbortSignal.timeout(3000),
+  })
+  assert.equal(response.status, 200, stage + ' selection read')
+  return await response.json() as State
 }
 const checks: object[] = []
 let previous: State | undefined
@@ -140,12 +149,7 @@ async function observe(stage: string, expected: Status, pickCount = Number(expec
   const deadline = Date.now() + 5000
   const names = Object.keys(expected) as Name[]
   for (;;) {
-    const response = await fetch(base + '/api/research/selection/' + id, {
-      headers: { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors' },
-      redirect: 'error', signal: AbortSignal.timeout(3000),
-    })
-    assert.equal(response.status, 200, stage + ' selection read')
-    const state = await response.json() as State
+    const state = await readSelectionState(stage)
     const { selection, moduleRevisions, picks, access } = state
     assert.equal(state.sessionId, id)
     assert.equal(state.version, 1)
@@ -545,8 +549,8 @@ const researchSwitches = (label: string) => all('[role="switch"]') + '.filter(el
   '(el.getAttribute("aria-label") || document.getElementById(el.getAttribute("aria-labelledby"))?.textContent' +
   ' || el.labels?.[0]?.innerText.trim())===' + quote(label) + ')'
 
-async function promptHistory() {
-  const history = await fetch(base + '/api/sessions/prompt-history?sessionOnly=1&sessionId=' + id, {
+async function promptHistory(session = id) {
+  const history = await fetch(base + '/api/sessions/prompt-history?sessionOnly=1&sessionId=' + session, {
     headers: { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors' },
     redirect: 'error', signal: AbortSignal.timeout(3000),
   })
@@ -642,6 +646,40 @@ async function assistantFolderOnly() {
   await wait('!' + one(consent) + ' && ' + printed + ' && !!(' + discuss + ')')
   await observe('selection review cancelled', active, 1, 'offline')
   assert.deepEqual(await promptHistory(), [], 'A paper or consent turn reached ordinary history')
+  // Consent binds the reviewed set. It must not submit the user's draft.
+  await activate(discuss)
+  await wait(contains(consent, zh['research.assistant.paperDraft']) + ' && ' + contains(consent, 'alpha.pdf'))
+  await click(zh['research.library.newChat'], consent)
+  const live = (selector: string) => all(selector) + '.find(el=>el.getClientRects().length && !el.closest("[inert]"))'
+  const hero = live('[data-testid="empty-session-hero"]')
+  const field = live(DESKTOP_SMOKE_COMPOSER_SELECTOR)
+  const draft = '((' + field + ')?.value ?? (' + field + ')?.innerText ?? "")'
+  const retained = draft + '.trim()===' + quote(question.split('\n')[0]!) +
+    ' && !' + draft + '.includes(' + quote(project!) + ')'
+  const trailer = live('[data-testid="chat-input-toolbar-leading"]')
+  const send = live(named('button', zh['common.send']))
+  const otherTab = '[data-testid="tab-bar"] .tab-strip-item[data-active="false"]'
+  await wait([
+    '!' + one(consent), retained, hero + '?.innerText.includes(' + quote(zh['research.library.chat']) + ')',
+    trailer + '?.innerText.includes(' + quote(zh['research.library.readingCount'].replace('{count}', '1')) + ')',
+    send + '?.disabled===false', '!(' + live(group) + ')', all(otherTab) + '.length===1',
+  ].join(' && '))
+  await shot('folder-verified-draft')
+  const linked = await readSelectionState('reviewed selection')
+  assert.ok(linked.chatId && linked.chatId !== id && linked.paperScope && linked.picks.length === 1)
+  assert.deepEqual(await promptHistory(linked.chatId), [])
+  await activate(one(otherTab))
+  await wait('!!(' + live(group) + ') && ' + all(otherTab) + '.length===1')
+  await activate(one(otherTab))
+  await wait(retained + ' && ' + send + '?.disabled===true && ' +
+    hero + '?.innerText.includes(' + quote(zh['research.library.readingEnded']) + ')')
+  await shot('folder-ended-draft')
+  const ended = await readSelectionState('released selection')
+  assert.ok(!ended.chatId && !ended.paperScope)
+  await click(zh['research.library.readingBack'])
+  await wait('!!(' + live(group) + ')')
+  assert.deepEqual(await promptHistory(), [])
+  assert.deepEqual(await promptHistory(linked.chatId), [])
 }
 
 async function assistantQuestionOnly() {

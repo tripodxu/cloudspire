@@ -379,7 +379,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
         assert.ok(!existsSync(join(sandbox.home, 'folder-network.log')), 'Unexpected public fetch attempt')
         assert.ok(existsSync(join(out, 'folder-reading.png')))
         assert.ok(existsSync(join(out, 'folder-verified.png')))
-        for (const name of ['folder-table', 'folder-cell-original', 'folder-selection-review']) {
+        for (const name of ['folder-table', 'folder-cell-original', 'folder-selection-review', 'folder-verified-draft', 'folder-ended-draft']) {
           assert.ok(existsSync(join(out, name + '.png')), 'Missing ' + name)
         }
         const result = folder.verify()
