@@ -155,6 +155,25 @@ describe('search content index', () => {
     }
   })
 
+  it('keeps exact two-character and trigram searches when the vocabulary extension is unavailable', async () => {
+    const { database, index } = await setup()
+    try {
+      database.write(writer => writer.exec('DROP TABLE search_document_terms'))
+      index.replaceSource(source(), ['台风路径', '沿海台风', '无匹配'].map((body, i) => ({
+        jsonlLine: i + 1, byteStart: i * 100, byteLength: 100,
+        segmentIndex: 0, role: 'user' as const, messageId: null, timestamp: null,
+        body, normalizedBody: normalizeSearchContent(body),
+      })))
+      index.setReadiness({ state: 'ready', discovered: 1, indexed: 1 })
+      expect(index.querySessionSuggestions('台风')?.sessions).toHaveLength(1)
+      expect(index.query('台风')?.sessions[0]?.matches.map(match => match.lineNumber)).toEqual([1, 2])
+      expect(index.query('台风路径')?.sessions[0]?.matchCount).toBe(1)
+      expect(index.query('台风', { project: 'unrelated' })?.sessions).toEqual([])
+    } finally {
+      database.close()
+    }
+  })
+
   it('returns null until the global projection is completely ready', async () => {
     const { database, index } = await setup()
     try {

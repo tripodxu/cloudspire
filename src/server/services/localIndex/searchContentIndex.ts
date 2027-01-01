@@ -350,6 +350,7 @@ export function createSearchContentIndex(
   // Remember only a dense-query plan hint for this projection. Even if a
   // concurrent writer changes the data, a scan still checks the live rows.
   let denseHint: { term: string; generation: number; updatedAt: number } | undefined
+  let hasVocabulary: boolean | undefined
 
   // For sparse pairs seek the existing trigram postings and the final two
   // characters separately. IN deduplicates repeated postings before ranking.
@@ -365,6 +366,10 @@ export function createSearchContentIndex(
     }
     // Only use ranges whose lowercase forms are stable in SQLite's tokenizer.
     if (!/^[a-z0-9\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\uf900-\ufaff]{2}$/.test(normalized)) return null
+    hasVocabulary ??= database.read(reader => !!reader.get(
+      "SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'search_document_terms'",
+    ))
+    if (!hasVocabulary) return null
     if (denseHint?.term === normalized && denseHint.generation === ready.generation &&
         denseHint.updatedAt === ready.updated_at_ms) return null
     const bounds = [normalized, normalized + '\u{10ffff}', normalized]

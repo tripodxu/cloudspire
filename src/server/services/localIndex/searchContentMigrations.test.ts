@@ -7,6 +7,7 @@ import {
   SEARCH_CONTENT_SCHEMA_UNSUPPORTED,
   SEARCH_CONTENT_SCHEMA_VERSION,
   UnsupportedSearchContentSchemaError,
+  assertSearchContentSchemaHealthy,
   assertSearchContentSchemaSupported,
   migrateSearchContentDatabase,
 } from './searchContentMigrations.js'
@@ -94,6 +95,62 @@ describe('search content migrations', () => {
         .toEqual([{ doc: 41 }])
       expect(database.query("SELECT id FROM search_documents INDEXED BY search_documents_tail_idx WHERE normalized_body = '气象'").all())
         .toEqual([{ id: 42 }])
+    } finally {
+      database.close(true)
+    }
+  })
+
+  it('keeps the vocabulary connection-local and tolerates SQLite builds without fts5vocab', async () => {
+    const database = new Database(await databasePath())
+    try {
+      const exec = database.exec.bind(database)
+      database.exec = (sql: string) => {
+        if (sql.includes('fts5vocab')) throw new Error('no such module: fts5vocab')
+        return exec(sql)
+      }
+      migrateSearchContentDatabase(database)
+      assertSearchContentSchemaHealthy(database)
+      expect(database.query("SELECT name FROM sqlite_temp_master WHERE name = 'search_document_terms'").get()).toBeNull()
+      database.exec = exec
+      migrateSearchContentDatabase(database)
+      expect(database.query("SELECT name FROM sqlite_temp_master WHERE name = 'search_document_terms'").get())
+        .toEqual({ name: 'search_document_terms' })
+      expect(database.query("SELECT name FROM sqlite_master WHERE name = 'search_document_terms'").get()).toBeNull()
+    } finally {
+      database.close(true)
+    }
+  })
+
+  it('rolls back a failed upgrade without changing the old version, text, or readiness', async () => {
+    const database = new Database(await databasePath())
+    try {
+      migrateSearchContentDatabase(database)
+      database.exec(`
+        DROP TABLE search_document_terms;
+        DROP INDEX search_documents_tail_idx;
+        PRAGMA user_version = 1;
+        INSERT INTO search_sources VALUES (
+          'a', 'p', 'owner', 'a', 10, 100, 10, NULL, 'v1', 100, 1, 1, 'ready', NULL, 10
+        );
+        INSERT INTO search_documents VALUES
+          (8, 'a', 1, 0, 50, 0, 'user', NULL, NULL, '锋面位置', '锋面位置');
+        INSERT INTO search_backfill_state VALUES ('p', 'ready', 7, 1, 1, 0, NULL, 10);
+      `)
+      const exec = database.exec.bind(database)
+      database.exec = (sql: string) => {
+        if (sql.includes('PRAGMA user_version =')) throw new Error('disk full')
+        return exec(sql)
+      }
+      expect(() => migrateSearchContentDatabase(database)).toThrow('disk full')
+      database.exec = exec
+      expect(database.query('PRAGMA user_version').get()).toEqual({ user_version: 1 })
+      expect(database.query("SELECT name FROM sqlite_master WHERE name = 'search_documents_tail_idx'").get()).toBeNull()
+      expect(database.query("SELECT rowid FROM search_documents_fts WHERE search_documents_fts MATCH '锋面位置'").all())
+        .toEqual([{ rowid: 8 }])
+      expect(database.query("SELECT state, generation FROM search_backfill_state WHERE scope = 'p'").get())
+        .toEqual({ state: 'ready', generation: 7 })
+      migrateSearchContentDatabase(database)
+      assertSearchContentSchemaHealthy(database)
     } finally {
       database.close(true)
     }
