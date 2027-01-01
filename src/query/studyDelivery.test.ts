@@ -4,7 +4,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../../scripts/pr/test-environment.js'
-import type { StreamEvent } from '../types/message.js'
+import type { BetaRawMessageStreamEvent } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { Tool, ToolUseContext } from '../Tool.js'
 import type { QueryParams } from '../query.js'
 import type { EffortValue } from '../utils/effort.js'
@@ -28,6 +28,8 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     process.chdir(root)
     const { query } = await import('../query.js')
     const { getDefaultAppState } = await import('../state/AppStateStore.js')
+    const { createFileStateCacheWithSizeLimit } = await import('../utils/fileStateCache.js')
+    const { createAgentId } = await import('../utils/uuid.js')
     const { createAssistantAPIErrorMessage, createAssistantMessage, createUserMessage, createCompactBoundaryMessage } =
       await import('../utils/messages.js')
     const { asSystemPrompt } = await import('../utils/systemPromptType.js')
@@ -83,25 +85,34 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     ] })
     const report = [user, inventory, listed, reportPlan, reportStart, old, revise, review, partial]
     const thinking = { type: 'enabled' as const, budgetTokens: 4000 }
-    async function capture(active: boolean | 'inventory' | 'report' | 'subagent', maxTurns: number, effort: EffortValue | undefined,
-      override = false, retryFile?: 'review' | 'file' | 'exhausted' | 'cutoff') {
+    function studyContext(options: Partial<ToolUseContext['options']> = {}): ToolUseContext {
       let state = getDefaultAppState()
-      state = { ...state, effortValue: effort, advisorModel: 'fixture-advisor' }
-      const context = {
-        ...(active === 'subagent' && { agentId: 'study-worker' }),
+      return {
         options: {
-          commands: [], debug: false, mainLoopModel: 'fixture-model',
-          tools: retryFile ? [ResearchStudyTool, FileWriteTool, FileReadTool] : [ResearchStudyTool],
-          verbose: false, thinkingConfig: thinking, effortValueOverridesEnv: override,
+          commands: [], debug: false, mainLoopModel: 'fixture-model', tools: [ResearchStudyTool],
+          verbose: false, thinkingConfig: thinking,
           mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
           agentDefinitions: { activeAgents: [], allAgents: [] },
+          ...options,
         },
-        ...((retryFile === 'file' || retryFile === 'exhausted') && { apiAttemptBudget: { remaining: retryFile === 'file' ? 1 : 0 } }),
-        abortController: new AbortController(), readFileState: new Map(),
+        abortController: new AbortController(), readFileState: createFileStateCacheWithSizeLimit(2),
         getAppState: () => state, setAppState: update => { state = update(state) },
         setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
         messages: [],
-      } as ToolUseContext
+      }
+    }
+
+    async function capture(active: boolean | 'inventory' | 'report' | 'subagent', maxTurns: number, effort: EffortValue | undefined,
+      override = false, retryFile?: 'review' | 'file' | 'exhausted' | 'cutoff') {
+      const context = studyContext({
+        effortValueOverridesEnv: override,
+        ...(retryFile && { tools: [ResearchStudyTool, FileWriteTool, FileReadTool] }),
+      })
+      context.setAppState(state => ({ ...state, effortValue: effort, advisorModel: 'fixture-advisor' }))
+      if (active === 'subagent') context.agentId = createAgentId('study-worker')
+      if (retryFile === 'file' || retryFile === 'exhausted') {
+        context.apiAttemptBudget = { remaining: retryFile === 'file' ? 1 : 0 }
+      }
       const calls: unknown[] = []
       let advertised: Tool | undefined
       const params: QueryParams = {
@@ -127,13 +138,21 @@ test('study delivery preserves a final tool-free answer, user settings and scope
               override: options.effortValueOverridesEnv, advisor: options.advisorModel, maxTokens: options.maxOutputTokensOverride })
             if (retryFile === 'cutoff') {
               if (maxTurns === 1) {
-                const event = (event: object) => ({ type: 'stream_event', event }) as StreamEvent
+                const event = (event: BetaRawMessageStreamEvent) => ({ type: 'stream_event' as const, event })
                 const text = 'Unfinished research claim'
-                yield event({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+                yield event({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '', citations: null } })
                 yield event({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })
                 yield createAssistantMessage({ content: text })
                 yield event({ type: 'content_block_stop', index: 0 })
-                yield event({ type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 512 } })
+                yield event({
+                  type: 'message_delta', context_management: null,
+                  delta: { stop_reason: 'max_tokens', stop_sequence: null, stop_details: null, container: null },
+                  usage: {
+                    output_tokens: 512, input_tokens: null, output_tokens_details: null,
+                    cache_creation_input_tokens: null, cache_read_input_tokens: null,
+                    fallback_credit: null, iterations: null, server_tool_use: null,
+                  },
+                })
               }
               yield createOutputLimitErrorMessage({ stopReason: 'max_tokens', maxOutputTokens: 512, truncatedToolUse: false })
               return
@@ -214,9 +233,9 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         expect(calls[1]).toMatchObject({ tools: 1, maxTokens: 512 })
         expect(calls[2]).toMatchObject({ tools: 0, toolChoice: { type: 'none' }, thinkingConfig: { type: 'disabled' } })
       }
-      expect(state.effortValue).toBe(effort)
+      expect(context.getAppState().effortValue).toBe(effort)
       expect(context.options.thinkingConfig).toEqual({ type: 'enabled', budgetTokens: 4000 })
-      expect(state.advisorModel).toBe('fixture-advisor')
+      expect(context.getAppState().advisorModel).toBe('fixture-advisor')
       return calls[0]
     }
 
@@ -238,18 +257,9 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     ] })
     const accepted = createUserMessage({ sourceToolAssistantUUID: empiricalPlan.uuid, content: reportStart.message.content })
     function correctionContext(remaining: number) {
-      let state = getDefaultAppState()
-      return {
-        options: {
-          commands: [], debug: false, mainLoopModel: 'fixture-model', tools: [ResearchStudyTool, FileWriteTool, FileReadTool],
-          verbose: false, thinkingConfig: thinking, mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
-          agentDefinitions: { activeAgents: [], allAgents: [] },
-        },
-        abortController: new AbortController(), readFileState: new Map(),
-        getAppState: () => state, setAppState: update => { state = update(state) },
-        setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
-        messages: [], apiAttemptBudget: { remaining },
-      } as ToolUseContext
+      const context = studyContext({ tools: [ResearchStudyTool, FileWriteTool, FileReadTool] })
+      context.apiAttemptBudget = { remaining }
+      return context
     }
     const initial = [empirical, empiricalPlan, accepted, reading, read]
     const { BashTool } = await import('../tools/BashTool/BashTool.js')
@@ -270,10 +280,10 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       }
       const context = correctionContext(8)
       let started = 0
-      const shell = { ...BashTool, call: async () => {
+      const shell: Tool = { ...BashTool, call: async () => {
         started++
         return { data: { stdout: 'result', stderr: '', interrupted: false } }
-      } } as Tool
+      } }
       context.options.tools = [ResearchStudyTool, shell]
       let prompts = 0
       const run = query({
@@ -417,11 +427,17 @@ test('study delivery preserves a final tool-free answer, user settings and scope
             })] }
             return { messages }
           },
-          autocompact: async () => calls.length === 2 && mode === 'compact' ? { compactionResult: {
-            boundaryMarker: createCompactBoundaryMessage('auto', 90_000),
-            summaryMessages: [createUserMessage({ content: 'Summary only.', isCompactSummary: true })],
-            attachments: [], hookResults: [],
-          } } : {},
+          autocompact: async () => {
+            if (calls.length !== 2 || mode !== 'compact') return { wasCompacted: false }
+            return {
+              wasCompacted: true,
+              compactionResult: {
+                boundaryMarker: createCompactBoundaryMessage('auto', 90_000),
+                summaryMessages: [createUserMessage({ content: 'Summary only.', isCompactSummary: true })],
+                attachments: [], hookResults: [],
+              },
+            }
+          },
           uuid: randomUUID,
         },
       })
@@ -471,24 +487,11 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     for (const end of ['limit', 'empty', 'thinking', 'placeholder', 'blocked', 'failed', 'plainError',
       'cancel', 'child', 'done', 'recover', 'projected-empty', 'projected-thinking', 'projected-done',
       'projected-revoke', 'projected-ordinary'] as const) {
-      let state = getDefaultAppState()
       const grant = new AbortController()
       const contextTurn = end.startsWith('projected-') ? await projection(grant.signal) : undefined
-      const context = {
-        ...(contextTurn && { apiAttemptBudget: { remaining: 1 } }),
-        ...(end === 'child' && { agentId: 'study-worker' }),
-        options: {
-          commands: [], debug: false, mainLoopModel: contextTurn ? 'fixture-projection' : 'fixture-model',
-          tools: [ResearchStudyTool],
-          verbose: false, thinkingConfig: thinking,
-          mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
-          agentDefinitions: { activeAgents: [], allAgents: [] },
-        },
-        abortController: new AbortController(), readFileState: new Map(),
-        getAppState: () => state, setAppState: update => { state = update(state) },
-        setInProgressToolUseIDs() {}, setResponseLength() {}, updateFileHistoryState() {}, updateAttributionState() {},
-        messages: [],
-      } as ToolUseContext
+      const context = studyContext({ mainLoopModel: contextTurn ? 'fixture-projection' : 'fixture-model' })
+      if (contextTurn) context.apiAttemptBudget = { remaining: 1 }
+      if (end === 'child') context.agentId = createAgentId('study-worker')
       let calls = 0
       let projected = false
       const failure = createAssistantAPIErrorMessage({ content: 'API Error: unavailable', error: 'unknown' })
