@@ -232,6 +232,20 @@ async function perform({ req, action, part, sub, session, revision, op, host }: 
       reviewPicks(op, expectedPicks)
       return respond(page)
     }
+    case 'figures': {
+      // Only the server supplies the discriminator. The strict figures branch
+      // rejects image regions, rendering requests and any other tool fields.
+      if (!data || typeof data !== 'object' || !('expectedPicks' in data) || 'action' in data) {
+        throw ApiError.badRequest('Invalid paper request')
+      }
+      const { expectedPicks, ...query } = data
+      const picks = selectionSchema.min(1).parse(expectedPicks)
+      const input = paperToolRequestSchema.parse({ ...query, action: 'figures' })
+      reviewPicks(op, picks)
+      const page = await executePaperTool(op, input)
+      reviewPicks(op, picks)
+      return respond(page, PAPER_TOOL_RESULT_BYTES)
+    }
     case 'review': {
       const { expectedPicks } = z.strictObject({ expectedPicks: selectionSchema.min(1) }).parse(data)
       return respond(reviewPicks(op, expectedPicks))

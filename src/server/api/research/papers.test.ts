@@ -188,6 +188,84 @@ test('only the approved project and edition can lend a paper reader, and only fo
   expect(h.host.state(sessionId).selection.papers).toBe(false)
 })
 
+test('desktop figures return paginated captions and traceable table cells only for the reviewed editions', async () => {
+  await using h = harness()
+  await h.select()
+  const bytes = createSyntheticPdf([
+    ['Figure 1. Station locations'],
+    ['Table 2. Daily anomalies', 'Station\tRain [mm/day]', 'North\t−2.3', 'South\t+4.5'],
+  ])
+  const batch = await h.json('import', { requestId: 'sample', pdf: {
+    storage: 'managed', name: 'sample.pdf', data: Buffer.from(bytes).toString('base64'),
+  } }, 'POST', 202)
+  await migrationMaintenance.drain()
+  const [{ id, sourceId }] = (await h.json('jobs/' + batch.id)).results[0].items
+  const paper = await h.json(id)
+  const pick = { id, sourceId, revision: paper.revision, sourceRevision: paper.attachments[0].revision }
+  const [other] = (await h.json('import', { requestId: 'other', input: '10.6000/other' })).items
+  const expectedPicks = [pick, { id: other.id, sourceId: other.id, revision: other.revision }]
+  await h.json('choose', { requestId: 'select', picks: expectedPicks })
+  const input = { expectedPicks, sourceIds: [sourceId] }
+  const page = await h.json('figures', { ...input, queries: ['Table 2'], limit: 1 })
+  expect(page).toMatchObject({
+    imageRead: false, rawDataRead: false, incomplete: true,
+    coverage: [{ sourceId, status: 'text', matched: 2 }],
+    figures: [{ evidence: 'printed-row', columns: [
+      { value: { quote: 'North' } }, { value: { quote: '−2.3' }, unit: { quote: 'mm/day' } },
+    ] }],
+  })
+  expect(page.nextCursor).toBeTruthy()
+  expect(await h.json('locate', { ref: page.figures[0].columns[1].value.ref })).toMatchObject({
+    status: 'verified', quote: '−2.3', anchor: { page: 2 },
+  })
+  const next = await h.json('figures', { ...input, queries: ['Table 2'], cursor: page.nextCursor })
+  expect(next).toMatchObject({ incomplete: false, figures: [{ columns: [
+    { value: { quote: 'South' } }, { value: { quote: '+4.5' } },
+  ] }] })
+  expect(next.nextCursor).toBeUndefined()
+  const caption = await h.json('figures', { ...input, queries: ['Figure 1'] })
+  expect(caption).toMatchObject({ imageRead: false, rawDataRead: false, figures: [{
+    kind: 'figure', caption: { page: 1, quote: 'Figure 1. Station locations', ref: { sourceId, revision: pick.sourceRevision } },
+  }] })
+  expect(await h.json('figures', input)).toMatchObject({ coverage: [{ sourceId, matched: 3 }] })
+  for (const extra of [{ action: 'inspectFigure' }, { action: 'figures' }, { region: 'token' },
+    { ref: caption.figures[0].label.ref }, { arbitrary: true }, { limit: 21 }, { queries: [] }]) {
+    expect((await h.call('figures', { ...input, ...extra })).status).toBe(400)
+  }
+  expect((await h.call('figures', { sourceIds: [sourceId] })).status).toBe(400)
+  expect((await h.call('figures', { ...input, sourceIds: ['unselected'] })).status).toBe(404)
+  expect((await h.call('figures', { ...input, expectedPicks: [pick] })).status).toBe(409)
+  expect((await h.call('figures', { ...input, expectedPicks: [{ ...pick, sourceRevision: 'old' }, expectedPicks[1]] })).status).toBe(409)
+  expect((await h.call('figures', { ...input, cursor: page.nextCursor })).status).toBe(409)
+  expect((await h.call('figures', input, 'POST', { requestKind: 'internal-sdk' })).status).toBe(403)
+  expect((await h.call('figures', input, 'POST', undefined, 'bad')).status).toBe(403)
+  expect((await h.tool({ action: 'figures', sourceIds: [sourceId] }, 'missing')).status).toBe(403)
+})
+
+test('desktop figures reject an expired selection before and during a linked original read', async () => {
+  await using h = harness()
+  await h.select()
+  const batch = await h.json('import', { requestId: 'link', pdf: {
+    storage: 'external', relative: 'local.pdf',
+  } }, 'POST', 202)
+  await migrationMaintenance.drain()
+  const [{ id, sourceId }] = (await h.json('jobs/' + batch.id)).results[0].items
+  const paper = await h.json(id)
+  const pick = { id, sourceId, revision: paper.revision, sourceRevision: paper.attachments[0].revision }
+  await h.json('choose', { requestId: 'pick', picks: [pick] })
+  const reads = h.state.reads.length
+  const input = { expectedPicks: [pick], sourceIds: [sourceId] }
+  expect((await h.call('figures', { ...input, expectedPicks: [{ ...pick, revision: 'old' }] })).status).toBe(409)
+  expect(h.state.reads.length).toBe(reads)
+  h.pause(async () => {
+    await h.json('choose', { requestId: 'clear', picks: [] })
+  })
+  const rejected = await h.call('figures', input)
+  expect(h.state.reads.length).toBe(reads + 1)
+  expect(rejected.status).toBe(409)
+  expect(await rejected.text()).not.toContain(sourceId)
+})
+
 test('the owner can read long note and metadata histories in chronological slices and reject stale continuations', async () => {
   await using h = harness()
   await h.select()
