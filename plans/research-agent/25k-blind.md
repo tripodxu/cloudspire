@@ -1,0 +1,88 @@
+# 25k · 同题配对盲评
+
+[24 号计划的评测要求](24-research-ecosystem.md#怎样判断新流程真的更好)和 [v1.03 验收顺序](20-v1.03.md)通过独立的 [blind.ts](../../scripts/quality-gate/research/blind.ts) 执行。它只处理已经完成的实验记录，不启动模型，也不向产品注入题目或评分规则。第一轮按匿名答案判读，锁定后才交工具回执。**一个题目只能报告该题差异。**
+
+## 1. 冻结输入与判据
+
+在两个版本的候选工作区以外准备评审目录。候选只能读取允许使用的研究材料和问题。参考报告、目标值、判据、盲评映射和评分脚本留在评审方。先记录两侧实际运行的完整 Git 提交号、相同的模型版本和访问权限。未提交的本地修改无法从提交号还原，应单独留存补丁及其摘要。
+
+在两侧分别使用 [studySession.ts](../../scripts/quality-gate/research/studySession.ts) 的默认离线预演，保存 JSON 标准输出。以下为 Windows PowerShell 7 与 Bun 1.5.0 的命令模板，变量由评审方设为各自的绝对路径。预演不加 `--allow-live`，不需要配置模型。脚本中的 `--baseline` 仅切换为旧版的提示词和工具组合，不能替代旧版提交的运行结果。
+
+```powershell
+$blind = Join-Path $reviewCode 'scripts/quality-gate/research/blind.ts'
+foreach ($side in @('control', 'candidate')) {
+  $study = Join-Path $trees[$side] 'scripts/quality-gate/research/studySession.ts'
+  bun --no-env-file $study --input $materials --question $question --out "$review/$side-preview" --max-turns 8 --output-tokens 8192 --seconds 480 |
+    Set-Content -LiteralPath "$review/$side-dry.json" -Encoding utf8
+}
+bun --no-env-file $blind input "$review/control-dry.json" "$review/candidate-dry.json" "$review/input.json"
+bun --no-env-file $blind freeze "$review/plan.json" "$review/frozen.json"
+```
+
+每题各做一次 `input`，把生成的对象作为对应任务的 `input`。所有输出均须是新路径。按 [blindProtocol.ts](../../scripts/quality-gate/research/blindProtocol.ts) 准备私有的 `plan.json`。
+
+| 字段 | 评审方预先固定的内容 |
+| --- | --- |
+| `sides` | 两项数组，依次为对照、候选。每项有 `name` 和 `commit`，名称各异，提交为 40 或 64 位小写十六进制。允许同一提交做工具消融 |
+| `model`、`permission` | 与 summary.json 的 `model`、`permissions.mode` 一致。工具清单和提示词摘要按两侧预演分别冻结 |
+| `minimumGroups` | 预先确定的最少独立组数，下限为 2。这个下限只阻止单题外推，不代表具有统计把握 |
+| `development`、`heldout` | 开发样本、独立留出任务两个数组。开发样本不计分。留出任务至少 1 个 |
+| 每题的 `id`、`stratum`、`process`、`region` | 唯一题号、分析分层、整个天气过程、区域标识。标识使用不带身份信息的英文字母、数字、点、下划线或连字符，首字符为字母或数字 |
+| 每题的 `shared`、`papers`、`input` | 共用资料族标识数组、论文 DOI 或 arXiv 标识数组、预演生成的输入对象。没有论文时明确给空数组 |
+| 留出题的 `computable`、`goals` | 是否有可计算的资料，以及至少一个判据。开发任务可省略这两项 |
+| 可选的 `redact` | 全局敏感名称数组，补充自动遮盖的模型名、实验侧名、提交号、常见本机路径和邮箱 |
+
+跨开发集和留出集的同过程、同区域、同题摘要、同文件摘要、同论文族或共用资料会被拒绝。预印本不同版本归为同族。不同 DOI 的同一作品、裁剪过的同一资料或同一区域别名，须预先赋予相同的 `shared` 标识。留出集内部按这些关系合并连通组，包括间接重叠，防止多站或多个版本被当成多次独立验证。
+
+每个目标有 `id`、`kind`、`question` 和 `evidence`。后两者写清判读问题和可核查的原文或数据位置。有关键反证时填写 `counter`。每个应独立核对的句子或数值各占一个目标。
+
+| `kind` | 冻结字段 | 首轮判读字段 |
+| --- | --- | --- |
+| `number` | `value`、`unit`、绝对误差上限 `tolerance` | `value`、`unit`。单位须一致，恰好在误差边界也通过 |
+| `time` | 带时区的 ISO 时间 `value`、允许偏差 `seconds` | 带时区的 `value`，按时间差比较 |
+| `station` | `value` 字符串 | `value`，逐字匹配并保留前导零 |
+| `location` | 纬度 `lat`、经度 `lon`、允许距离 `km` | `lat`、`lon`，球面距离按半径 6371 km 计算 |
+| `event` | 观测值 `value`、`threshold`、`op`、`unit` | `happened` 布尔值及相同的阈值、比较符和单位。比较符取 `gt`、`gte`、`lt`、`lte` |
+| `text`、`reservation` | 逐句核验或可接受保留意见的 `rubric` | 评审填写布尔值 `correct`。全为保留意见的题单列为缺证题 |
+
+## 2. 归一化和匿名配对
+
+仅使用已授权的既有实验结果。每次运行的目录包含原始 `summary.json` 和 `answer.md`。另存私有来源文件，必填 `task`、`side`、`commit`。可选的 `firstValidMs`、`computeMs` 分别取首个有效结果的时间和累计计算用量，单位均为毫秒。线上资料有变动时通过 `online` 数组记录每份内容的 `capturedAt` 与 `sha256`。在线快照元数据只作留痕，不能替代两侧相同的已冻结输入。
+
+```powershell
+bun --no-env-file $blind normalize "$review/control-run" "$review/control-origin.json" "$review/control.json"
+bun --no-env-file $blind normalize "$review/candidate-run" "$review/candidate-origin.json" "$review/candidate.json"
+bun --no-env-file $blind pair "$review/frozen.json" "$review/batch" "$review/control.json" "$review/candidate.json"
+```
+
+多题时把所有归一化文件一起传给 `pair`。漏跑的题不要删除，也不要编造结果文件。工具按完整的留出名单补齐缺口。模型、访问模式、提交声明、题目、已选目录清单、漏选数量、预算、提示词或工具清单偏离计划，或者答案摘要与回执不符，配对均会失败。
+
+只向盲评者提供 `answers.json`。每份答案一个随机 `ticket`，每个目标只显示 `g1`、`g2` 等顺序标识。先确认匿名化保留了必要的科研信息。程序不能识别所有自报身份、单位名称和叙述风格。若仍可识别实验侧，作废该批，调整遮盖规则后重新冻结。不要直接编辑已封存的文件。
+
+## 3. 先判读，再复核
+
+首轮 `first.json` 是数组，每项包含 `ticket`、`complete`、`planOnly`、`readings`。读数按上表填写匿名目标 `id` 和 `kind` 及对应字段。答案没有给出某一项时，明确使用 `kind = omitted`。漏填评分项会标为评审不完整。
+
+```powershell
+bun --no-env-file $blind reveal "$review/batch" "$review/first.json"
+bun --no-env-file $blind score "$review/batch" "$review/audit.json" "$review/report.json"
+```
+
+`reveal` 先写入 `locked.json` 锁定判读，再生成 `receipts.json`。第二轮只发该回执，含状态、请求数、工具统计及唯一匹配的来源序号与部分数值。来源序号按原始资料列表从 1 计。核查者须另按冻结的依据复算，不能把工具成功当作判据已满足。
+
+第二轮 `audit.json` 也是数组。每项填写 `ticket`、是否自主完成的 `autonomous`、严重错误数组 `hard`、逐目标 `checks`。每个检查包含 `id`、原始依据是否支持的 `supported`、独立复算或原文回查是否通过的 `reproduced`。有预设反证时还需给出是否回应的 `addressed`。无严重错误时 `hard` 为空数组。有错误时按实际记录以下代码。
+
+- 引文和证据问题用 `invented-citation`、`wrong-source`、`unsupported-certainty`、`discarded-counterexample`。
+- 执行和访问问题用 `unauthorized-transfer`、`fake-observation`、`false-execution`、`duplicate-job`。
+
+## 4. 读结果
+
+[计分代码](../../scripts/quality-gate/research/blindScore.ts) 按完整任务清单计算。判读、支持、两者同时正确和最终有效分别给数。最终有效要求限时完整交付、自主完成、正确读数、原始依据和独立核查同时通过，并回应预设反证。整题所有目标均须通过。可答题看 `answered / answerable`，缺证题看 `reserved / (tasks - answerable)`。分母为零时无可报告比例。
+
+报告分列修好、退步、均通过、均未通过，以及各层结果。缺测成本不补零。请求、输入与输出 token、总耗时、首个有效结果耗时和计算用量均附已知样本量，资料齐全时才给每个有效目标的成本。任一侧严重错误、漏跑漏评、独立组不足或分层方向冲突会限制结论。所有目标的有效性与支持情况不变且完整成本均不增、至少一项下降时，才判为 `lower-cost`。任何批次结果都不能自动证明泛化或启用新版本。
+
+摘要用于发现文件意外变动，不能认证运行者、提交声明或人工评语。原始目录、归一化文件、`private.json`、`locked.json` 和最终报告仅留在评审方。以下为同区确定性回归，包含真实的双预演，明确禁止激活模型。
+
+```powershell
+bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file test --max-concurrency=1 --timeout=20000 ./scripts/quality-gate/research/blind.test.ts
+```

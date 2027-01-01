@@ -1,0 +1,191 @@
+import { z } from 'zod/v4'
+import { normalizeArxiv, normalizeDoi } from '../../../src/shared/researchIdentifiers'
+import { scanForSecrets } from '../../../src/services/teamMemorySync/secretScanner'
+import { hash } from './cliReport'
+
+export const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/)
+const text = z.string().trim().min(1).max(2048)
+const digest = z.string().regex(/^[a-f0-9]{64}$/)
+const count = z.int().nonnegative()
+const stamp = z.iso.datetime({ offset: true })
+const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+const tools = z.array(text).max(128)
+const limits = { maxTurns: count.positive(), maxOutputTokens: count.positive(), deadlineSeconds: count.positive() }
+const trial = z.object({
+  questionSha256: digest, promptSha256: digest, mode: text, omitted: count, ...limits,
+  sources: z.array(z.object({ name: text, bytes: count, sha256: digest })).max(1024),
+  comparison: z.object({ tools }),
+})
+const identity = z.strictObject({ prompt: digest, mode: text, tools: digest })
+const input = z.strictObject({
+  question: digest, snapshot: digest, materials: z.array(digest), omitted: count, ...limits,
+  profiles: z.tuple([identity, identity]),
+})
+
+export function requireThat(value: unknown, message: string): asserts value {
+  if (!value) throw Error(message)
+}
+const signature = (value: unknown) => hash(JSON.stringify(value))
+const toolset = (names: string[]) => signature([...names].sort())
+
+function manifest(raw: unknown) {
+  const { questionSha256, promptSha256, mode, comparison, sources, ...budget } = trial.parse(raw)
+  requireThat(new Set(sources.map(row => row.name)).size === sources.length, 'duplicate source')
+  const shared = {
+    question: questionSha256, snapshot: signature(sources), materials: sources.map(row => row.sha256), ...budget,
+  }
+  return { shared, profile: { prompt: promptSha256, mode, tools: toolset(comparison.tools) } }
+}
+
+export function snapshot(before: unknown, after: unknown) {
+  const a = manifest(before), b = manifest(after)
+  requireThat(signature(a.shared) === signature(b.shared), 'unmatched questions, inputs or budgets')
+  return input.parse({ ...a.shared, profiles: [a.profile, b.profile] })
+}
+
+const base = { id, question: text, evidence: text, counter: text.optional() }
+export const position = { lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180) }
+export const event = { threshold: z.number(), op: z.enum(['gt', 'gte', 'lt', 'lte']), unit: text }
+const goal = z.discriminatedUnion('kind', [
+  z.strictObject({ ...base, kind: z.literal('number'), value: z.number(), unit: text, tolerance: z.number().nonnegative() }),
+  z.strictObject({ ...base, kind: z.literal('time'), value: stamp, seconds: z.number().nonnegative() }),
+  z.strictObject({ ...base, kind: z.literal('station'), value: text }),
+  z.strictObject({ ...base, kind: z.literal('location'), ...position, km: z.number().nonnegative() }),
+  z.strictObject({ ...base, kind: z.literal('event'), value: z.number(), ...event }),
+  z.strictObject({ ...base, kind: z.literal('text'), rubric: text }),
+  z.strictObject({ ...base, kind: z.literal('reservation'), rubric: text }),
+])
+export type Goal = z.infer<typeof goal>
+const task = z.strictObject({
+  id, stratum: id, process: id, region: id, shared: z.array(id), papers: z.array(text), input,
+  computable: z.boolean(), goals: z.array(goal).min(1).max(100),
+})
+const side = z.strictObject({ name: id, commit })
+const plan = z.strictObject({
+  sides: z.tuple([side, side]), model: text, permission: text, minimumGroups: count.min(2),
+  development: z.array(task.partial({ goals: true, computable: true })), heldout: z.array(task).min(1),
+  redact: z.array(text).max(256).optional(),
+})
+type Plan = z.infer<typeof plan>
+
+export function groups(t: Plan['development'][number]) {
+  const papers = t.papers.map(value => {
+    const paper = normalizeArxiv(value)?.replace(/v\d+$/, '') ?? normalizeDoi(value)
+    requireThat(paper, 'unknown paper family')
+    return 'paper/' + paper
+  })
+  return ['process/' + t.process.toLowerCase(), 'region/' + t.region.toLowerCase(), 'question/' + t.input.question,
+    ...t.shared.map(v => 'shared/' + v.toLowerCase()), ...t.input.materials.map(v => 'file/' + v), ...papers]
+}
+
+export function freeze(value: unknown): Plan {
+  const design = plan.parse(value)
+  requireThat(design.sides[0].name !== design.sides[1].name, 'duplicate side')
+  const all = [...design.development, ...design.heldout]
+  requireThat(new Set(all.map(t => t.id)).size === all.length, 'duplicate task')
+  const training = new Set(design.development.flatMap(groups))
+  for (const t of design.heldout) {
+    requireThat(!groups(t).some(key => training.has(key)), 'holdout overlaps development')
+    requireThat(new Set(t.goals.map(g => g.id)).size === t.goals.length, 'duplicate goal')
+  }
+  return design
+}
+
+// Narrow projection of studySession.ts. Never copy prompts, paths, tool input,
+// provider metadata, raw request bodies or a failed run's partial report.
+const origin = z.strictObject({
+  task: id, side: id, commit, firstValidMs: count.optional(), computeMs: count.optional(),
+  online: z.array(z.strictObject({ capturedAt: stamp, sha256: digest })).optional(),
+})
+const quantities = z.object({
+  rows: z.number(), valid: z.number(), missing: z.number(), qualityRejected: z.number(), sum: z.number(),
+  mean: z.number(), minimum: z.number(), maximum: z.number(), mseSkill: z.number(),
+}).partial()
+const errors = z.object({ biasCompareMinusColumn: z.number(), mae: z.number(), rmse: z.number() }).partial()
+const calculation = z.object({
+  action: z.enum(['series', 'analyze']), status: z.literal('computed'), failed: z.literal(false),
+  sourceHash: z.string().regex(/^[a-f0-9]{12}(?:[a-f0-9]{52})?$/),
+  statistics: quantities.extend({ paired: errors.optional(), baseline: errors.optional(), aggregate: quantities.optional() }),
+})
+const record = z.object({
+  calls: z.array(z.unknown()).default([]),
+  status: z.enum(['completed', 'blocked', 'failed', 'timeout']), answerSha256: digest,
+  model: text, permissions: z.object({ mode: text, available: tools }), elapsedMs: count,
+  requests: z.array(z.object({ maxTokens: count.optional() })),
+  usage: z.object({ input_tokens: count.optional(), output_tokens: count.optional(),
+    cache_read_input_tokens: count.optional(), cache_creation_input_tokens: count.optional() }).optional(),
+  evidence: z.object({
+    statisticsComputed: count.optional(), failedCalls: count.optional(), filesCreated: count.optional(),
+    outputsReadBack: count.optional(),
+  }),
+})
+
+export function normalize(summary: unknown, answer: string, info: unknown) {
+  const originInfo = origin.parse(info)
+  const { status, model, permissions, elapsedMs, requests, usage, evidence, answerSha256, calls } = record.parse(summary)
+  const { shared, profile } = manifest(summary)
+  requireThat(hash(answer) === answerSha256, 'answer does not match receipt')
+  requireThat(originInfo.firstValidMs === undefined || originInfo.firstValidMs <= elapsedMs, 'invalid timing')
+  requireThat(requests.length <= shared.maxTurns &&
+    requests.every(r => r.maxTokens === undefined || r.maxTokens <= shared.maxOutputTokens), 'budget exceeded')
+  requireThat(toolset(permissions.available) === profile.tools ||
+    status !== 'completed' && !permissions.available.length, 'tool exposure mismatch')
+  const inputTokens = usage?.input_tokens === undefined ? undefined
+    : usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
+  const calculations = calls.flatMap(call => {
+    const result = calculation.safeParse(call)
+    if (!result.success) return []
+    const { action, sourceHash, statistics } = result.data
+    const sources = shared.materials.flatMap((sha, i) => sha.startsWith(sourceHash) ? [i + 1] : [])
+    return sources.length === 1 ? [{ action, source: sources[0], statistics }] : []
+  })
+  return {
+    ...originInfo, shared, profile, model, permission: permissions.mode, answer, status, evidence, calculations,
+    cost: { elapsedMs, requests: requests.length, inputTokens, outputTokens: usage?.output_tokens,
+      firstValidMs: originInfo.firstValidMs, computeMs: originInfo.computeMs },
+  }
+}
+
+type Run = ReturnType<typeof normalize>
+export type Batch = ReturnType<typeof pair>
+export function pair(plan: Plan, runs: Run[]) {
+  const rows = plan.heldout.flatMap(task => plan.sides.map((side, index) => {
+    const run = runs.find(r => r.side === side.name && r.task === task.id)
+    if (run) {
+      const { profiles, ...expected } = task.input
+      requireThat(side.commit === run.commit && plan.model === run.model && plan.permission === run.permission &&
+        signature(expected) === signature(run.shared) && signature(profiles[index]) === signature(run.profile),
+      'run contract mismatch')
+    }
+    return { task: task.id, side: index, ticket: crypto.randomUUID(), run }
+  }))
+  requireThat(rows.filter(row => row.run).length === runs.length, 'unknown or duplicate run')
+  rows.sort((a, b) => a.ticket.localeCompare(b.ticket))
+  return { plan, rows }
+}
+
+function mask(text: string, plan: Plan) {
+  if (scanForSecrets(text).length) return '[withheld]'
+  let clean = text.replace(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/giu, '[mail]')
+    .replace(/(?:\b[a-z]:[\\/]|\\\\|\/(?:home|Users|mnt|root)\/)[^\s，。；]*/giu, '[path]')
+    .replace(/\b(?:bearer|basic)\s+\S+|\bhttps?:\/\/\S*[?@]\S+/giu, '[credential]')
+  for (const side of plan.sides) {
+    const prefix = new RegExp(side.commit.slice(0, 7) + '[0-9a-f]{0,57}', 'giu')
+    clean = clean.replace(prefix, match => side.commit.startsWith(match.toLowerCase()) ? '[revision]' : match)
+  }
+  const keys = [plan.model, ...plan.sides.map(side => side.name), ...(plan.redact ?? [])]
+  for (const key of keys) {
+    const literal = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    clean = clean.replace(new RegExp('(?<![a-z0-9_])' + literal + '(?![a-z0-9_])', 'giu'), '[redacted]')
+  }
+  return clean
+}
+
+export function answers({ plan, rows }: Batch) {
+  return rows.map(({ ticket, task, run }) => {
+    const goals = plan.heldout.find(t => t.id === task)!.goals
+    return { ticket, answer: mask(run?.answer ?? '', plan),
+      goals: goals.map((goal, i) => ({ id: 'g' + (i + 1), question: mask(goal.question, plan), kind: goal.kind,
+        ...('rubric' in goal && { rubric: mask(goal.rubric, plan) }) })) }
+  })
+}

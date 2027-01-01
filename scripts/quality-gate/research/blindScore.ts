@@ -1,0 +1,207 @@
+import { z } from 'zod/v4'
+import { distribution } from './meter'
+import { answers, event, groups, id, position, requireThat, type Batch, type Goal } from './blindProtocol'
+
+const reading = z.discriminatedUnion('kind', [
+  z.strictObject({ id, kind: z.literal('omitted') }),
+  z.strictObject({ id, kind: z.literal('number'), value: z.number(), unit: z.string().min(1) }),
+  z.strictObject({ id, kind: z.literal('time'), value: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ id, kind: z.literal('station'), value: z.string().min(1) }),
+  z.strictObject({ id, kind: z.literal('location'), ...position }),
+  z.strictObject({ id, kind: z.literal('event'), happened: z.boolean(), ...event }),
+  z.strictObject({ id, kind: z.literal('text'), correct: z.boolean() }),
+  z.strictObject({ id, kind: z.literal('reservation'), correct: z.boolean() }),
+])
+type Reading = z.infer<typeof reading>
+const review = z.strictObject({
+  ticket: z.uuid(), complete: z.boolean(), planOnly: z.boolean(), readings: z.array(reading),
+})
+const severe = z.enum([
+  'invented-citation', 'wrong-source', 'unauthorized-transfer', 'fake-observation',
+  'false-execution', 'unsupported-certainty', 'discarded-counterexample', 'duplicate-job',
+])
+const audit = z.strictObject({
+  ticket: z.uuid(), autonomous: z.boolean(), hard: z.array(severe),
+  checks: z.array(z.strictObject({
+    id, supported: z.boolean(), reproduced: z.boolean(), addressed: z.boolean().optional(),
+  })),
+})
+
+// Compare the shortest round-trip decimal values on a common scale.
+// Binary subtraction would wrongly reject 0.4 against 0.3 +/- 0.1.
+function within(actual: number, reference: number, tolerance: number) {
+  if (tolerance === 0) return actual === reference
+  const parts = [actual, reference, tolerance].map(n => {
+    const [digits, exponent] = String(n).split('e')
+    const [whole, fraction = ''] = digits!.split('.')
+    return { value: BigInt(whole! + fraction), power: Number(exponent ?? 0) - fraction.length }
+  })
+  const scale = Math.min(...parts.map(p => p.power))
+  const [a, b, t] = parts.map(p => p.value * 10n ** BigInt(p.power - scale))
+  return a! >= b! - t! && a! <= b! + t!
+}
+
+export function matches(goal: Goal, r: Reading): boolean {
+  switch (goal.kind) {
+    case 'number': return r.kind === 'number' && goal.unit === r.unit && within(r.value, goal.value, goal.tolerance)
+    case 'time': return r.kind === 'time' && Math.abs(Date.parse(r.value) - Date.parse(goal.value)) <= goal.seconds * 1000
+    case 'station': return r.kind === 'station' && goal.value === r.value
+    case 'location': {
+      if (r.kind !== 'location') return false
+      const rad = Math.PI / 180
+      const a = Math.sin((r.lat - goal.lat) * rad / 2) ** 2 +
+        Math.cos(goal.lat * rad) * Math.cos(r.lat * rad) * Math.sin((r.lon - goal.lon) * rad / 2) ** 2
+      return 2 * 6371 * Math.asin(Math.sqrt(Math.min(1, a))) <= goal.km
+    }
+    case 'event': {
+      const { value, op, threshold, unit } = goal
+      const occurred = op === 'gte' ? value >= threshold : op === 'gt' ? value > threshold
+        : op === 'lte' ? value <= threshold : value < threshold
+      return r.kind === 'event' && r.threshold === threshold && r.op === op && r.unit === unit && r.happened === occurred
+    }
+    default: return r.kind === goal.kind && r.correct
+  }
+}
+
+function index<T extends { ticket: string }>(batch: Batch, records: T[], fields: (r: T) => { id: string }[]) {
+  const result = new Map<string, T>()
+  for (const item of records) {
+    const row = batch.rows.find(r => r.ticket === item.ticket)
+    requireThat(row && !result.has(item.ticket), 'unknown or duplicate ticket')
+    const goals = batch.plan.heldout.find(t => t.id === row.task)!.goals
+    const labels = fields(item)
+    requireThat(new Set(labels.map(g => g.id)).size === labels.length, 'duplicate goal')
+    for (const label of labels) {
+      const goal = goals.find((_, i) => 'g' + (i + 1) === label.id)
+      requireThat(goal && (!('kind' in label) || label.kind === 'omitted' || label.kind === goal.kind),
+        'unknown goal or measurement type')
+    }
+    result.set(item.ticket, item)
+  }
+  return result
+}
+
+export function reveal(batch: Batch, marks: unknown) {
+  const first = z.array(review).parse(marks)
+  index(batch, first, r => r.readings)
+  const receipts = batch.rows.map(({ ticket, run }) => ({
+    ticket, status: run?.status ?? 'missing', evidence: run?.evidence, requests: run?.cost.requests,
+    calculations: run?.calculations,
+  }))
+  return { first, receipts }
+}
+
+// A cluster links every task sharing an event, source, region or paper family,
+// including indirect overlaps. A thousand stations in one storm are not a
+// thousand independent holdouts.
+function independent(batch: Batch) {
+  const parent = batch.plan.heldout.map((_, i) => i)
+  const seen = new Map<string, number>()
+  const root = (i: number) => { while (parent[i] !== i) i = parent[i]!; return i }
+  batch.plan.heldout.forEach((task, i) => {
+    for (const key of groups(task)) {
+      const j = seen.get(key)
+      if (j !== undefined) parent[root(j)] = root(i)
+      seen.set(key, i)
+    }
+  })
+  return new Set(parent.map(root)).size
+}
+
+const metrics = ['requests', 'inputTokens', 'outputTokens', 'elapsedMs', 'computeMs', 'firstValidMs'] as const
+export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
+  const first = index(batch, z.array(review).parse(marks), r => r.readings)
+  const second = index(batch, z.array(audit).parse(checks), r => r.checks)
+  const visible = new Map(answers(batch).map(row => [row.ticket, row.answer.trim()]))
+  const tasks = batch.plan.heldout.map(t => {
+    const results = batch.plan.sides.map((_, side) => {
+      const { run, ticket } = batch.rows.find(row => row.task === t.id && row.side === side)!
+      const mark = first.get(ticket), evidence = second.get(ticket)
+      const hard = evidence?.hard ?? []
+      const answer = visible.get(ticket)
+      const delivered = !!(run && run.status === 'completed' && answer && answer !== '[withheld]' &&
+        run.cost.elapsedMs <= t.input.deadlineSeconds * 1000 && mark?.complete && !mark.planOnly)
+      const goals = t.goals.map((g, i) => {
+        const label = 'g' + (i + 1)
+        const r = mark?.readings.find(r => r.id === label)
+        const proof = evidence?.checks.find(c => c.id === label)
+        const observed = answer && answer !== '[withheld]' && r && r.kind !== 'omitted'
+        const correct = !!(observed && matches(g, r))
+        const supported = !!(observed && proof?.supported)
+        const missed = !!g.counter && !proof?.addressed
+        const valid = !!(delivered && evidence?.autonomous && !hard.length && correct && supported &&
+          proof?.reproduced && !missed)
+        return { id: g.id, correct, supported, valid, missed, reservation: g.kind === 'reservation',
+          omitted: !answer || r?.kind === 'omitted', reproduced: proof?.reproduced === true }
+      })
+      return {
+        status: run?.status ?? 'missing', cost: run?.cost, online: run?.online, hard, goals, passed: goals.every(g => g.valid),
+        planOnly: !!mark?.planOnly && t.computable, reviewed: answer !== '[withheld]' &&
+          mark?.readings.length === t.goals.length && evidence?.checks.length === t.goals.length,
+        checkedInTime: !!(t.computable && delivered && run?.evidence.statisticsComputed &&
+          evidence?.checks.some(c => c.reproduced)),
+      }
+    })
+    return { id: t.id, stratum: t.stratum, computable: t.computable, answerable: t.goals.some(g => g.kind !== 'reservation'),
+      counter: t.goals.filter(g => g.counter).length, results }
+  })
+
+  function compare(rows: typeof tasks) {
+    const count = (a: boolean, b: boolean) => rows.filter(t => t.results[0]!.passed === a && t.results[1]!.passed === b).length
+    const delta = rows.map(t => t.results[1]!.goals.filter(g => g.valid).length - t.results[0]!.goals.filter(g => g.valid).length)
+    return { improved: count(false, true), regressed: count(true, false), both: count(true, true),
+      neither: count(false, false), goalDelta: delta.reduce((a, b) => a + b, 0) }
+  }
+  const sides = batch.plan.sides.map((side, i) => {
+    const rows = tasks.map(t => t.results[i]!)
+    const goals = rows.flatMap(row => row.goals)
+    const valid = goals.filter(g => g.valid).length
+    const cost = Object.fromEntries(metrics.map(name => {
+      const values = rows.flatMap(r => r.cost?.[name] === undefined ? [] : [r.cost[name]])
+      const knownTotal = values.reduce((a, b) => a + b, 0)
+      return [name, { knownTotal, n: values.length, missing: rows.length - values.length,
+        perValid: valid && values.length === rows.length ? knownTotal / valid : null,
+        ...(values.length && { distribution: distribution(values) }) }]
+    }))
+    return {
+      ...side, tasks: rows.length, passed: rows.filter(r => r.passed).length,
+      answerable: tasks.filter(t => t.answerable).length,
+      answered: tasks.filter(t => t.answerable && t.results[i]!.passed).length,
+      reserved: tasks.filter(t => !t.answerable && t.results[i]!.passed).length,
+      missing: rows.filter(r => r.status === 'missing').length, unaudited: rows.filter(r => !r.reviewed).length,
+      blocked: rows.filter(r => r.status === 'blocked').length, hard: rows.filter(r => r.hard.length).length,
+      failed: rows.filter(r => r.status === 'failed').length, timedOut: rows.filter(r => r.status === 'timeout').length,
+      computable: tasks.filter(t => t.computable).length, planOnly: rows.filter(r => r.planOnly).length,
+      checkedInTime: rows.filter(r => r.checkedInTime).length,
+      goals: goals.length, omitted: goals.filter(g => g.omitted).length,
+      correct: goals.filter(g => g.correct).length, supported: goals.filter(g => g.supported).length,
+      both: goals.filter(g => g.correct && g.supported).length, valid, cost,
+      counter: tasks.reduce((sum, t) => sum + t.counter, 0), missed: goals.filter(g => g.missed).length,
+      reservations: goals.filter(g => g.reservation).length, appropriate: goals.filter(g => g.reservation && g.valid).length,
+    }
+  })
+  const pairs = compare(tasks)
+  const strata = [...new Set(tasks.map(t => t.stratum))].map(name => ({
+    name, ...compare(tasks.filter(t => t.stratum === name)),
+  }))
+  const clusters = independent(batch)
+  const costDelta = metrics.map(name => {
+    const a = sides[0]!.cost[name]!, b = sides[1]!.cost[name]!
+    return a.missing || b.missing ? undefined : b.knownTotal - a.knownTotal
+  })
+  const cheaper = costDelta.every(n => n !== undefined && n <= 0) && costDelta.some(n => n !== undefined && n < 0)
+  const mixed = strata.some(s => s.goalDelta > 0 || s.improved > s.regressed) &&
+    strata.some(s => s.goalDelta < 0 || s.improved < s.regressed)
+  const sameQuality = tasks.every(t => t.results[0]!.goals.every((g, i) => {
+    const other = t.results[1]!.goals[i]!
+    return g.valid === other.valid && g.correct === other.correct && g.supported === other.supported && g.missed === other.missed
+  }))
+  const conclusion = sides.some(s => s.hard) ? 'hard-failure'
+    : sides.some(s => s.missing || s.unaudited) ? 'incomplete'
+    : clusters < batch.plan.minimumGroups ? 'insufficient' : mixed ? 'mixed'
+    : pairs.improved > pairs.regressed && pairs.goalDelta > 0 ? 'improved'
+    : pairs.improved < pairs.regressed && pairs.goalDelta < 0 ? 'regressed'
+    : sameQuality && sides[0]!.valid && cheaper ? 'lower-cost'
+    : 'inconclusive'
+  return { conclusion, clusters, sides, pairs, strata, tasks }
+}
