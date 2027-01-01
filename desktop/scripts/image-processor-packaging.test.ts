@@ -51,6 +51,8 @@ it.each([false, true])('creates and resizes packaged images from a user project 
         recursive: true, dereference: true,
       })
     }
+    const canvasRoot = path.resolve(desktopRequire.resolve('@napi-rs/canvas/package.json'), '../..')
+    await cp(canvasRoot, path.join(appDirectory, 'node_modules', '@napi-rs'), { recursive: true, dereference: true })
     const sharpPackagePath = desktopRequire.resolve('sharp/package.json')
     await cp(path.resolve(sharpPackagePath, '../../@img'), path.join(appDirectory, 'node_modules', '@img'), {
       recursive: true, dereference: true,
@@ -64,12 +66,17 @@ it.each([false, true])('creates and resizes packaged images from a user project 
     await writeFile(entry, `
 ${embeddedAssets ? `import resource from ${JSON.stringify(marker)} with { type: 'file' }` : ''}
 import { getImageCreator, getImageProcessor } from ${JSON.stringify(processorSource)}
+import { createRequire } from 'node:module'
+const native = createRequire(process.execPath)('@napi-rs/canvas')
+const tile = native.createCanvas(9, 7).toBuffer('image/png')
 ${embeddedAssets ? "if (await Bun.file(resource).text() !== 'compiled-sidecar-resource') throw new Error('missing embedded resource')" : ''}
 const create = await getImageCreator()
 const processImage = await getImageProcessor()
 const original = await create({ create: { width: 12, height: 8, channels: 3, background: { r: 20, g: 40, b: 60 } } }).png().toBuffer()
 const resized = await processImage(original).resize(3, 2).jpeg({ quality: 80 }).toBuffer()
 const metadata = await processImage(resized).metadata()
+const crop = await processImage(tile).metadata()
+if (crop.width !== 9 || crop.height !== 7) throw new Error('unreadable evidence crop')
 console.log(JSON.stringify({ width: metadata.width, height: metadata.height, format: metadata.format }))
 `)
     await run('bun', ['build', '--compile', '--compile-autoload-package-json', '--compile-autoload-tsconfig', '--external', 'sharp', '--external', 'image-processor-napi', entry, '--outfile', buildBinary], root, env)
@@ -80,14 +87,17 @@ console.log(JSON.stringify({ width: metadata.width, height: metadata.height, for
     }
 
     const packageJson = JSON.parse(await readFile(path.join(desktopRoot, 'package.json'), 'utf8')) as {
+      dependencies: Record<string, string>
       build: { asarUnpack: string[] }
     }
+    expect(packageJson.dependencies['@napi-rs/canvas']).toBe(desktopRequire('@napi-rs/canvas/package.json').version)
     const archive = path.join(resources, 'app.asar')
     await createPackageWithOptions(appDirectory, archive, {
       unpackDir: `{${packageJson.build.asarUnpack.map(pattern => pattern.replace(/\/\*\*$/, '')).join(',')}}`,
     })
     expect(JSON.parse(await readFile(path.join(`${archive}.unpacked`, 'node_modules/sharp/package.json'), 'utf8')).name).toBe('sharp')
     expect((await readFile(path.join(`${archive}.unpacked`, 'node_modules/sharp/lib/index.js'), 'utf8')).length).toBeGreaterThan(0)
+    expect((await readFile(path.join(`${archive}.unpacked`, 'node_modules/@napi-rs/canvas/index.js'))).length).toBeGreaterThan(0)
     // Remove staging so a missing packaged dependency cannot fall back to it.
     await rm(appDirectory, { recursive: true, force: true })
     const executable = path.join(`${archive}.unpacked`, relativeBinary)
