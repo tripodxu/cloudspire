@@ -570,8 +570,10 @@ export function withStudyReminder(
   const freshPlan = action === 'plan' && status === 'planned' && !pending && !file && !truncated &&
     !recovering && !retryStudy && !discardedWrite && (remaining === undefined || remaining > 3) &&
     latestStep(rows, latest.index) && plan === latest
-  const lastReview = remaining === 1 && reviewed && !file && !retryStudy && !discardedWrite &&
+  const deliveryStep = remaining === 1 && !file && !retryStudy && !discardedWrite &&
     !truncated && latestStep(rows, latest.index)
+  const lastReview = deliveryStep && reviewed
+  const unresolved = deliveryStep && !pending && !recovering && action === 'review' && status === 'revise'
   const prompt = (freshPlan || lastReview) && currentPrompt(rows)
   const indexed = !retryStudy && (remaining === 1 || action === 'series') && checkpoints.some(entry => {
     const result = entry.result as { action?: string, status?: string, statistics?: { points?: unknown } }
@@ -620,6 +622,8 @@ export function withStudyReminder(
       (file?.blocked ? 'Qualify the result or mark blocked.' : 'Address the issues, repair and rerun if possible. Otherwise qualify or mark blocked.'),
     remaining && remaining > 1 && String(remaining) + ' model turns left including this one. Reserve one for delivery.',
     remaining && remaining > 1 && remaining <= 3 && 'Finish now with short, separate calls. Keep only essential findings, limitations and reproducible steps. Avoid long reasoning and code dumps.',
+    unresolved && 'The review still needs corrections. Start with the shortest complete answer, one sentence per objective. ' +
+      'Keep each finding or counterexample with its verified source or the specific gap. Omit process details and do not redo the review.',
     remaining === 1 ? 'Give a concise final answer now. Write without tools using only results already obtained. Lead with the findings and limitations. State the latest review status. Never imply a failed or missing review passed.'
       : !review ? undefined
       : bound ? 'Only metadata was compared. Use ResearchStudy action=analyze on its original table ' + bound +
