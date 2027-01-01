@@ -18,6 +18,15 @@ from pathlib import Path
 BLOCK_CELLS = 32768
 MEASURED = ("reference", "baseline", "candidate")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,79}")
+TEMPERATURE = re.compile(
+    r"(?:(delta|change_in)_)?"
+    r"(?:(?:air|soil|water|sea_surface|surface|surface_air|dew_point|wet_bulb|potential)_)?temperature"
+    r"(?:_(anomaly|difference|bias|change|error|increment|range|standard_deviation))?"
+)
+KELVIN = ("K", "Kelvin", "kelvin")
+CELSIUS = ("°C", "℃", "degC", "Celsius", "degree_Celsius", "degrees_Celsius")
+FAHRENHEIT = ("°F", "degF", "Fahrenheit", "degree_Fahrenheit", "degrees_Fahrenheit")
+DELTA_UNITS = ("delta_K", "delta_degC", "delta_degF", "ΔK", "Δ°C", "Δ°F")
 
 
 class InvalidGrid(ValueError):
@@ -27,6 +36,20 @@ class InvalidGrid(ValueError):
 def require(ok, reason):
     if not ok:
         raise InvalidGrid(reason)
+
+
+def temperature_floor(variable, unit):
+    """Use the same explicit temperature names as ResearchStudy, without converting the grid."""
+    match = TEMPERATURE.fullmatch(variable.lower().replace("-", "_"))
+    if not match:
+        # An opaque label, even "bias" alone, cannot establish a signed Kelvin difference.
+        return 0 if unit in KELVIN else None
+    prefix, suffix = match.groups()
+    if prefix or suffix:
+        require(unit in KELVIN + CELSIUS + FAHRENHEIT + DELTA_UNITS, "variable-unit")
+        return 0 if not prefix and suffix in ("range", "standard_deviation") else None
+    require(unit in KELVIN + CELSIUS + FAHRENHEIT, "variable-unit")
+    return 0 if unit in KELVIN else -273.15 if unit in CELSIUS else -459.67
 
 
 def timestamp(value):
@@ -40,7 +63,8 @@ def inputs(sample, spec):
     required = {"version", "standardName", "unit", "validTime", *MEASURED}
     require(isinstance(spec, dict) and required <= spec.keys() <= required | {"decision", "area", "weighting"} and
             type(spec["version"]) is int and spec["version"] == 1, "grid-recipe")
-    require(NAME.fullmatch(spec["standardName"]) and re.fullmatch(r"[a-zA-Z0-9%°/+.^* _-]{1,64}", spec["unit"]) and
+    require(NAME.fullmatch(spec["standardName"]) and
+            (re.fullmatch(r"[a-zA-Z0-9%°/+.^* _-]{1,64}", spec["unit"]) or spec["unit"] in ("℃", *DELTA_UNITS)) and
             spec["unit"].strip() == spec["unit"], "variable-unit")
     timestamp(spec["validTime"])
     if "decision" in spec:
@@ -455,6 +479,8 @@ def benchmark_weights(field, np, info):
 
 def blocks(arrays, limits, tick, np, info):
     field = arrays["reference"]
+    # All three standard names and units have already been matched exactly.
+    minimum = temperature_floor(field.attrs["standard_name"], field.attrs["units"])
     ny, nx = field.sizes["latitude"], field.sizes["longitude"]
     area = arrays.get("area")
     if area is None:
@@ -486,6 +512,8 @@ def blocks(arrays, limits, tick, np, info):
             for role in MEASURED:
                 values = chunks[role]
                 require(not np.isinf(values).any() and np.all(np.isnan(values) | (np.abs(values.astype("float64", copy=False)) < 1e12)), "measurement")
+                if minimum is not None:
+                    require(not np.any(values < minimum), "variable-unit")
                 chunks[role] = values.ravel()
             yield zip(*(chunks[key] for key in MEASURED), chunks["area"].ravel())
 
@@ -498,7 +526,7 @@ def add(totals, a, b, weight):
     totals[5] += b * b * weight
 
 
-def accumulate(arrays, limits, tick, np, unit, replay, info):
+def accumulate(arrays, limits, tick, np, replay, info):
     area = arrays.get("area")
     factor = 10**15 if area is None else (10**12 if area.attrs["units"].startswith("km") else 10**6)
     total_area = 0
@@ -509,8 +537,6 @@ def accumulate(arrays, limits, tick, np, unit, replay, info):
             weight = int((Decimal(str(size)) * factor).to_integral_value(ROUND_HALF_EVEN))
             require(0 < weight <= 10**23, "cell-area")
             total_area += weight
-            if unit == "K":
-                require(not any(v < 0 for v in (ref, base, cand)), "variable-unit")
             if any(math.isnan(v) for v in (ref, base, cand)):
                 equal[1] += 1
                 continue
@@ -552,7 +578,7 @@ def evaluate(spec, sources, tick, replay):
                 info["forecastReferenceTime"] = origin
             if "decision" in spec:
                 info["decision"] = spec["decision"]
-            return info, *accumulate(arrays, limits, tick, np, spec["unit"], replay, info)
+            return info, *accumulate(arrays, limits, tick, np, replay, info)
     except ImportError as error:
         raise InvalidGrid("netcdf-backend-unavailable") from error
     except (IndexError, RuntimeError, AssertionError, AttributeError) as error:

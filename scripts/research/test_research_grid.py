@@ -83,6 +83,54 @@ class GridTest(unittest.TestCase):
             ds[key] = (ds[dim].dims + ("vertices",), values, attrs)
         self.edit(role, attach)
 
+    def temperature_grid(self, variable, unit, first):
+        self.receipt = self.root / f"{variable}-{unit}.json"
+        self.spec.update(standardName=variable, unit=unit)
+        self.write("reference", [[first, 0], [1, 2]], variable=variable, unit=unit)
+        self.write("baseline", [[1, 2], [3, 4]], variable=variable, unit=unit)
+        self.write("candidate", [[first, 0], [3, 4]], variable=variable, unit=unit)
+        self.save()
+
+    def test_signed_temperature_differences_score_in_native_units_and_replay(self):
+        for variable, unit in (("air_temperature_anomaly", "K"), ("temperature_bias", "K"),
+                               ("change_in_air_temperature", "K"), ("sea_surface_temperature_difference", "degC"),
+                               ("delta_temperature", "delta_K"), ("soil_temperature_error", "delta_degF"),
+                               ("surface_air_temperature_increment", "Δ°C")):
+            with self.subTest(variable=variable, unit=unit):
+                self.temperature_grid(variable, unit, -2)
+                receipt = self.run_worker()
+                result = receipt["result"]
+                self.assertEqual((result["status"], result["unit"]), ("complete", unit))
+                self.assertEqual(result["grid"]["standardName"], variable)
+                self.assertEqual(result["overall"]["baselineMae"], "2.25")
+                self.assertEqual(result["grid"]["byArea"]["candidateMae"], "1.8")
+                with patch.object(compute.grid_worker(), "BLOCK_CELLS", 1):
+                    self.assertEqual(receipt, self.run_worker(True))
+
+    def test_temperature_absolute_zero_is_inclusive_in_each_scale(self):
+        for unit, zero in (("K", 0), ("degree_Celsius", -273.15), ("℃", -273.15), ("degF", -459.67)):
+            with self.subTest(unit=unit):
+                self.temperature_grid("air_temperature", unit, zero)
+                self.assertEqual(self.run_worker()["result"]["overall"]["count"], 4)
+                self.receipt.unlink()
+                self.write("baseline", [[1, 2], [3, zero - 1e-7]], unit=unit)
+                with self.assertRaisesRegex(compute.Rejected, "variable-unit"):
+                    self.run_worker()
+                self.assertFalse(self.receipt.exists())
+
+    def test_temperature_negative_kelvin_needs_an_explicit_signed_quantity_and_valid_unit(self):
+        for variable, unit, value in (
+            ("air_temperature", "Kelvin", -1), ("soil_temperature", "kelvin", -1),
+            ("temperature_range", "K", -1), ("air_temperature_standard_deviation", "K", -1),
+            ("anomaly", "K", -1), ("temperature_bias_adjusted", "K", -1), ("pressure_bias", "K", -1),
+            ("air_temperature", "delta_K", 1), ("sea_surface_temperature_anomaly", "hPa", 1),
+        ):
+            with self.subTest(variable=variable, unit=unit):
+                self.temperature_grid(variable, unit, value)
+                with self.assertRaisesRegex(compute.Rejected, "variable-unit"):
+                    self.run_worker()
+                self.assertFalse(self.receipt.exists())
+
     def test_declared_range_masks_common_rows_and_keeps_inclusive_endpoints(self):
         self.write("candidate", [[290, 291], [999, 289]])
         self.edit("candidate", lambda ds: ds.field.attrs.update(valid_range=[290., 291.]))
