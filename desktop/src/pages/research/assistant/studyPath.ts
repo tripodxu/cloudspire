@@ -83,7 +83,7 @@ type Selection = { table: Table; conditions: string; rows: RowCounts; statistics
 type Decision = { verdict: Verdict; method?: TranslationKey; selection?: RowCounts; links?: StudyLink[] }
 type Calculation = { objective?: string | null; column?: string; selection?: Selection; hash?: string | null }
 type TrialNotice = { key: TranslationKey; budget?: { repairs: number; remaining: number } }
-type TrialFailure = {
+export type TrialFailure = {
   state: 'failed' | 'mismatch'
   step: z.infer<typeof trialRequest>['step']
   source: string

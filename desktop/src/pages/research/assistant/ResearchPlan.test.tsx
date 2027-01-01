@@ -97,7 +97,11 @@ it('opens a reviewed result at the original read only on demand and closes it af
   expect(document.body).not.toHaveTextContent('fog,7')
   fireEvent.click(screen.getByRole('button', { name: /复核支持.*查看依据/ }))
   const dialog = await screen.findByRole('dialog')
-  expect(await within(dialog).findByText(/fog,7/)).toBeInTheDocument()
+  expect(await within(dialog).findByRole('cell', { name: 'fog' })).toBeInTheDocument()
+  expect(within(dialog).getByTitle('mean')).toHaveTextContent('均值')
+  expect(within(dialog).getByRole('columnheader', { name: 'wind' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('rowheader', { name: '1' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('cell', { name: '7' })).toBeInTheDocument()
   expect(dialog).not.toHaveTextContent(/private|\.csv|reminder/i)
   view.rerender(show([...notes, ...pair('change', { action: 'inspect' },
     { action: 'inspect', status: 'working', recheck: { objectives: ['t'] } })]))

@@ -31,6 +31,17 @@ it('matches the original numbered read, never a path, instruction or similarly n
     [user, ...pair('r', table), ...pair('r2', 'unrelated bytes', 'Write')],
   ]) expect(await reopenStudySource(rows, 'turn', loc)).toBeUndefined()
 })
+it('binds the selected data row numbers to this version of the original table', async () => {
+  const rows = [1, 2]
+  const anchor = (ids: number[]) => hash([hash(['research-anchor-v1', 'Read', 'r']), hash(table), ids]).slice(0, 24)
+  const location = { role: 'read' as const, rows, anchor: anchor(rows) }
+  const source = (value: typeof location) => reopenStudySource([user, ...read], 'turn', value)
+  expect((await source(location))?.text).toBe(table)
+  expect(await source({ ...location, rows: [1] })).toBeUndefined()
+  expect(await source({ ...location, rows: [3], anchor: anchor([3]) })).toBeUndefined()
+  expect(await reopenStudySource([user, ...read, ...pair('next', table.replace('41', '4'))], 'turn', location)).toBeUndefined()
+})
+
 it('validates the visible output or code for the requested role and rejects hidden failures', async () => {
   const text = 'case=2\nscore=8'
   const output = { role: 'output' as const, anchor: key('o', text, 'TaskOutput') }

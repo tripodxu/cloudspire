@@ -4,13 +4,25 @@ import { Modal } from '@/components/ui/Modal'
 import type { UIMessage } from '@/types/chat'
 import { useResearchLanguage, useResearchTranslation, type TreeTranslator } from '../tree/treeLanguage'
 import { studyPages, type StudyPage } from './studyPages'
-import type { StudyLink, StudyPath } from './studyPath'
+import type { StudyLink, TrialFailure } from './studyPath'
 import { reopenStudySource, type StudyLocation, type VisibleSource } from './studySource'
 
 type Reader = { turn: string; messages: readonly UIMessage[]; t: TreeTranslator }
-type Failures = NonNullable<StudyPath['failures']> extends Map<string, infer Items> ? Items : never
 const button = 'inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[var(--color-surface-hover)] disabled:opacity-40'
 const pageSize = 12
+const emphasis = 'border-s-2 border-[var(--color-primary)] bg-[var(--color-primary)]/10 font-semibold'
+const muted = 'border-s-2 border-transparent'
+
+// Use the same unquoted, one-record-per-line convention as ResearchStudy.
+// Never coerce identifiers, guess missing cells, or drop rows from the numbering.
+function delimiter(lines: string[]) {
+  const header = lines[0] ?? ''
+  const sep = header.includes('\t') ? '\t' : ','
+  const fields = header.split(sep).map(cell => cell.trim())
+  if (fields.length < 2 || fields.length > 32 || fields.includes('') ||
+      new Set(fields).size !== fields.length || lines.length < 2) return
+  if (lines.every(line => !line.includes('"') && line.split(sep).length === fields.length)) return sep
+}
 
 function Position({ link, location, t }: { link: StudyLink; location?: StudyLocation; t: TreeTranslator }) {
   const code = location?.role === 'program'
@@ -32,10 +44,12 @@ function Passage({ link, location, data, t }: {
   const row = location.row ?? link.row
   const start = code ? link.definition?.line : link.line ?? link.outputLine ?? (row && row + 1)
   const end = (code ? link.definition?.endLine : link.endLine) ?? start
-  const lines = data.text.split(/\r?\n/)
   const indexed = !!row || !!location.rows || (link.via === 'calculation' && !code && location.role !== 'output')
-  const index = location.rows?.[0] ?? Math.max(0, (start ?? 1) - 1)
-  const [offset, setOffset] = useState(() => Math.max(0, Math.min(index - 2, lines.length - pageSize)))
+  const lines = (indexed ? data.text.replace(/\r?\n$/, '') : data.text).split(/\r?\n/)
+  const sep = indexed ? delimiter(lines) : undefined
+  const count = lines.length - (sep ? 1 : 0)
+  const index = (location.rows?.[0] ?? (start ?? 1) - 1) - (sep ? 1 : 0)
+  const [offset, setOffset] = useState(() => Math.max(0, Math.min(index - 2, count - pageSize)))
   const slice = link.via === 'excerpt' && link.start !== undefined && link.end !== undefined
     ? data.text.slice(link.start, link.end) : undefined
   if ((end && end > lines.length) || (link.end && link.end > data.text.length)) return <p>{t('research.proof.unavailable')}</p>
@@ -46,26 +60,45 @@ function Passage({ link, location, data, t }: {
       <code title={data.version} className="select-all">SHA-256 {data.version.slice(0, 12)}</code>
       <span className="tabular-nums"><Position t={t} link={link} location={location} /></span>
     </div>
-    <div className="max-h-[36vh] select-text overflow-auto rounded-[var(--radius-md)] bg-[var(--color-bg)] p-3 font-mono text-xs leading-5" dir="ltr">
-      {slice !== undefined ? <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">{slice}</pre> : <>
+    <div className="max-h-[36vh] select-text overflow-auto rounded-[var(--radius-md)] bg-[var(--color-background)] p-2 font-mono text-xs leading-5" dir="ltr">
+      {slice !== undefined ? <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">{slice}</pre> : sep ? (
+        <table className="w-full border-collapse whitespace-pre text-left tabular-nums" aria-label={t('research.proof.source')}>
+          <thead className="sticky top-0 bg-[var(--color-surface-hover)]">
+            <tr>
+              <th scope="col" className="px-2 py-1 text-right">#</th>
+              {lines[0]!.split(sep).map((field, i) => <th key={i} scope="col" className="px-2 py-1 font-medium">{field}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {lines.slice(offset + 1, offset + pageSize + 1).map((line, i) => {
+              const number = offset + i + 1
+              const selected = location.rows?.includes(number) || number === row
+              return <tr key={number} data-selected-row={selected ? number : undefined} className={selected ? emphasis : muted}>
+                <th scope="row" className="px-2 text-right font-normal text-[var(--color-text-secondary)]">{number}</th>
+                {line.split(sep).map((value, j) => <td key={j} className="px-2 py-0.5"><bdi>{value}</bdi></td>)}
+              </tr>
+            })}
+          </tbody>
+        </table>
+      ) : <>
         {indexed && offset > 0 && <div className="mb-1 whitespace-pre border-b border-[var(--color-border)]">{lines[0]}</div>}
         {lines.slice(offset, offset + pageSize).map((line, i) => {
           const number = offset + i + 1
           const highlighted = location.rows?.includes(number - 1) || (!!start && number >= start && number <= (end ?? start))
           return <div key={number} data-selected-row={indexed && highlighted ? number - 1 : undefined}
-            className={highlighted ? 'w-fit min-w-full border-s-2 border-[var(--color-accent)] bg-[var(--color-accent)]/10 font-semibold' : 'border-s-2 border-transparent'}>
+            className={highlighted ? 'w-fit min-w-full ' + emphasis : muted}>
             <span className="me-3 inline-block min-w-6 select-none text-right tabular-nums opacity-55">{indexed ? number === 1 ? '·' : number - 1 : number}</span>
             <bdi className="whitespace-pre">{line}</bdi>
           </div>
         })}
       </>}
     </div>
-    {slice === undefined && lines.length > pageSize &&
+    {slice === undefined && count > pageSize &&
       <div className="flex items-center justify-end gap-1 text-xs tabular-nums">
         <button type="button" className={button} disabled={!offset} aria-label={t('research.proof.previous')}
           onClick={() => setOffset(Math.max(0, offset - pageSize))}><ChevronLeft size={15} /></button>
-        {offset + 1}–{Math.min(offset + pageSize, lines.length)} / {lines.length}
-        <button type="button" className={button} disabled={offset + pageSize >= lines.length} aria-label={t('research.proof.next')}
+        {offset + 1}–{Math.min(offset + pageSize, count)} / {count}
+        <button type="button" className={button} disabled={offset + pageSize >= count} aria-label={t('research.proof.next')}
           onClick={() => setOffset(offset + pageSize)}><ChevronRight size={15} /></button>
       </div>}
   </div>
@@ -86,6 +119,28 @@ function Source({ messages, turn, t, link, location }: Reader & { link: StudyLin
     : <p>{t('research.proof.unavailable')} <Position t={t} link={link} location={location} /></p>
 }
 
+function Metric({ link, t }: { link: StudyLink; t: TreeTranslator }) {
+  const { metric, value } = link
+  if (!metric) return null
+  if (link.via === 'calculation') {
+    if (metric === 'change.delta' && value !== undefined) {
+      return <strong title={metric}>{t('research.assistant.tableChange', { delta: String(value) })}</strong>
+    }
+    let label: string | undefined
+    if (['minimum', 'maximum', 'mean', 'sum', 'valid', 'mseSkill'].includes(metric)) {
+      label = t(`research.proof.metric.${metric}`)
+    }
+    const pair = /^(paired|baseline)\.(mae|rmse|biasCompareMinusColumn)$/.exec(metric)
+    if (pair) {
+      const group = t(pair[1] === 'paired' ? 'research.proof.metric.candidate' : 'research.proof.metric.baseline')
+      const name = pair[2] === 'biasCompareMinusColumn' ? t('research.proof.metric.difference') : pair[2]!.toUpperCase()
+      label = group + ' · ' + name
+    }
+    if (label) return <><span title={metric}>{label}</span><strong>{value}</strong></>
+  }
+  return <><code>{metric}</code><strong>{value}</strong></>
+}
+
 function Proofs({ links, ...reader }: Reader & { links: StudyLink[] }) {
   const { t } = reader
   const [active, setActive] = useState(0)
@@ -103,7 +158,7 @@ function Proofs({ links, ...reader }: Reader & { links: StudyLink[] }) {
         </button>)}
     </div>
     {link.metric && <p className="flex flex-wrap gap-2 text-sm tabular-nums">
-      {t(`research.proof.${link.via}`)} <code>{link.metric}</code> <strong>{link.value}</strong> {link.utc}
+      {t(`research.proof.${link.via}`)} <Metric link={link} t={t} /> {link.utc}
     </p>}
     {location
       ? <Source {...reader} key={location.anchor} link={link} location={location} />
@@ -112,7 +167,7 @@ function Proofs({ links, ...reader }: Reader & { links: StudyLink[] }) {
 }
 
 export function StudyEvidence({ label, question, links, failures, children, ...reader }: Reader & {
-  label?: string; question: string; links?: StudyLink[]; failures?: Failures; children?: ReactNode
+  label?: string; question: string; links?: StudyLink[]; failures?: TrialFailure[]; children?: ReactNode
 }) {
   const [open, setOpen] = useState(false)
   const { t } = reader

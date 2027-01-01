@@ -77,7 +77,7 @@ const shot = (name: string) => step('screenshot', join(out, name + '.png'))
 async function wait(condition: string, coldStart = false) {
   const args = ['wait', '--fn', condition]
   if (!assistantOnly && !questionOnly && !folderOnly && !memoryOnly && !treeOnly) return step(...args)
-  // Only the initial Vite transform may need a second timeout window. The
+  // Initial Vite transformation and cold CLI startup may take a second window. The
   // Windows daemon can also drop a read reply. Never replay a mutation.
   const result = await runStep(args, true)
   if (result.exitCode === 0) return result
@@ -640,7 +640,7 @@ async function assistantQuestionOnly() {
   await shot('question-planning')
   await wait([goal.question, goal.alternative, goal.test, '仅有计划', '已收到 1 条研究回执']
     .map(text => contains(plan, text)).join(' && ') + ' && ' + contains(status, '公开文献 ' + publicCount) +
-    ' && ' + contains(status, '公开仓库 ' + publicCount) + ' && !' + contains(status, '检索中…'))
+    ' && ' + contains(status, '公开仓库 ' + publicCount) + ' && !' + contains(status, '检索中…'), true)
   await wait(shortcuts + ' && ' + composer + ' && ' + toggle + '.checked')
   await observe('question and automatic sources', active, 0, 'offline')
   await shot('question-receipt')
@@ -655,6 +655,25 @@ async function assistantQuestionOnly() {
     await observe('one local calculation, inconclusive review, no imports', active, 0, 'offline')
     await shot(selection ? 'question-selection' : 'question-calculation')
     await step('eval', 'window.checkFixtureAnswer()')
+    if (selection) {
+      const open = plan + ' ol li button[aria-haspopup="dialog"]'
+      const data = '[role="dialog"] [data-testid="study-source"]'
+      await wait(all(open) + '.length===1 && !' + one(data))
+      await step('eval', '(() => { const el=' + one(open) + '; const r=el.getBoundingClientRect(); ' +
+        'const hit = document.elementFromPoint(r.left+r.width/2, r.top+r.height/2); ' +
+        'if (!el.contains(hit)) throw Error("Evidence control is occluded by " + hit?.tagName) })()')
+      await step('click', open)
+      await wait(contains('[role="dialog"]', '查看依据'))
+      await wait(contains(dialog + ' strong[title="change.delta"]', '终值 − 初值 = 4.5'))
+      const records = all(data + ' table tr') + '.map(tr=>Array.from(tr.cells).slice(1).map(cell=>cell.textContent).join(","))'
+      await wait(records + '[0]==="station_id,level,fixture_utc,fixture_temp_c" && ' +
+        records + '.includes("007,0850,2024-03-10T02:00Z,21.625") && ' + contains(data, 'SHA-256') +
+        ' && !' + contains(plan, 'fixture_temp_c') + ' && !' + contains(data, 'synthetic-atmosphere.csv'))
+      await wait(all(data + ' [data-selected-row]') + '.map(el=>el.getAttribute("data-selected-row")).join(",")==="1,4,7"')
+      await shot('question-verified-source')
+      await step('press', 'Escape')
+      await wait('!' + one(data) + ' && ' + contains(plan + ' ol li', selection.fixture.label))
+    }
     return
   }
   if (blockedOnly) {
