@@ -1,13 +1,12 @@
 import { expect, test } from 'bun:test'
 import { withResearchGuidance } from '../../shared/researchRequest.js'
-import type { Message } from '../../types/message.js'
 import { runStudyAction, studyInput } from './study.js'
 import { withStudyPlanning } from './progress.js'
 
 function request(text: string, extra?: string) {
   const initial = withResearchGuidance(text)
   const content = extra ? [initial, extra].map(text => ({ type: 'text', text })) : initial
-  return [{ type: 'user', uuid: 'request', message: { content } }] as Message[]
+  return [{ type: 'user', uuid: 'request', message: { content } }]
 }
 const plan = (purpose: string) => studyInput.parse({ action: 'plan', purpose,
   objectives: [{ id: 'o1', question: 'Does the effect persist?', alternative: 'A sampling change', test: 'Hold out a season.' }] })
@@ -95,7 +94,7 @@ test('advice, code, staged approval and later restrictions keep the user in cont
     request('请提炼这篇文献是怎样用数据检验影响的。'),
     request('Explain the word “calculate” in this data dictionary.'),
     request('Show me an example that would calculate bias from these data.'),
-    [{ type: 'user', uuid: 'plain', message: { content: '用这份数据计算年均值。' } }] as Message[],
+    [{ type: 'user', uuid: 'plain', message: { content: '用这份数据计算年均值。' } }],
   ]) {
     expect(JSON.stringify(withStudyPlanning(rows, 8).at(-1))).not.toContain('purpose=analysis')
     expect(runStudyAction(plan('design'), rows).status).toBe('planned')

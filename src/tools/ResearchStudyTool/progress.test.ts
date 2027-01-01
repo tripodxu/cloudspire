@@ -1,12 +1,11 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
-import { collectStudyReceipts } from './receipts.js'
+import { collectStudyReceipts, type StudyRow as Message } from './receipts.js'
 import { runStudyAction, studyInput } from './study.js'
 import { stageSection } from './sections.js'
 import { studyHandoff, studyRestart } from './reportNotes.js'
 import { interruptedStudyReport } from './reviewBrief.js'
-import type { AssistantMessage, Message } from '../../types/message.js'
 import { withResearchGuidance, withResearchIndex } from '../../shared/researchRequest.js'
 import type { ResearchIndex } from '../../shared/researchIndex.js'
 import { reviewedReportReady, studyBudget, studyDeliveryFailure, studyExecutionCheck, withStudyCutoff, withStudyPlanning, withStudyReminder } from './progress.js'
@@ -43,6 +42,9 @@ test('a single table feasibility check requires an intact empirical turn, spare 
     }))
   const history = [empirical, ...planned, ...original(source)] as Message[]
   const id = collectStudyReceipts(history).receipts[0]!.id
+  const missingAttachment = [...history, { type: 'attachment', uuid: 'unreadable' }]
+  expect(studyExecutionCheck(missingAttachment, 6)).toBeUndefined()
+  expect(studyExecutionCheck(history, 6)?.turnStatus(missingAttachment)).toBe('missing')
   const series = original('utc,wind\n2020-01-01T12:00Z,4\n2020-01-01T13:00Z,7', 'series', 'winds.csv')
   expect(studyExecutionCheck([empirical, ...planned, ...series] as Message[], 6)).toBeDefined()
   const extra = ['p1', 'p2', 'p3'].flatMap(name => original(source, name, name))
@@ -105,7 +107,7 @@ const filePlan = [user, ...pair('project', 'ResearchStudy', {
 function note(rows: Message[], remaining: number, available = fileTools, retry = false) {
   const next = withStudyReminder(rows, available, undefined, remaining, retry)
   const last = next.at(-1)
-  return next === rows || last?.type !== 'user' ? '' : JSON.stringify(last.message.content)
+  return next === rows || last?.type !== 'user' ? '' : JSON.stringify(last.message?.content)
 }
 function denied(id: string, tool: string, input: object) {
   const [call, result] = pair(id, tool, input, 'private refusal')
@@ -114,7 +116,22 @@ function denied(id: string, tool: string, input: object) {
 }
 
 const cutoffError = { type: 'assistant', isApiErrorMessage: true, uuid: 'limit', error: 'max_output_tokens',
-  apiError: 'max_output_tokens', message: { content: [{ type: 'text', text: 'API Error: limit' }] } } as unknown as AssistantMessage
+  apiError: 'max_output_tokens', message: { content: [{ type: 'text', text: 'API Error: limit' }] } }
+
+test('a cutoff preserves missing or malformed error content and never rewrites a tool result', () => {
+  const failure = { type: 'assistant', uuid: 'limit', isApiErrorMessage: true, apiError: 'max_output_tokens' }
+  const text = { type: 'text', text: 'API Error: limit' }
+  const tool = { type: 'tool_result', tool_use_id: 'read', content: 'private raw data' }
+  const cases = [
+    failure, { ...failure, message: { content: undefined } },
+    { ...failure, type: 'user', message: { content: [text] } },
+    ...[null, [], [null], [tool], [text, tool], [{ type: 'text' }], [{ type: 'text', text: 15 }],
+      { 0: text, length: 1 }].map(content => ({ ...failure, message: { content } })),
+  ]
+  const before = structuredClone(cases)
+  for (const error of cases) expect(withStudyCutoff(error, active)).toBe(error)
+  expect(cases).toEqual(before)
+})
 
 test('a capped delivery preserves the API failure and reports only verified progress, never the answer or plan text', () => {
   const error = cutoffError
@@ -480,7 +497,7 @@ test('an interrupted literature turn can attempt a bounded review without replay
   const prompt = (rows: Message[], remaining = 4, retry = false, recovering = true, content = studyRestart) => {
     const input = [...rows, { ...user, uuid: 'recovery', isMeta: true, message: { content } }] as Message[]
     const result = withStudyReminder(input, tools, undefined, remaining, retry, false, recovering)
-    return result === input ? '' : JSON.stringify(result.at(-1)?.message.content)
+    return result === input ? '' : JSON.stringify(result.at(-1)?.message?.content)
   }
   const recovery = prompt(reading)
   expect(recovery).toContain('one compact literature review')

@@ -1,8 +1,7 @@
-import type { Message } from '../../types/message.js'
 import { isRecallPrompt, parts } from '../../services/research/context/history.js'
 import { normalizeArxiv, normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
 import { authorYearCitation, narrativeCitation, reportingCitation } from '../../shared/researchProse.js'
-import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
+import { collectStudyReceipts, STUDY_TOOL_NAME, type StudyRow } from './receipts.js'
 import { libraryPapers } from './libraryPublications.js'
 import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
 import { authorLists, bylineMatch, printedAuthors } from './authors.js'
@@ -785,14 +784,14 @@ export function checkReportCitations(
   return true
 }
 
-export function libraryPublicationFilter(rows: readonly Message[], agentId?: string) {
+export function libraryPublicationFilter(rows: readonly StudyRow[], agentId?: string) {
   if (agentId) return
   const papers = libraryPapers(collectStudyReceipts(rows))
   return (text: string) => display(text, papers, { literature: true })
 }
 
 /** Construct once per visible main-turn request. No reader, model or mutable session state. */
-export function studyPublicationFilter(rows: readonly Message[], agentId?: string) {
+export function studyPublicationFilter(rows: readonly StudyRow[], agentId?: string) {
   if (agentId) return
   const index = rows.findLastIndex(isRecallPrompt)
   if (index < 0 || rows.length - index > 4096) return

@@ -1,7 +1,6 @@
 import { z } from 'zod/v4'
 import { reviewCitationAdvice } from '../../shared/researchProse.js'
 import { analysisGoal, requestsAnalysis } from '../../shared/analysisRequest.js'
-import type { Message } from '../../types/message.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
 import { checkRawScores, mixedErrorMeasures, pairReviewRelativeTolerance } from './pairReview.js'
@@ -9,7 +8,7 @@ import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
 import { joinForecasts } from './forecastJoin.js'
 import { compareMeasurements, measurementConflict, measurementSpec, type MeasuredTable } from './measurements.js'
 import { forecastTableTiming, gridWindow, measurementKeyIssue } from './measurementKeys.js'
-import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
+import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME, type StudyRow } from './receipts.js'
 import { locateReview } from './reviewLocations.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
@@ -1043,7 +1042,7 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
       'Report supported, contradicted and unresolved findings separately with source locations, assumptions and reproducible steps. Receipt checks do not establish scientific truth.' }
 }
 
-export function runStudyAction(input: StudyAction, messages: readonly Message[], agentId?: string): Record<string, unknown> {
+export function runStudyAction(input: StudyAction, messages: readonly StudyRow[], agentId?: string): Record<string, unknown> {
   const focus = input.action === 'inspect' ? input.source : undefined
   const screen = input.action === 'review' || (input.action === 'inspect' && !input.offset && !focus)
   const history = collectStudyReceipts(messages, agentId, screen)

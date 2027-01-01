@@ -1,12 +1,12 @@
+import type { BetaTextBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import { fingerprint, isRecallPrompt, parts } from '../../services/research/context/history.js'
 import { lineRange, replayLatestReview, reviewLabels } from './reviewBrief.js'
 import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../shared/researchRequest.js'
 import { researchLanguage, researchLanguageInstruction } from '../../shared/researchLanguage.js'
 import { reviewCounts } from '../../shared/researchReview.js'
-import type { AssistantMessage, Message } from '../../types/message.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { createUserMessage } from '../../utils/messages.js'
-import { affectedGoals, collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
+import { affectedGoals, collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME, type StudyRow } from './receipts.js'
 import { calculationReads, studySources, usableForCheck, type StudySource } from './sources.js'
 import { fileStep } from './fileStep.js'
 import { inspectTable, table } from './columns.js'
@@ -19,7 +19,7 @@ import { analysisGoal, requestsAnalysis } from '../../shared/analysisRequest.js'
 
 // Reconstruct only the current review. A missing result, conflicting
 // verdict or later failed review invalidates its counts.
-function reviewProgress(rows: readonly Message[], history = collectStudyReceipts(rows)) {
+function reviewProgress(rows: readonly StudyRow[], history = collectStudyReceipts(rows)) {
   const plan = history.available && history.checkpoints.find(verifiedStudyPlan)
   if (!plan) return
   const ids = (plan.result as { objectives: string[] }).objectives
@@ -37,7 +37,7 @@ function reviewProgress(rows: readonly Message[], history = collectStudyReceipts
 
 // A reasoning-only length stop has no user-visible sentence to continue.
 // Leave tool recovery, pending files and fresh evidence to the normal loop.
-export function reviewedReportReady(rows: readonly Message[]) {
+export function reviewedReportReady(rows: readonly StudyRow[]) {
   return reportReady(reviewProgress(rows))
 }
 
@@ -52,7 +52,7 @@ function reportReady(result: ReturnType<typeof reviewProgress>) {
 // tool-free final request only, leave out an isolated rejected pair when a
 // complete later review has replaced it. The transcript, original sources,
 // accepted results, mixed tool batches and repair ancestry stay intact.
-function finalReportRows(rows: Message[], history: ReturnType<typeof collectStudyReceipts>) {
+function finalReportRows(rows: StudyRow[], history: ReturnType<typeof collectStudyReceipts>) {
   const result = reviewProgress(rows, history)
   if (!result?.review || !reportReady(result)) return rows
   const { plan, review } = result
@@ -92,7 +92,7 @@ function interruptedStudy(text: string, goals: number, history: ReturnType<typeo
 
 // Only a terminal error can use this projection. Never run it while building
 // a prompt or deciding whether to recover. The review can span a repair.
-function literatureProgress(rows: readonly Message[], result: NonNullable<ReturnType<typeof reviewProgress>>, text: string) {
+function literatureProgress(rows: readonly StudyRow[], result: NonNullable<ReturnType<typeof reviewProgress>>, text: string) {
   const { plan, history, review, ids } = result
   if (!review || !reportReady(result) || (plan.input as { purpose?: string }).purpose !== 'literature') return
   // Replay a single bounded literature review, never a numerical analysis,
@@ -131,12 +131,19 @@ function literatureProgress(rows: readonly Message[], result: NonNullable<Return
   if (located) return lines.join('\n')
 }
 
+function errorText(value: unknown): value is Pick<BetaTextBlock, 'type' | 'text'> {
+  return !!value && typeof value === 'object' && !Array.isArray(value) &&
+    'type' in value && value.type === 'text' && 'text' in value && typeof value.text === 'string'
+}
+
 // Keep the upstream error and terminal state. Never replay prose from a
 // truncated response or copy free text from plans, sources or assessments.
-export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[]): AssistantMessage {
-  const block = error.message.content[0]
-  if (!error.isApiErrorMessage || error.apiError !== 'max_output_tokens' ||
-      error.message.content.length !== 1 || block?.type !== 'text') return error
+export function withStudyCutoff<T extends StudyRow & { apiError?: unknown }>(error: T, rows: readonly StudyRow[]) {
+  if (error.type !== 'assistant' || error.isApiErrorMessage !== true || error.apiError !== 'max_output_tokens') return error
+  const content = error.message?.content
+  if (!Array.isArray(content) || content.length !== 1) return error
+  const block: unknown = content[0]
+  if (!errorText(block)) return error
   const result = reviewProgress(rows)
   if (!result) return error
   const { ids, unresolved } = result
@@ -161,7 +168,7 @@ export function withStudyCutoff(error: AssistantMessage, rows: readonly Message[
   }] } }
 }
 
-export function emptyStudyResponse(rows: readonly Message[]) {
+export function emptyStudyResponse(rows: readonly StudyRow[]) {
   const user = rows.findLast(isRecallPrompt)
   const text = user ? parts(user).find(block => block.type === 'text')?.text ?? '' : ''
   if (/[ぁ-ヿ]/u.test(text)) return 'モデルから調査報告の本文が返されませんでした。'
@@ -171,7 +178,7 @@ export function emptyStudyResponse(rows: readonly Message[]) {
   return 'The model returned no visible research report.'
 }
 
-export function studyDeliveryFailure(rows: readonly Message[], discardedWrite = false) {
+export function studyDeliveryFailure(rows: readonly StudyRow[], discardedWrite = false) {
   const user = rows.findLast(isRecallPrompt)
   const text = user ? parts(user).find(block => block.type === 'text')?.text ?? '' : ''
   if (discardedWrite) {
@@ -198,7 +205,7 @@ export function studyBudget(maxTurns: number | undefined) {
   }
 }
 
-function hasStudyCall(rows: Message[]) {
+function hasStudyCall(rows: StudyRow[]) {
   for (let i = rows.length - 1; i >= 0 && rows.length - i <= 4096; i--) {
     const row = rows[i]!
     if (isRecallPrompt(row)) return false
@@ -209,7 +216,7 @@ function hasStudyCall(rows: Message[]) {
 
 // Only nudge at a transition. Provider-only reminders are never persisted,
 // so infer progress from this turn's messages, including parallel results.
-function latestStep(rows: Message[], index: number) {
+function latestStep(rows: StudyRow[], index: number) {
   const step = rows[index]
   if (!step || step.type !== 'user') return false
   for (let i = index + 1; i < rows.length; i++) {
@@ -260,15 +267,15 @@ function measuredTable(source: StudySource) {
   }
 }
 
-function queuedPrompt(row: Message) {
-  return row.type === 'attachment' && row.attachment.type === 'queued_command' &&
+function queuedPrompt(row: StudyRow) {
+  return row.type === 'attachment' && row.attachment?.type === 'queued_command' &&
     row.attachment.commandMode === 'prompt' && !row.attachment.isMeta &&
     (!row.attachment.origin || row.attachment.origin.kind === 'human')
 }
 
 type StudyHistory = ReturnType<typeof collectStudyReceipts>
 
-function pairedCalls(rows: Message[], history: StudyHistory) {
+function pairedCalls(rows: StudyRow[], history: StudyHistory) {
   // A failed or unpaired call, even one omitted by the receipt collector,
   // could represent a denial. Never open another attempt in that case.
   let calls = 0
@@ -285,7 +292,7 @@ function pairedCalls(rows: Message[], history: StudyHistory) {
 
 // A metadata comparison is not a trial. Only the immediate transition from
 // a successful, source-bound comparison may suggest analyzing that table.
-function checkedTable(rows: Message[], history: StudyHistory, sources: ReadonlyMap<string, StudySource>) {
+function checkedTable(rows: StudyRow[], history: StudyHistory, sources: ReadonlyMap<string, StudySource>) {
   const latest = history.checkpoints.at(-1)!
   if (!latestStep(rows, latest.index)) return
   const { studyInput, runStudyAction } = require('./study.js') as typeof import('./study.js')
@@ -308,7 +315,7 @@ function checkedTable(rows: Message[], history: StudyHistory, sources: ReadonlyM
 // A final answer can arrive before the first test. Allow one feasibility
 // check only with already-read original numbers. No new source or executable
 // is requested. Four slots cover this answer, a check, review and delivery.
-export function studyExecutionCheck(rows: Message[], remaining?: number, spare?: number) {
+export function studyExecutionCheck(rows: StudyRow[], remaining?: number, spare?: number) {
   if ((remaining !== undefined && remaining < 4) || (spare !== undefined && spare < 3) ||
       !requestsAnalysis(currentPrompt(rows))) return
   const history = collectStudyReceipts(rows)
@@ -345,13 +352,14 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
   const turn = rows.findLast(isRecallPrompt)?.uuid
   return {
     message: feasibilityNote(sources),
-    turnStatus(messages: readonly Message[]) {
+    turnStatus(messages: readonly StudyRow[]) {
       // A summary can remove the original task or expose an older prompt.
       // Only a later human request can start a different task.
       const start = messages.findLastIndex(row => row.uuid === turn && isRecallPrompt(row))
       if (!turn || start < 0) return 'missing'
       for (let i = start + 1; i < messages.length; i++) {
         const row = messages[i]!
+        if (row.type === 'attachment' && !row.attachment?.type) return 'missing'
         if ((isRecallPrompt(row) && row.uuid) || queuedPrompt(row)) return 'new'
       }
       return 'current'
@@ -368,7 +376,7 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
 
 // Only a replayed review can describe what was linked. Never put retrieved
 // language, proposed verdict prose or raw measurements into a system reminder.
-function empiricalHandoff(rows: Message[], history: ReturnType<typeof collectStudyReceipts>, prompt: string) {
+function empiricalHandoff(rows: StudyRow[], history: ReturnType<typeof collectStudyReceipts>, prompt: string) {
   if (!requestsAnalysis(prompt)) return
   const plan = history.checkpoints.find(verifiedStudyPlan)
   if (!plan || (plan.input as { purpose?: string }).purpose !== 'analysis') return
@@ -381,7 +389,7 @@ function empiricalHandoff(rows: Message[], history: ReturnType<typeof collectStu
 
 // Advisory only. It is deliberately separate from withStudyReminder:
 // starting an inventory cannot activate retries, delivery, or file tools.
-export function withStudyPlanning(rows: Message[], remaining?: number, recovering = false) {
+export function withStudyPlanning(rows: StudyRow[], remaining?: number, recovering = false) {
   if (remaining !== undefined && remaining < 2) return rows
   const prompt = currentPrompt(rows)
   if (!prompt || !currentResearchRequest(prompt)) return rows
@@ -461,7 +469,7 @@ function fewerReviewIssues({ checkpoints, receipts, reviewFailures }: ReturnType
 // call. Follow only receipts already linked by this review. The model gets
 // plan ordinals, never a filename, claim, objective name or tool payload.
 function changedReviewPositions(
-  rows: Message[], history: ReturnType<typeof collectStudyReceipts>, sources: ReturnType<typeof studySources>,
+  rows: StudyRow[], history: ReturnType<typeof collectStudyReceipts>, sources: ReturnType<typeof studySources>,
 ) {
   const result = reviewProgress(rows, history)
   if (!result?.review || result.unresolved === undefined) return []
@@ -484,7 +492,7 @@ function changedReviewPositions(
 // Per-request only. No additional model call, transcript entry, cost override
 // or prompt content from tools. A projected/revoked context must be left alone.
 export function withStudyReminder(
-  rows: Message[], tools: readonly { name: string }[], agentId?: string, remaining?: number,
+  rows: StudyRow[], tools: readonly { name: string }[], agentId?: string, remaining?: number,
   retryStudy = false, discardedWrite = false, recovering = false,
 ) {
   if (agentId || !tools.some(tool => tool.name === STUDY_TOOL_NAME) || !hasStudyCall(rows)) return rows

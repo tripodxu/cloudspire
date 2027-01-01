@@ -1,7 +1,6 @@
 import { fingerprint, isRecallPrompt, parts } from '../../services/research/context/history.js'
 import type { ReviewedAssessment } from './study.js'
-import type { Message } from '../../types/message.js'
-import { collectStudyReceipts } from './receipts.js'
+import { collectStudyReceipts, type StudyRow } from './receipts.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { paperFacts } from './paperScope.js'
 import { partialReportTitles } from './reportNotes.js'
@@ -12,7 +11,7 @@ type History = ReturnType<typeof collectStudyReceipts>
 
 // Only on a terminal response, never in the request loop. Recompute from the
 // original prefix. This is a pure review, with no provider, tool or file I/O.
-export function replayLatestReview(rows: readonly Message[], history: History, start: number) {
+export function replayLatestReview(rows: readonly StudyRow[], history: History, start: number) {
   if (!history.available || history.truncated || history.reviewPending !== undefined ||
       history.checkpoints.length > 32) return
   const check = history.checkpoints.findLast(row => row.index > start &&
@@ -210,7 +209,7 @@ function corrections(label: Labels, ids: string[], issues: { objective?: string,
   if (lines.size) return ['**' + label.revise + '**', ...lines].join('\n\n')
 }
 
-function checkedReport(rows: readonly Message[]) {
+function checkedReport(rows: readonly StudyRow[]) {
   const history = collectStudyReceipts(rows)
   const plan = history.available && history.checkpoints.find(verifiedStudyPlan)
   if (!plan || (plan.input as { purpose: string }).purpose === 'design') return
@@ -288,7 +287,7 @@ function checkedReport(rows: readonly Message[]) {
   return report.join('\n\n')
 }
 
-export function interruptedStudyReport(rows: readonly Message[]): string | undefined {
+export function interruptedStudyReport(rows: readonly StudyRow[]): string | undefined {
   try { return checkedReport(rows) } catch {
     // A malformed or unavailable receipt must never mask the terminal error.
     return undefined

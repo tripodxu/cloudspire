@@ -2060,6 +2060,7 @@ test('an endpoint ignoring a research delivery turn cannot launch another tool o
       }),
     }))
     expect(calls).toBe(2)
+    if (!('requests' in record)) throw Error('Missing study requests')
     expect(record.requests.at(-1)).toMatchObject({ forcedNoTools: true, finalReminder: true, toolCount: 0 })
     expect(record.evidence).toMatchObject({ filesCreated: 0, reviewStatus: 'missing' })
     expect(record).toMatchObject({ status: 'failed', resultError: true, malformed: false })

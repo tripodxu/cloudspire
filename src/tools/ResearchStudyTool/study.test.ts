@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import type { Message } from '../../types/message.js'
+import { receiptId } from './sources.js'
 import { studyInput, runStudyAction } from './study.js'
 import { openingStudyTool, ResearchStudyTool } from './ResearchStudyTool.js'
 import { fileStep } from './fileStep.js'
-import { collectStudyReceipts } from './receipts.js'
+import { collectStudyReceipts, type StudyRow as Message } from './receipts.js'
 import { studyPublicationFilter } from './publications.js'
 import { interruptedStudyReport } from './reviewBrief.js'
 import { withStudyReminder } from './progress.js'
@@ -110,8 +110,8 @@ test('one bounded main-turn scope, ordinary provider schema and no raw content, 
       alsoFor: { type: 'array', maxItems: 7 },
     },
   })
-  expect(ResearchStudyTool.isReadOnly({ action: 'inspect' })).toBe(true)
-  expect(ResearchStudyTool.isConcurrencySafe({ action: 'inspect' })).toBe(false)
+  expect(ResearchStudyTool.isReadOnly()).toBe(true)
+  expect(ResearchStudyTool.isConcurrencySafe()).toBe(false)
   expect(runStudyAction({ action: 'inspect' }, [])).toMatchObject({ status: 'unavailable' })
   expect(runStudyAction({ action: 'inspect' }, s.rows as Message[], 'child')).toMatchObject({ status: 'unavailable' })
   expect(studyInput.safeParse({ action: 'inspect', command: 'anything' }).success).toBe(false)
@@ -1561,7 +1561,7 @@ test('timing anchors bind exact field names, offsets, durations and visible valu
     start: '2024-05-01T16:30:00.000Z', end: '2024-05-01T17:00:00.000Z',
   } } })
   s.record('ResearchStudy', input, JSON.stringify({ action: 'series', status: 'computed', id: result.id, settings: result.settings }))
-  expect(s.inspect().receipts[0]!.id).toBe(result.id)
+  expect(s.inspect().receipts[0]!.id).toBe(receiptId.parse(result.id))
 })
 
 test('repairing one assessment rechecks the entire plan without copying successful findings back into the model request', () => {

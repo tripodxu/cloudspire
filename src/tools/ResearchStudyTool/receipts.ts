@@ -1,6 +1,5 @@
 import { posix, win32 } from 'node:path'
 import { fingerprint, isRecallPrompt, parts, type HistoryRow } from '../../services/research/context/history.js'
-import type { Message } from '../../types/message.js'
 import { stripLineNumberPrefix } from '../../utils/file.js'
 import { PERSISTED_OUTPUT_TAG, TOOL_RESULT_CLEARED_MESSAGE } from '../../utils/toolResultStorage.js'
 import { FILE_UNCHANGED_STUB } from '../FileReadTool/prompt.js'
@@ -9,7 +8,7 @@ import { invokedProgram } from './programPath.js'
 
 export const STUDY_TOOL_NAME = 'ResearchStudy'
 
-export function currentPrompt(rows: readonly Message[]) {
+export function currentPrompt(rows: readonly StudyRow[]) {
   const user = rows.findLast(isRecallPrompt)
   // A restriction can be in a later text block of the same human turn.
   return user && parts(user).filter(part => part.type === 'text').map(part => part.text).join('\n')
@@ -95,7 +94,7 @@ type StudyHistory = {
   pendingRepair?: string
   checkpoints: { input: unknown, result: unknown, started: number, index: number }[]
 }
-type Row = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisibleInTranscriptOnly?: boolean }
+export type StudyRow = HistoryRow & { sourceToolUseID?: string, isVirtual?: boolean, isVisibleInTranscriptOnly?: boolean }
 type Block = ReturnType<typeof parts>[number] & { input?: unknown, is_error?: boolean }
 type Call = { id: string, tool: string, input: unknown, uuid: string, started: number }
 type Pair = { call: Call, block: Block, uuid: string, index: number, metadata: unknown }
@@ -111,7 +110,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-function visible(row: Row) {
+function visible(row: StudyRow) {
   return !row.isMeta && !row.isSynthetic && !row.isApiErrorMessage && !row.agentId && !row.isSidechain &&
     !row.isVirtual && !row.isVisibleInTranscriptOnly && !row.sourceToolUseID && !row.isCompactSummary &&
     (!row.origin || row.origin.kind === 'human')
@@ -352,15 +351,15 @@ function conflictingReviews(reviews: ReadonlyMap<number, ReviewBatch>) {
 
 /** Collect only completed protocol pairs within the current main human turn.
  * Result order and start order both matter: calls in one batch cannot verify each other. */
-export function collectStudyReceipts(messages: readonly Message[], agentId?: string, screen = false): StudyHistory {
+export function collectStudyReceipts(rows: readonly StudyRow[], agentId?: string, screen = false): StudyHistory {
   const history: StudyHistory = { available: false, receipts: [], truncated: false, checkpoints: [] }
   if (agentId) return history
-  const rows: readonly Row[] = messages
   let start = rows.length - 1
   for (; start >= 0; start--) {
     const row = rows[start]!
     if (rows.length - start > maxRows || row.isCompactSummary || row.subtype === 'compact_boundary' ||
-        row.type === 'scope-gap' || (Array.isArray(row.message?.content) && row.message.content.length > 512)) {
+        row.type === 'scope-gap' || (row.type === 'attachment' && !row.attachment?.type) ||
+        (Array.isArray(row.message?.content) && row.message.content.length > 512)) {
       return { ...history, truncated: true }
     }
     if (row.type === 'user' && visible(row) && isRecallPrompt(row)) break
