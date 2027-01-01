@@ -146,7 +146,9 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             return await library<Paper>(id)
           }
           const paper = await importFixture('@article{selected, title={Synthetic publication}}', bytes)
-          const chart = await importFixture('@article{chart, title={Image fixture}}', createFigurePdf())
+          const chart = await importFixture('@article{chart, title={Image fixture}}', createFigurePdf('Private margin', 'single', [
+            '<< /Type /Annot /Subtype /Link /Rect [85 18 185 34] /Border [0 0 0] /Dest [3 0 R /Fit] >>',
+          ]))
           const id = paper.id
           const file = paper.attachments[0]!
           const { sourceId } = file

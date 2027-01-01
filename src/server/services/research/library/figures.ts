@@ -78,8 +78,15 @@ function candidates(
     const starts = !unit.text.slice(0, label.start).trim()
     if (/^(?:[-–—,、]|and\b|和|与)\s*(?:\d|[a-z]\b)/iu.test(rest)) continue
     const explicit = starts && /^[.:：。|—–-]/u.test(rest)
-    const rows = starts && label.kind === 'table' && !failed.has(unit.page) ? printedRows(units, index) : []
-    if (explicit || rows.length || starts && !/^(?:shows?|illustrates?|presents?|compares?|indicates?|reports?|summari[sz]es?)\b|^(?:中|所示|显示|表明|说明|给出)/iu.test(rest)) {
+    // A line wrap may leave a parenthetical citation or a coordinated list
+    // at the left margin. Keep single references as context, never as rows.
+    const continuation = !explicit && (
+      /^[^()（）[\]【】。.!?！？;；\n]{0,96}[)）\]】]\s*(?:$|[.,:;!?。，：；！？])/u.test(rest) ||
+      found.length > 1 && /^(?:and\b|or\b|versus\b|vs\b|和|与|以及|及|或|、)/iu.test(rest)
+    )
+    const candidate = starts && !continuation
+    const rows = candidate && label.kind === 'table' && !failed.has(unit.page) ? printedRows(units, index) : []
+    if (explicit || rows.length || candidate && !/^(?:shows?|illustrates?|presents?|compares?|indicates?|reports?|summari[sz]es?)\b|^(?:中|所示|显示|表明|说明|给出)/iu.test(rest)) {
       const reason = unit.method !== 'text' ? 'ocr' : failed.has(unit.page) ? 'partial-page'
         : !explicit && !rows.length ? 'uncertain-label'
         : label.kind === 'table' && !rows.length ? 'uncertain-layout' : undefined

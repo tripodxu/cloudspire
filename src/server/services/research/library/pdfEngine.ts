@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
 import {
-  AnnotationMode, getDocument, OPS, PermissionFlag, Util, version, type PageViewport, type PDFPageProxy,
+  AnnotationMode, AnnotationType, getDocument, OPS, PermissionFlag, Util, version, type PageViewport, type PDFPageProxy,
 } from 'pdfjs-dist/legacy/build/pdf.mjs'
 // In Bun, PDF.js uses its in-process worker. A literal import includes that
 // worker in the compiled sidecar, which has no sibling pdf.worker.mjs file.
@@ -60,6 +60,30 @@ export function openPaper(bytes: Uint8Array, CanvasFactory?: object) {
 // ordinary text path, disable annotations and avoid rendering a second canvas.
 export async function hasPageImage(page: PDFPageProxy, viewport: PageViewport) {
   return (await imageBoxes(page, viewport, true)).length > 0
+}
+
+// Citations elsewhere on a journal page often have invisible link annotations.
+// Render without annotations only when none can affect the proposed pixels.
+// Check print-only annotations too. Never follow or return a link target.
+export async function clearFigureRegion(
+  page: PDFPageProxy, viewport: PageViewport, box: { x: number; y: number; width: number; height: number },
+) {
+  const annotations = await page.getAnnotations({ intent: 'any' })
+  return annotations.every(note => {
+    if (note?.annotationType !== AnnotationType.LINK || note.subtype !== 'Link' ||
+        note.hasAppearance !== false || note.hasOwnCanvas !== false || note.rotation !== 0 ||
+        note.borderStyle?.width !== 0 || note.backgroundColor != null || note.quadPoints != null) return false
+    const { rect } = note
+    if (!Array.isArray(rect) || rect.length !== 4 || !rect.every(Number.isFinite) ||
+        rect[0] >= rect[2] || rect[1] >= rect[3]) return false
+    const bounds = [Infinity, Infinity, -Infinity, -Infinity] as [number, number, number, number]
+    Util.axialAlignedBoundingBox(rect, viewport.transform, bounds)
+    const [x0, y0, x1, y1] = bounds
+    if (!bounds.every(Number.isFinite) || x0 < 0 || y0 < 0 || x1 > viewport.width || y1 > viewport.height ||
+        x0 >= x1 || y0 >= y1) return false
+    // Use the same top-left viewport as the image, retaining a one-unit gap.
+    return x1 + 1 < box.x || y1 + 1 < box.y || x0 > box.x + box.width + 1 || y0 > box.y + box.height + 1
+  })
 }
 
 export async function imageBoxes(page: PDFPageProxy, viewport: PageViewport, scan = false) {

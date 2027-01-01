@@ -21,7 +21,9 @@ const stream = (data: string) => ({ dict: '', data: new TextEncoder().encode(dat
 
 // A real bitmap with contrasting halves. The synthetic header and footer
 // must not affect any bytes of a correctly cropped figure.
-export function createFigurePdf(margin = 'Private margin', variant: 'single' | 'pair' | 'blank' | 'reverse' | 'dense' | 'clipped' = 'single') {
+type FigureStyle = 'single' | 'pair' | 'blank' | 'reverse' | 'dense' | 'clipped'
+
+export function createFigurePdf(margin = 'Private margin', variant: FigureStyle = 'single', annotations: string[] = []) {
   const data = Buffer.alloc(320 * 160 * 3)
   for (let i = 0; i < data.length / 3; i++) data[i * 3 + ((i % 320 < 160) !== (variant === 'reverse') ? 0 : 2)] = 255
   if (variant === 'dense') {
@@ -36,16 +38,18 @@ export function createFigurePdf(margin = 'Private margin', variant: 'single' | '
     : variant === 'clipped' ? 'q 85 440 250 155 re W n ' + paint(85, 320) + ' Q'
     : variant === 'blank' ? '' : paint(85, 320)
   const text = (y: number, value: string) => 'BT /F1 12 Tf 85 ' + y + ' Td (' + value + ') Tj ET'
+  const annots = annotations.length ? ' /Annots [' + annotations.map((_, i) => (i + 7) + ' 0 R').join(' ') + ']' : ''
   return buildPdf([
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Picture 6 0 R >> >> /Contents 4 0 R >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Picture 6 0 R >> >> /Contents 4 0 R${annots} >>`,
     stream([image, text(755, margin), text(420, 'Figure 3. Contrasting classes'), text(20, margin)].join('\n')),
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     {
       dict: '/Type /XObject /Subtype /Image /Width 320 /Height 160 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode',
       data: deflateSync(data),
     },
+    ...annotations,
   ])
 }
 

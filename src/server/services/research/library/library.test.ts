@@ -397,6 +397,31 @@ test('figures withhold guessed units, ambiguous rows and unverified originals', 
   } finally { missing.mockRestore() }
 })
 
+test('split prose and coordinated references do not masquerade as captions or suppress unique targets', async () => {
+  using l = library()
+  const paper = await l.add('continued', undefined, createSyntheticPdf([
+    ['The reference is bracketed (see', 'Table 3). Compare the two periods.', 'Table S4 for details).',
+      'Fig. 8 and the distribution in Fig. 9 disagree.', '图 10 与图 11 的范围不同。'],
+    ['Table 3. Monthly observations', 'Table S4. Quality control',
+      'Figure 8. A comparison with Fig. 9', 'Figure 9: Control', '图 10：基线', '图 11：改进',
+      'Figure 7 (control) results'],
+  ]))
+  const answer = await executePaperTool(l.op, paperToolRequestSchema.parse({
+    action: 'figures', sourceIds: l.pick(paper), limit: 20,
+  }))
+  if (!('figures' in answer)) throw Error('Expected figure results')
+  expect(answer.figures.map(item => [item.label.page, item.label.quote])).toEqual([
+    [2, 'Table 3'], [2, 'Table S4'], [2, 'Figure 8'], [2, 'Figure 9'], [2, '图 10'], [2, '图 11'], [2, 'Figure 7'],
+  ])
+  expect(answer.figures[0]!.mentions).toMatchObject([{ quote: 'Table 3). Compare the two periods.' }])
+  expect(answer.figures[1]!.mentions).toMatchObject([{ quote: 'Table S4 for details).' }])
+  for (const item of answer.figures.slice(2, 6)) {
+    expect(item.mentions).toHaveLength(0)
+    expect(item.evidence).toBe('caption-only')
+  }
+  expect(answer.figures[6]).toMatchObject({ reason: 'uncertain-label', evidence: 'review' })
+})
+
 test('figures locate explicit subcaptions within one caption and never join a range or unlabeled neighboring paragraph', async () => {
   using l = library()
   const a = await l.add('shared', '10.1234/shared', createSyntheticPdf([
@@ -557,6 +582,49 @@ test('inspectFigure locates one bitmap and renders its displayed pixels only, ex
   }
   expect(crops[0]).toBe(crops[1])
   expect(crops[1]).not.toBe(crops[2])
+})
+
+test('inspectFigure ignores only unpainted links clearly outside the crop and never exports a link', async () => {
+  using l = library()
+  const link = (rect: string, style = '/Border [0 0 0]') =>
+    `<< /Type /Annot /Subtype /Link /Rect [${rect}] ${style} /A << /S /URI /URI (https://example.invalid/private) >> >>`
+  const footer = link('84 18 180 34')
+  async function locate(id: string, annotations: string[]) {
+    const paper = await l.add(id, undefined, createFigurePdf(id, 'single', annotations))
+    const found = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(paper) }))
+    if (!('figures' in found)) throw Error('Missing figure')
+    const ref = found.figures[0]!.label.ref
+    const result = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'inspectFigure', ref }))
+    expect(JSON.stringify(result)).not.toContain('example.invalid')
+    expect(result).not.toHaveProperty('png')
+    return { result, ref }
+  }
+  const rendered = async (id: string, notes: string[]) => {
+    const { result, ref } = await locate(id, notes)
+    expect(result).toMatchObject({ status: 'located', bounds: { x: 85, y: 192, width: 320, height: 160 } })
+    if (!('region' in result) || !result.region) throw Error('No position')
+    const image = await executePaperTool(l.op,
+      paperToolRequestSchema.parse({ action: 'inspectFigure', ref, region: result.region }))
+    if (!('png' in image) || !image.png) throw Error('Not rendered')
+    return image.png
+  }
+  expect(await rendered('linked', [footer])).toBe(await rendered('no-link', []))
+
+  // PDF positions start at the bottom left. The image occupies y=440..600.
+  for (const [id, note] of [
+    ['overlap', link('100 460 225 472')],
+    ['touch', link('100 422 125 440')],
+    ['flat', link('100 20 100 30')],
+    ['border', link('84 18 180 34', '/Border [0 0 2]')],
+    ['subpixel', link('100 422 125 439.8')],
+    ['hidden', link('100 460 225 472', '/Border [0 0 0] /F 2')],
+    ['quad', link('84 18 180 34', '/Border [0 0 0] /QuadPoints [84 34 180 34 84 18 180 18]')],
+    ['other', '<< /Type /Annot /Subtype /Text /Rect [84 18 180 34] /Contents (Note) >>'],
+  ] as const) {
+    const { result } = await locate(id, [footer, note])
+    expect(result).toMatchObject({ status: 'review' })
+    expect(result).not.toHaveProperty('region')
+  }
 })
 
 test('inspectFigure never substitutes the entire page for ambiguous or missing image geometry', async () => {

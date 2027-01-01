@@ -115,7 +115,7 @@ export async function inspectFigure(op: PaperAccess, input: Request) {
     if (viewport.rotation || width !== unit.pageWidth || height !== unit.pageHeight) return review
     const bounds = regionAbove(await engine.imageBoxes(sheet, viewport), caption, width, height)
     check()
-    if (!bounds || (await sheet.getAnnotations()).length) return review
+    if (!bounds || !await engine.clearFigureRegion(sheet, viewport, bounds)) return review
     const location = { ...review, bounds, pageWidth: width, pageHeight: height }
     if (!factory) return { ...location, reason: 'renderer-unavailable' as const }
     const region = fingerprint(JSON.stringify([op.grantId, ref.digest, attachment.fingerprint, bounds]))
