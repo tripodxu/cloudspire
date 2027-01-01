@@ -127,8 +127,9 @@ function Metric({ link, t }: { link: StudyLink; t: TreeTranslator }) {
       return <strong title={metric}>{t('research.assistant.tableChange', { delta: String(value) })}</strong>
     }
     let label: string | undefined
-    if (['minimum', 'maximum', 'mean', 'sum', 'valid', 'mseSkill'].includes(metric)) {
-      label = t(`research.proof.metric.${metric}`)
+    const statistic = (['minimum', 'maximum', 'mean', 'sum', 'valid', 'mseSkill'] as const).find(key => key === metric)
+    if (statistic) {
+      label = t(`research.proof.metric.${statistic}`)
     }
     const pair = /^(paired|baseline)\.(mae|rmse|biasCompareMinusColumn)$/.exec(metric)
     if (pair) {
