@@ -330,6 +330,35 @@ test('a competing value cited in prose and the original table cell can both be r
   expect(await search('1.59 K')).toEqual([row])
 })
 
+test('a sign, a new metric, a compound unit or a second value prevents an ambiguous comparison', async () => {
+  using l = library()
+  const table = ['Table 3. Forecast error', 'Lead (h)\tBias (K)', '6\t1.25', '9\t-1.75']
+  const examples = [
+    'at 9 h bias was - 1.75 K.',
+    'at 9 h bias was - 1.7 K.',
+    'at 9 h bias was + 1.8 K.',
+    'at 9 h the RMSE was 1.59 K and bias was -1.75 K.',
+    'at 9 h the RMSE was 1.59 K.',
+    'RMSE at 9 h was 1.59 K.',
+    'at 9 h bias was not 1.59 K but -1.75 K.',
+    'at 9 h bias was not 1.59 K.',
+    'at 9 h bias was 1.59 K or 1.75 K.',
+    'at 9 h the warming rate was 1.59 K h-1.',
+    'at 9 h temperatures changed by 1.59 K day⁻¹.',
+    'at 9 h the bias was -1.75 K.',
+    'at 9 h the bias was -1.7 K.',
+    'at 9 h bias was -1.59 K.',
+  ]
+  for (const [i, text] of examples.entries()) {
+    const prose = ['As shown in Table 3, at 6 h bias was 1.25 K;', text]
+    const sourceIds = l.pick(await l.add('case-' + i, '10.1234/case' + i, createSyntheticPdf([table, prose])))
+    const result = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds, queries: ['Table 3'] }))
+    if (!('figures' in result)) throw Error('Expected rows')
+    expect(result.figures, text).toHaveLength(2)
+    expect(result.figures[1]?.textComparison?.value.quote, text).toBe(i === examples.length - 1 ? '-1.59 K' : undefined)
+  }
+})
+
 test('a duplicated label or a second reference never joins competing values by proximity', async () => {
   using l = library()
   const table = ['Table 3. Forecast error', 'Lead (h)\tBias (K)', '6\t1.25', '9\t1.75']

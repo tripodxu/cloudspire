@@ -44,9 +44,21 @@ function indexedRows(rows: TableRow[]) {
 // Match whole, simple decimal measurements. Do not convert units, consume the
 // tail of a range/exponent, or split a compound unit into its numerator.
 const measured = /(?<![\p{Script=Latin}\d_.,+−–—±-])([+−-]?(?:\d+(?:\.\d+)?|\.\d+)) *([%％‰]|°[CF]?|℃|[a-zA-Zµμ]+(?:\/[a-zA-Zµμ]+)?)(?![\p{Script=Latin}\p{N}_/·⋅^%％])/gu
-const qualified = /[±≈~<>≤≥≲≳=–—]|(?:\d\s*[-−+,，]|\b(?:about|roughly|approximately|at least|at most|above|below|over|under|around|nearly|to|vs|between|from|less than|more than)|约|至少|至多|不到|超过|大于|小于)\s*[(（]?\s*$/iu
+const qualified = /[±≈~<>≤≥≲≳=–—]|(?:[+−-]|\d\s*[-−+,，]|\b(?:about|roughly|approximately|at least|at most|above|below|over|under|around|nearly|to|vs|between|from|less than|more than)|约|至少|至多|不到|超过|大于|小于)\s*[(（]?\s*$/iu
 
-const suffix = /^\s*(?:[±/·⋅^–—-]|(?:to|per|points?|CI|confidence|uncertainty|interval)\b|个百分点|置信区间)/iu
+const suffix = /^\s*(?:[±/·⋅^–—-]|[a-zµμ]{1,8}\s*(?:\^|[+−⁺⁻-])[\d⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:to|per|points?|CI|confidence|uncertainty|interval)\b|个百分点|置信区间)/iu
+
+// A common unit is not a common measurement. An explicitly named statistic
+// or acronym that is absent from the result column rules out this pairing.
+function unrelated(description: string, heading: string) {
+  if (/\b(?:not|neither|rather than|except|instead of)\b|并非|並非|不是|未达|不足/iu.test(description)) return true
+  const terms = description.match(/\b[A-Z]{2,}\b/gu) ?? []
+  const metrics = description.match(/\b(?:bias|mean|median|variance|spread|rmse|mae|mse|percentile)\b|均方根误差|平均绝对误差|偏差|方差|中位数/giu) ?? []
+  const lower = heading.toLowerCase()
+  const words = new Set(lower.match(/[a-z]+/gu))
+  return [...terms, ...metrics].some(term => /^[a-z]/iu.test(term)
+    ? !words.has(term.toLowerCase()) : !lower.includes(term))
+}
 
 function passage(units: PaperUnit[], at: number) {
   const first = units[at]
@@ -102,7 +114,12 @@ export function differingTableValues(rows: TableRow[], units: PaperUnit[], menti
     if (!result || result.symbol !== valueUnit || keyUnit === valueUnit && index.has(result.value)) continue
     const before = text.slice(Math.max(0, key.offset - 36), key.offset).split(/[.;。；!?！？]/u).pop()!
     const between = text.slice(key.offset + key.span.end - key.span.start, result.offset)
-    const after = text.slice(result.offset + result.span.end - result.span.start)
+    const end = result.offset + result.span.end - result.span.start
+    const after = text.slice(end, end + 48)
+    const next = tokens[i + 2]
+    const ambiguous = next?.symbol === valueUnit && !(next.symbol === keyUnit && index.has(next.value)) &&
+      !/[.;。；!?！？]/u.test(text.slice(end, next.offset))
+    if (ambiguous || unrelated(before + ' ' + between, entry.row.headings[1]!.text)) continue
     if (between.length > 80 || /[\d.;。；!?！？]/u.test(between) || qualified.test(before) ||
         qualified.test(between) || suffix.test(between) || suffix.test(after)) continue
     if (entry.value === result.value) confirmed = true
