@@ -114,11 +114,19 @@ function attachResults(tree: ResearchTree, job: ResearchNode, view: RunView) {
   }
   if (view.exploration?.length) {
     const byId = new Map<string, ResearchNode>()
+    const supersedes = new Map<string, ResearchNode>()
     const announced = new Map(tree.nodes.filter(n => n.parentId === job.id && n.runId === runId && n.route).map(n => [n.route, n]))
     for (const step of view.exploration) {
       const parent = step.parentId ? byId.get(step.parentId) : job
       if (!parent || byId.has(step.id)) changed()
-      if (step.kind === 'correction' && parent.kind === 'conclusion') parent.outdated = true
+      // A suggestion, failed repair or unfinished hypothesis is not a
+      // replacement. Only a completed review emits a successor conclusion.
+      const replaced = step.kind === 'correction' && parent.kind === 'conclusion' && step.status !== 'blocked'
+        ? parent : step.parentId && supersedes.get(step.parentId)
+      if (replaced) {
+        if (step.kind === 'conclusion') replaced.outdated = true
+        else supersedes.set(step.id, replaced)
+      }
       const active = announced.get(step.id)
       if (active) {
         if (step.kind !== 'direction' || active.parentId !== parent.id) changed()
@@ -143,8 +151,13 @@ function attachResults(tree: ResearchTree, job: ResearchNode, view: RunView) {
       item.edited ? [] : links(item.links))
     hypothesis.decision = item.decision
     if (item.edited) continue
-    add(hypothesis, 'plan', item.plan.measurement + '\n' + item.plan.success + '\n' + item.plan.stop, 'pending', links(item.links))
-    add(hypothesis, 'counterexample', item.counterexample, 'unverified', links(item.links))
+    const { measurement, success, stop, resources, falsification } = item.plan
+    const protocol = [measurement, success, stop].join('\n')
+    const costed = protocol + '\n' + resources
+    // The notebook allows 2,000 characters per node. Keep whole fields.
+    const parts = costed.length > 2000 ? [protocol, resources] : [costed]
+    for (const part of parts) add(hypothesis, 'plan', part, 'pending', links(item.links))
+    add(hypothesis, 'counterexample', item.counterexample + '\n' + falsification, 'unverified', links(item.links))
     for (const critique of item.critiques) add(hypothesis, 'review', critique, item.disputed ? 'disputed' : 'unverified', links(item.links))
   }
   if (!report.candidates.length) {

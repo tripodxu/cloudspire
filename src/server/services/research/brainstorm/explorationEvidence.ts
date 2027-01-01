@@ -1,6 +1,6 @@
 import { z } from 'zod/v4'
 import { groundedResearchText } from '../../../../shared/researchProse.js'
-import { normalized } from './artifacts.js'
+import { normalized, sampleGroups } from './artifacts.js'
 import type { ExplorationStep, Quote, Report, RunInput } from './contracts.js'
 import { corroborates, refutes } from './explorationObservations.js'
 import { researchText } from './inference.js'
@@ -86,13 +86,14 @@ function judge(work: Work, audit: Review, checked: Bound, conflicts: Report['con
       conflicts.some(group => group.links.some(link => cited.has(link.ref.digest)))) return 'disputed'
   if (checks.citation !== 'pass' || checks.derivation !== 'pass' ||
       checks.calculation === 'fail' || checks.calculation === 'missing') return 'unverified'
+  const originOf = sampleGroups([...positive, ...checked.positive, ...opposed])
   const literal = (row: Quote, statement: string) => !row.overview && row.quote.trim() === statement
   if (verdict === 'supported' && !opposed.length &&
-      positive.some(a => literal(a, work.value.hypothesis) && checked.positive.some(b => corroborates(a, b)))) {
+      positive.some(a => literal(a, work.value.hypothesis) && checked.positive.some(b => corroborates(a, b, originOf)))) {
     return 'supported'
   }
   if (verdict === 'refuted' && refutes(work.value.hypothesis, work.value.counterexample) && negative.some(a =>
-    literal(a, work.value.counterexample) && checked.negative.some(b => corroborates(a, b)))) return 'refuted'
+    literal(a, work.value.counterexample) && checked.negative.some(b => corroborates(a, b, originOf)))) return 'refuted'
   return 'unverified'
 }
 
@@ -102,6 +103,9 @@ export class Branch {
   private readonly root: ExplorationStep
   work?: Work
   correction?: ExplorationStep
+  // Scheduling metadata only. It must depend exclusively on the passages
+  // that both model roles were allowed to see, never on local-only conflicts.
+  repair?: { identity: string; counter: boolean }
 
   constructor(readonly id: string, readonly direction: string, private readonly language: Language, agentId?: string) {
     this.root = { id, kind: 'direction', text: direction, status: 'pending', evidence: [], agentId }
@@ -165,6 +169,18 @@ export class Branch {
         status: 'unverified', agentId, evidence: checked.evidence,
       }
       this.nodes.push(this.correction)
+      const cited = new Set([...work.sources.evidence, ...checked.evidence])
+      // Same opaque aliases apply across this run. Preserve opposing readings,
+      // different checks and reasons even if the proposed edit is identical.
+      const roles = (refs: Finding['citations']) => refs.map(c => c.id + ':' + c.relation).sort()
+      this.repair = {
+        identity: JSON.stringify([
+          { ...work.value, citations: roles(work.value.citations) },
+          { ...audit, target: undefined, citations: roles(audit.citations) },
+        ]),
+        counter: !!(work.sources.negative.length || checked.negative.length ||
+          visible.some(group => group.links.some(link => cited.has(link.ref.digest)))),
+      }
     }
     return true
   }

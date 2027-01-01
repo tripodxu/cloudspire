@@ -6,7 +6,7 @@ import type { EvidenceLink } from '../../../../shared/research.js'
 import { localTrialSchema } from '../../../../shared/researchLocalTrial.js'
 import type { NotationSpan } from '../library/pdfLayout.js'
 import { evidenceGroup, rank, supportRoles, uniqueLinks } from './analysis.js'
-import { evidenceOrigin } from './artifacts.js'
+import { sampleGroups } from './artifacts.js'
 import type { Candidate, Kind, LocalTrial, Quote, Report, RunInput } from './contracts.js'
 
 export type ModelStage = 'propose' | 'challenge' | 'dispute'
@@ -190,8 +190,12 @@ export function selectEvidence(
   const priority = (group: Quote[]) => 2 * Number(group.some(q => counter.has(q.ref.digest))) +
     Number(group.some(q => focus.has(q.ref.digest)))
   const ordered = [...groups.values()]
+  // An overview or a masked data identifier cannot disclose sample identity
+  // via either the dispatch order or the origin count on a visible excerpt.
+  const originOf = sampleGroups(ordered.flatMap(group => group.some(row => notation?.get(row.ref.digest)?.length)
+    ? [] : group.filter(row => !row.overview)))
   const sorted = ordered.length > evidenceLimit
-    ? interleave(interleave(ordered, evidenceOrigin), row => row.ref.kind)
+    ? interleave(interleave(ordered, originOf), row => row.ref.kind)
     : ordered
   sorted.sort((a, b) => priority(b) - priority(a))
   const revisions = new Map<string, string>()
@@ -202,7 +206,7 @@ export function selectEvidence(
     if (ref.kind === 'github' && !revisions.has(ref.revision)) revisions.set(ref.revision, 'V' + (revisions.size + 1))
     return { id, ...modelExcerpt(group, notation), kind: ref.kind, version: ref.kind === 'github' ? revisions.get(ref.revision) : undefined,
       overview: group.every(row => row.overview) || undefined,
-      origins: new Set(group.map(evidenceOrigin)).size }
+      origins: new Set(group.map(originOf)).size }
   })
   return { lookup, evidence }
 }
@@ -283,6 +287,16 @@ export function packet(
   const maxOutputTokens = Math.max(stage === 'propose' ? 2048 : 1024, allowance)
   const request = { stage, system, content, maxOutputTokens }
   return { request, lookup, trials, reviewIds: new Set(targets.map(item => item.id)) }
+}
+
+// A reduced review must still see the original packet's complete evidence,
+// aliases and opposing passages. Accept critiques only for the retained IDs.
+export function limitReview(data: ReturnType<typeof packet>, ids: string[]) {
+  const payload = JSON.parse(data.request.content) as { candidates: { id: string }[] }
+  const candidates = payload.candidates.filter(item => ids.includes(item.id))
+  const reviewIds = new Set(candidates.map(item => item.id))
+  const content = JSON.stringify({ ...payload, candidates })
+  return { ...data, reviewIds, request: { ...data.request, content } }
 }
 
 function links(lookup: Map<string, Quote[]>, refs: z.infer<typeof citations>, claimId: string) {

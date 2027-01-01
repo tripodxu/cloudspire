@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import { resolveResearchSelection } from '../../../../shared/research.js'
 import { brainstormGuide } from '../../../../tools/ResearchBrainstormTool/skill.js'
-import { compareWork } from './analysis.js'
+import { compareWork, reviewOrder } from './analysis.js'
 import { createArtifacts } from './artifacts.js'
 import type { Kind, Quote, RunInput } from './contracts.js'
 import { allowedQuotes, applyResponse, finishReport, needsRecheck, packet } from './inference.js'
@@ -253,6 +253,13 @@ test('trial drafts with different windows or thresholds keep separate evidence w
   expect(sourcesFor()).toEqual(['b'])
 })
 
+test('review costs require one unambiguous elapsed duration and never convert capacity or ranges to time', () => {
+  const [item] = propose(['Compare forecasts']).candidates
+  const estimates = ['2 minutes / model', '1,200 hours', '2 hours, 3 hours or more', '7200 seconds', '2 分钟', '1 CPU, 8 minutes']
+  const choices = estimates.map((resources, index) => ({ ...item!, id: 'p' + index, plan: { ...item!.plan, resources } }))
+  expect(reviewOrder(choices, [])).toEqual(['p4', 'p5', 'p3', 'p0', 'p1', 'p2'])
+})
+
 test('dataset and accelerator identifiers are not measured benefits, decision thresholds or cost estimates', () => {
   const vague = draft('Try a new correction', 0)
   vague.difference = 'Replaces ERA5'
@@ -380,6 +387,43 @@ test('source aliases share one origin in evidence packets and proposal ranking w
     finishReport(report, input.language)
     expect(report.candidates[0]!.reasons.quality.startsWith(count + ' ')).toBeTrue()
     expect(report.candidates[0]!.links.map(link => link.ref)).toEqual(rows.map(row => row.ref))
+  }
+})
+
+test('shared sample identifiers cap support without collapsing similar dataset names or sampling windows', () => {
+  const idea = draft('Reproduce the comparison', 0)
+  idea.citations.push({ id: 'E2', relation: 'supports' })
+  for (const [a, b, count] of [
+    ['Dataset ID: RGN-24', '数据集编号：RGN-24', 1],
+    ['Sample ID: pair.6', 'sample_id=pair.6', 1],
+    ['Dataset DOI: 10.0000/Fixture', 'Data set DOI: https://doi.org/10.0000/fixture', 1],
+    ['Dataset ID: RGN-24', 'Dataset ID: RGN-240', 2],
+    ['Dataset ID: RGN-24', 'Dataset ID: rgn-24', 2],
+    ['Dataset ID: RGN-24', 'Sample ID: RGN-24', 2],
+    ['Dataset ID: unknown', 'Dataset ID: unknown', 2],
+    ['Using ERA5', 'Using ERA5', 2],
+  ] as const) {
+    const rows = [quote('First series. ' + a, 'a', 'paper'), quote('Retest. ' + b, 'b', 'paper')]
+    const report = proposals([idea], rows)
+    finishReport(report, input.language)
+    expect(report.candidates[0]!.reasons.quality.split(' ')[0]).toBe(String(count))
+    expect(report.candidates[0]!.links.map(link => link.ref)).toEqual(rows.map(row => row.ref))
+  }
+})
+
+test('cross-referenced data identifiers cannot supply two independent aliases by changing order', () => {
+  const idea = draft('Probe the shared archive', 0)
+  idea.citations.push({ id: 'E2', relation: 'supports' }, { id: 'E3', relation: 'supports' })
+  const rows = [
+    quote('Dataset ID: grid_47', 'p', 'paper'),
+    quote('Sample ID: coast_4', 'r', 'paper'),
+    quote('Dataset ID: grid_47; sample ID: coast_4', 's', 'paper'),
+  ]
+  for (const sources of [rows, rows.slice().reverse()]) {
+    const report = proposals([idea], sources)
+    finishReport(report, input.language)
+    expect(report.candidates[0]!.reasons.quality.startsWith('1 ')).toBeTrue()
+    expect(report.candidates[0]!.links).toHaveLength(3)
   }
 })
 
@@ -715,6 +759,19 @@ test('a date, a method edition or a quoted variable is not a bibliographic attri
   ]
   const report = proposals(controls.map(value => draft(value, 0)))
   expect(report.candidates.map(c => c.original)).toEqual(controls)
+})
+
+test('a crowd of papers on one declared sample cannot displace an independent sample at the packet cap', () => {
+  const repeated = Array.from({ length: 32 }, (_, i) => quote('Result ' + i + '. Dataset ID: grid-47', 'p' + i, 'paper'))
+  const last = quote('Separate measurements. Dataset ID: grid-52', 'p32', 'paper')
+  const rows = [...repeated, last]
+  const selected = packet('propose', input, rows, [])
+  expect(selected.lookup.size).toBe(32)
+  expect([...selected.lookup.values()].flat()).toContain(last)
+  const mask = new Map(rows.map(row => [row.ref.digest, [{ start: row.quote.indexOf('grid'), end: row.quote.length }]]))
+  const masked = packet('propose', input, rows, [], [], undefined, mask)
+  expect([...masked.lookup.values()].flat()).toEqual(repeated)
+  expect(masked.request.content).not.toContain('grid-')
 })
 
 test('large deliveries preserve counterevidence, source types and independent origins within the same cap', () => {

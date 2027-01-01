@@ -1,6 +1,6 @@
 import type { EvidenceLink } from '../../../../shared/research.js'
 import { researchDirections, researchLanguage } from '../../../../shared/researchLanguage.js'
-import { evidenceOrigin, normalized, terms } from './artifacts.js'
+import { normalized, sampleGroups, terms } from './artifacts.js'
 import { comparable, observation } from './explorationObservations.js'
 import type { Candidate, Quote, Report, RunInput, Work } from './contracts.js'
 import type { Coverage } from './sources.js'
@@ -342,11 +342,12 @@ export function supportRoles(links: EvidenceLink[]) {
 
 function supportCredit(links: EvidenceLink[], evidence: Map<string, Quote>) {
   const { supporting, counter } = supportRoles(links)
+  const originOf = sampleGroups([...supporting].flatMap(digest => evidence.get(digest) ?? []))
   const byOrigin = new Map<string, Set<string>>()
   for (const digest of supporting) {
     const row = evidence.get(digest)
     if (!row) continue
-    const origin = evidenceOrigin(row)
+    const origin = originOf(row)
     const texts = byOrigin.get(origin) ?? new Set<string>()
     texts.add(row.quote)
     byOrigin.set(origin, texts)
@@ -368,6 +369,37 @@ function supportCredit(links: EvidenceLink[], evidence: Map<string, Quote>) {
   }
   for (const origin of byOrigin.keys()) assign(origin, new Set())
   return { count: matched.size, counter }
+}
+
+// Time is a proposal's own estimate. Only a standalone, unambiguous
+// elapsed duration is comparable. Never convert machine counts into time.
+function durationEstimate(resources: string) {
+  const times: number[] = []
+  for (const part of resources.split(/[,，;；]/u)) {
+    const duration = /^(\d+(?:\.\d+)?)\s*(hours?|h|小时|小時|時間|시간|minutes?|min|分钟|分鐘|分|분|seconds?|s|秒|초)$/iu.exec(part.trim())
+    if (!duration) {
+      if (/^\d+(?:\.\d+)?\s*(?:CPUs?|GPUs?|cores?|nodes?|[kmgt]i?B|核|节点|節點)$/iu.test(part.trim())) continue
+      return Infinity
+    }
+    const unit = duration[2]!
+    const scale = /^(?:h|小时|小時|時間|시간)/iu.test(unit) ? 3600 : /^(?:min|分|분)/iu.test(unit) ? 60 : 1
+    times.push(Number(duration[1]) * scale)
+  }
+  return times.length === 1 && times[0]! > 0 ? times[0]! : Infinity
+}
+
+// Which test would be most useful to challenge with scarce review capacity?
+// A candidate's display rank rewards support. This ordering deliberately
+// protects counterevidence and looks only at permitted disagreements.
+export function reviewOrder(candidates: Candidate[], conflicts: EvidenceLink[]) {
+  const contested = new Set(conflicts.map(link => link.ref.digest))
+  return candidates.map(item => ({
+    id: item.id,
+    counter: item.disputed || item.links.some(link => link.relation === 'contradicts' || contested.has(link.ref.digest)),
+    measured: [item.plan.success, item.plan.falsification].every(quantified),
+    time: durationEstimate(item.plan.resources),
+  })).sort((a, b) => Number(b.counter) - Number(a.counter) || Number(b.measured) - Number(a.measured) ||
+    (a.time === b.time ? 0 : a.time - b.time)).map(row => row.id)
 }
 
 export function rank(report: Report, language: Language) {

@@ -29,7 +29,7 @@ type BudgetOptions = {
 
 type DispatchMeter = {
   /** Read again after asynchronous source checks, immediately before charging. */
-  hold: () => { context: number; model: number } | undefined
+  hold: () => { context: number; model: number; calls: number } | undefined
   onReserve: (context: number) => void
   onCharge: (tokens: number) => void
 }
@@ -82,7 +82,8 @@ export function createBudget(options: BudgetOptions) {
     function fits() {
       const used = usage()
       const held = meter?.hold()
-      return used.contextTokens + context + (held?.context ?? 0) <= input.budget.tokens &&
+      return used.modelCalls + 1 + (held?.calls ?? 0) <= input.budget.calls &&
+        used.contextTokens + context + (held?.context ?? 0) <= input.budget.tokens &&
         used.modelTokens + used.reservedTokens + upper + (held?.model ?? 0) <= input.budget.tokens
     }
     if (!fits()) return { reason: 'budget' }

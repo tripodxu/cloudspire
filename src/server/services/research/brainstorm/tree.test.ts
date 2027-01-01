@@ -180,6 +180,54 @@ test('a user cannot forge a finding, reparent existing nodes or patch another ru
   }
 })
 
+test('a blocked or unreviewed correction never erases the observed disagreement', () => {
+  for (const state of ['blocked', 'unverified'] as const) {
+    const db = new ResearchTrees(':memory:')
+    try {
+      const tree = db.create('owner', { requestId: 'start', question: 'Why?' })
+      const attach = treeCommand.parse({ action: 'attach', requestId: 'attach', nodeId: tree.nodes[0]!.id,
+        expectedRevision: tree.revision, runId: run.runId, runRevision: 1 })
+      const view = db.change('owner', tree.id, attach, {
+        ...run, exploration: [
+          ...run.exploration!,
+          { id: 'fix', parentId: 'c1', kind: 'correction', text: 'Recompute on shared days.', status: state, evidence: [] },
+          ...(state === 'unverified' ? [{ id: 'next', parentId: 'fix', kind: 'hypothesis' as const,
+            text: 'Unreviewed revision.', status: state, evidence: [] }] : []),
+        ],
+      })
+      const result = view.nodes.find(row => row.kind === 'conclusion')!
+      expect(result.outdated).not.toBe(true)
+      expect(result.status).toBe('disputed')
+      expect(result.evidence).toEqual([ref.digest])
+      expect(view.nodes.find(row => row.kind === 'correction')?.parentId).toBe(result.id)
+    } finally { db.close() }
+  }
+})
+
+test('a batch plan keeps the falsifier, cost and stop rule even at the maximum accepted field size', () => {
+  for (const width of [12, 640]) {
+    const db = new ResearchTrees(':memory:')
+    try {
+      const tree = db.create('owner', { requestId: 'start', question: 'How can we test it?' })
+      const attach = treeCommand.parse({ action: 'attach', requestId: 'attach', nodeId: tree.nodes[0]!.id,
+        expectedRevision: tree.revision, runId: run.runId, runRevision: 1 })
+      const plan = { measurement: 'Compare'.padEnd(width, 'm'), success: 'Gain'.padEnd(width, 'g'),
+        resources: 'Time'.padEnd(width, 'r'), stop: 'Stop'.padEnd(width, 's'), falsification: 'Fail'.padEnd(width, 'f'),
+        baseline: 'Control', variable: 'Rate', data: 'Archive' }
+      const view = db.change('owner', tree.id, attach, { ...run, exploration: undefined, report: {
+        ...run.report!, candidates: [{ id: 'candidate', statement: 'The rate is lower.', original: 'The rate is lower.',
+          difference: 'Test lower rates.', prediction: 'A lower rate.', assumption: 'No measurement drift.',
+          counterexample: 'A higher rate.', plan, uncertainty: 'Independent data missing.', links: [],
+          critiques: [], disputed: false, decision: 'open', edited: false,
+          reasons: { quality: '', testability: '', value: '', cost: '', risk: '' } }],
+      } })
+      const plans = view.nodes.filter(row => row.kind === 'plan').map(row => row.text).join('\n')
+      for (const part of [plan.resources, plan.stop, plan.measurement, plan.success]) expect(plans).toContain(part)
+      expect(view.nodes.find(row => row.kind === 'counterexample')?.text).toContain(plan.falsification)
+    } finally { db.close() }
+  }
+})
+
 test('a quoted hypothesis and its review are stored by locator only, including in a correction loop', () => {
   const db = new ResearchTrees(':memory:')
   try {

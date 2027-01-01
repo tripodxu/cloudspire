@@ -3,6 +3,7 @@ import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import { resolveResearchSelection } from '../../../../shared/research.js'
 import type { WorkflowJournalSnapshot } from '../../../../utils/workflows/journal.js'
 import type { RunInput, RunView } from './contracts.js'
+import { emptyUsage } from './budget.js'
 import { Branch } from './explorationEvidence.js'
 import { refutes } from './explorationObservations.js'
 import type { BoundModel, ModelRequest } from './inference.js'
@@ -198,6 +199,25 @@ test('a resolver or preprint version cannot independently support or refute the 
     expect(conclusions.every(row => row.evidence.length === 2)).toBeTrue()
     expect(result.report!.evidence.map(row => row.upstream).sort()).toEqual([...upstreams].sort())
     for (const upstream of upstreams) expect(JSON.stringify(agent.requests)).not.toContain(upstream)
+  }
+})
+
+test('independent papers on a declared common sample do not corroborate or refute by themselves', async () => {
+  const repeated = input.materials.map(item => ({ ...item, text: item.text + ' Sample ID: rain-17.' }))
+  const pair = repeated[0]!.text
+  for (const verdict of ['supported', 'refuted']) {
+    const agent = mock(data => {
+      const cited = data.evidence.find(row => row.text === pair)!
+      const relation = verdict === 'supported' ? 'supports' : 'contradicts'
+      if (data.role === 'investigate') return { ...answer(data), hypothesis: verdict === 'supported' ? pair : pair.replace('fell', 'rose'),
+        counterexample: pair, citations: [{ id: cited.id, relation }] }
+      return { ...answer(data), verdict, citations: data.evidence.filter(row => row !== cited).map(row => ({ id: row.id, relation })) }
+    })
+    const result = await executeBrainstorm({ ...options, model: agent.model, input: { ...input,
+      materials: repeated, exploration: { directions: ['Matched held-out data'] } } })
+    const conclusions = result.exploration!.filter(row => row.kind === 'conclusion')
+    expect(conclusions.map(row => row.status)).toEqual(['unverified'])
+    expect(conclusions[0]!.evidence).toHaveLength(2)
   }
 })
 
@@ -478,6 +498,109 @@ test('a failed branch or a forged review cannot suppress or change another branc
     expect(result.exploration!.filter(row => row.kind === 'conclusion' && row.status === 'supported')).toHaveLength(1)
     expect(result.exploration!.filter(row => row.kind === 'direction')).toHaveLength(2)
   }
+})
+
+test('one remaining call cannot start an unreviewable investigation, including after a prior charge', async () => {
+  for (const calls of [1, 4]) {
+    const agent = mock()
+    const v = await executeBrainstorm({ ...options, model: agent.model,
+      prior: { ...emptyUsage(), modelCalls: calls - 1 },
+      input: { ...input, budget: { ...input.budget, calls } } })
+    expect(agent.calls).toEqual([])
+    expect(v.status).toBe('completed')
+    expect(v.reasons).toContain('budget')
+    expect(v.exploration!.every(r => r.status === 'blocked')).toBeTrue()
+  }
+})
+
+test('a resumed planner cannot spend the last call without a subsequent review pair', async () => {
+  const agent = mock()
+  const result = await executeBrainstorm({ ...options, model: agent.model,
+    prior: { ...emptyUsage(), modelCalls: 3 },
+    input: { ...input, budget: { ...input.budget, calls: 4 }, exploration: { directions: [] } } })
+  expect(agent.calls).toEqual([])
+  expect(result.reasons).toContain('budget')
+  expect(result.exploration!.every(row => row.status === 'blocked')).toBeTrue()
+})
+
+test('two calls without user directions buy one investigation and review, not an orphaned plan', async () => {
+  const agent = mock()
+  const result = await executeBrainstorm({ ...options, model: agent.model,
+    input: { ...input, budget: { ...input.budget, calls: 2 }, exploration: { directions: [] } } })
+  expect(agent.calls.map(row => row.role)).toEqual(['investigate', 'review'])
+  expect(result.usage).toMatchObject({ modelCalls: 2, reservedTokens: 0 })
+  expect(result.exploration!.filter(row => row.kind === 'conclusion')).toHaveLength(1)
+})
+
+test('the last complete pair goes to a direction that can check a visible contradiction', async () => {
+  const directions = ['Survey locations', 'Water classification', 'Missing labels']
+  const materials = [
+    ...input.materials, { title: 'Other reading', text: claim.replace('fell', 'rose'), upstream: 'C' },
+  ]
+  const agent = mock()
+  const result = await executeBrainstorm({ ...options, model: agent.model,
+    input: { ...input, materials, budget: { ...input.budget, calls: 2 }, exploration: { directions } } })
+  expect(result.report!.conflicts.length).toBeGreaterThan(0)
+  expect(agent.calls.map(row => [row.role, row.direction])).toEqual([['investigate', directions[1]], ['review', directions[1]]])
+  expect(result.exploration!.filter(row => row.kind === 'direction').map(d => [d.id, d.text, d.status])).toEqual([
+    ['d1', directions[0], 'blocked'], ['d2', directions[1], 'disputed'], ['d3', directions[2], 'blocked'],
+  ])
+})
+
+test('a second investigation favors a fresh declared sample over another article on the same sample', async () => {
+  const directions = ['Station exposure', 'Coastal exposure', 'Plateau spacing']
+  const materials = directions.map((title, i) => ({
+    title, upstream: 'paper-' + i, text: title + '. Dataset ID: ' + (i < 2 ? 'grid-1' : 'grid-2') + '.',
+  }))
+  const agent = mock()
+  const result = await executeBrainstorm({ ...options, model: agent.model,
+    input: { ...input, materials, budget: { ...input.budget, calls: 4 }, exploration: { directions } } })
+  expect(agent.calls.filter(row => row.role === 'investigate').map(row => row.direction)).toEqual([directions[0], directions[2]])
+  expect(result.exploration!.find(row => row.id === 'd2')?.status).toBe('blocked')
+})
+
+test('only one identical correction on the same anchors is dispatched and rechecked', async () => {
+  const agent = mock(data => data.role === 'review' ? {
+    ...answer(data), verdict: 'disputed', correction: 'Use the same season in both districts.',
+    checks: { ...pass, derivation: 'fail' },
+  } : data.role === 'correct' ? { ...answer(data), reasoning: 'Restrict comparisons to the same season.' } : answer(data))
+  const result = await executeBrainstorm({ ...options, model: agent.model })
+  expect(agent.calls.map(row => row.role)).toEqual(['investigate', 'investigate', 'review', 'review', 'correct', 'recheck'])
+  expect(result.exploration!.filter(row => row.kind === 'conclusion' && row.status === 'disputed')).toHaveLength(2)
+  expect(result.exploration!.filter(row => row.kind === 'correction' && row.status === 'blocked')).toHaveLength(1)
+  expect(result.reasons).not.toContain('budget')
+})
+
+test('opposing readings of the same anchors are distinct correction requests', async () => {
+  const agent = mock(data => {
+    if (data.role === 'correct') return { ...answer(data), reasoning: 'Restrict comparisons to the same season.' }
+    if (data.role !== 'review') return answer(data)
+    const record = data.evidence.find(row => row.text !== claim)!
+    const relation = data.direction === 'Site labels' ? 'supports' : 'contradicts'
+    return { ...answer(data), verdict: 'disputed', correction: 'Use the same season in both districts.',
+      checks: { ...pass, derivation: 'fail' }, citations: [{ id: record.id, relation }] }
+  })
+  const result = await executeBrainstorm({ ...options, model: agent.model })
+  expect(agent.calls.filter(row => row.role === 'correct')).toHaveLength(2)
+  expect(agent.calls.filter(row => row.role === 'recheck')).toHaveLength(2)
+  expect(result.exploration!.filter(row => row.kind === 'conclusion' && row.status === 'disputed')).toHaveLength(2)
+})
+
+test('one remaining correction pair prioritizes a visible counterexample over a wording failure', async () => {
+  const agent = mock(data => {
+    if (data.role === 'correct') return { ...answer(data), reasoning: 'Match the measured labels with the held-out data.' }
+    if (data.role !== 'review') return answer(data)
+    const record = data.evidence.find(row => row.text !== claim)!
+    return data.direction === 'Site labels'
+      ? { ...answer(data), checks: { ...pass, derivation: 'fail' }, correction: 'Clarify label selection.' }
+      : { ...answer(data), verdict: 'disputed', correction: 'Check the observation against the common split.',
+        citations: [{ id: record.id, relation: 'contradicts' }] }
+  })
+  const result = await executeBrainstorm({ ...options, model: agent.model,
+    input: { ...input, budget: { ...input.budget, calls: 6 } } })
+  expect(agent.calls.filter(x => x.role === 'correct').map(x => x.direction)).toEqual(['Independent test'])
+  expect(result.exploration!.find(x => x.kind === 'correction' && x.id.startsWith('d1.'))!.status).toBe('blocked')
+  expect(result.usage).toMatchObject({ modelCalls: 6, reservedTokens: 0 })
 })
 
 test('limited calls leave room for the first review, and never spend a disabled model budget', async () => {

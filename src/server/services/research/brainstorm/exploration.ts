@@ -2,7 +2,7 @@ import { sleep } from '../../../../utils/sleep.js'
 import { researchLanguage, researchLanguageInstruction } from '../../../../shared/researchLanguage.js'
 import { workflowCacheKey, type WorkflowJournalSnapshot } from '../../../../utils/workflows/journal.js'
 import { compareWork } from './analysis.js'
-import { fingerprint } from './artifacts.js'
+import { fingerprint, sampleGroups, terms } from './artifacts.js'
 import { contextCost, type createBudget } from './budget.js'
 import type { ExplorationStep, Quote, Reason, Report, RunInput } from './contracts.js'
 import { Branch, directions, reviewAttachmentLimit } from './explorationEvidence.js'
@@ -97,6 +97,43 @@ function packet(role: Role, input: RunInput, evidence: ReturnType<typeof selectE
   return { stage, system, content, maxOutputTokens: role === 'decompose' ? 1024 : 2048 }
 }
 
+// Ordered IDs and user-authored directions are stable. Only dispatch order
+// changes. Word overlap can suggest which evidence to check first, never
+// establish a positive result, independent observation or contradiction.
+function investigationOrder(branches: Branch[], rows: Quote[], conflicts: Report['conflicts']) {
+  if (branches.length < 2 || !rows.length) return branches
+  const originOf = sampleGroups(rows)
+  const available = new Set(rows.map(row => row.ref.digest))
+  const disputed = new Set(conflicts.flatMap(group => {
+    const links = group.links.filter(link => available.has(link.ref.digest))
+    return links.some(link => link.relation === 'supports') && links.some(link => link.relation === 'contradicts')
+      ? links.map(link => link.ref.digest) : []
+  }))
+  const passages = rows.map(row => ({
+    words: new Set(terms(row.quote)), source: originOf(row), disputed: disputed.has(row.ref.digest),
+  }))
+  const queue = branches.map(branch => {
+    const words = terms(branch.direction).filter(token => token.length > 1 && /\p{L}/u.test(token))
+    const matches = passages.filter(p => words.length &&
+      words.filter(word => p.words.has(word)).length >= Math.min(2, words.length))
+    return { branch, matches }
+  })
+  const seen = new Set<string>()
+  const ordered: Branch[] = []
+  while (queue.length) {
+    // Prefer a fresh test of a known disagreement, then new evidence. Repeating
+    // one passage or using another version must never multiply its priority.
+    const priority = (row: typeof queue[number]) => row.matches.some(m => m.disputed && !seen.has(m.source)) ? 2
+      : row.matches.some(m => !seen.has(m.source)) ? 1 : 0
+    let best = 0
+    for (let i = 1; i < queue.length; i++) if (priority(queue[i]!) > priority(queue[best]!)) best = i
+    const next = queue.splice(best, 1)[0]!
+    for (const match of next.matches) seen.add(match.source)
+    ordered.push(next.branch)
+  }
+  return ordered
+}
+
 export function createExploration(options: Options) {
   const { input, report, model, permitted, ledger, reason, guard, recheck, journal } = options
   const visible = compareWork(input, report.queries, permitted, [])
@@ -125,11 +162,16 @@ export function createExploration(options: Options) {
     notify()
   }
   if (requested.length) initialize(requested)
+  else if (eligible && input.budget.calls < 3) {
+    // A small budget can pay for a verification pair or a decomposition,
+    // not both. Reuse the existing localized falsification question.
+    initialize(report.subquestions.slice(-1))
+  }
 
   // Reserve room for a separate review before admitting further directions.
   // The VM limiter controls concurrency. The ledger still precharges each
   // physical attempt, including retries and requests queued before a cutoff.
-  let spareCalls = input.budget.calls - Number(!requested.length)
+  let spareCalls = input.budget.calls - Number(!branches.length)
   function enqueue(role: Role, branch?: Branch) {
     const key = role + '.' + (branch?.id ?? 'root')
     tasks.set(key, { role, branch })
@@ -138,7 +180,7 @@ export function createExploration(options: Options) {
   function jobs(role: 'decompose' | 'investigate' | 'correct') {
     const keys: string[] = []
     if (role === 'decompose') {
-      if (!requested.length && eligible) keys.push(enqueue(role))
+      if (!branches.length && eligible) keys.push(enqueue(role))
       return keys
     }
     if (role === 'investigate' && !branches.length) {
@@ -147,22 +189,36 @@ export function createExploration(options: Options) {
       notify()
       return []
     }
-    const lanes = Math.max(1, Math.floor(spareCalls / 2))
-    if (role === 'investigate') spareCalls -= Math.min(lanes, branches.length) * 2
-    for (const [index, branch] of branches.entries()) {
-      if (role === 'investigate') {
-        if (eligible && index < lanes) keys.push(enqueue(role, branch))
-        else {
-          if (eligible) reason('budget')
-          branch.mark('blocked')
-        }
-      } else if (role === 'correct' && branch.correction) {
-        if (spareCalls >= 2) {
+    if (role === 'investigate') {
+      const lanes = Math.floor(spareCalls / 2)
+      const rows = evidence.flatMap(item => item.uncertainNotation || item.overview
+        ? [] : originals.get(item.id)!.filter(row => !row.overview))
+      for (const [index, branch] of investigationOrder(branches, rows, visible.conflicts).entries()) {
+        if (eligible && index < lanes) {
           spareCalls -= 2
           keys.push(enqueue(role, branch))
         } else {
-          branch.correction.status = 'blocked'
+          if (eligible) reason('budget')
+          branch.mark('blocked')
+        }
+      }
+    } else {
+      const repairs = branches.flatMap(branch => branch.repair && branch.correction
+        ? [{ branch, correction: branch.correction, ...branch.repair,
+          bytes: Buffer.byteLength(packet('correct', input, [], branch).content) }] : [])
+      repairs.sort((a, b) => Number(b.counter) - Number(a.counter) || a.bytes - b.bytes)
+      const seen = new Set<string>()
+      for (const { branch, correction, identity } of repairs) {
+        if (seen.has(identity)) {
+          correction.status = 'blocked'
+          reason('invalid-result')
+        } else if (spareCalls < 2) {
+          correction.status = 'blocked'
           reason('budget')
+        } else {
+          seen.add(identity)
+          spareCalls -= 2
+          keys.push(enqueue(role, branch))
         }
       }
     }
@@ -228,9 +284,10 @@ export function createExploration(options: Options) {
           const result = await ledger.send(model, request, () => recheck(rows, true), abort, {
             onCharge(charge) { tokens += charge },
             hold() {
-              if (!reviewHold || reviewHold.owner === branch) return
+              const calls = role === 'decompose' ? 2 : Number(proposes)
+              if (!reviewHold || reviewHold.owner === branch) return { calls, context: 0, model: 0 }
               waiting = true
-              return reviewHold
+              return { ...reviewHold, calls: calls + 1 }
             },
             onReserve(context) {
               if (!proposes || !branch || reviewHold) return

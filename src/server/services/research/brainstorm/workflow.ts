@@ -17,7 +17,7 @@ import { workflowCacheKey, type WorkflowJournalSnapshot } from '../../../../util
 import { createLimiter } from '../../../../utils/workflows/limiter.js'
 import { executeWorkflowScript, prepareWorkflowScript } from '../../../../utils/workflows/runtime.js'
 import type { WorkflowDefinition } from '../../../../utils/workflows/types.js'
-import { compareWork } from './analysis.js'
+import { compareWork, reviewOrder } from './analysis.js'
 import { createArtifacts, fingerprint, researchQueries } from './artifacts.js'
 import { createBudget, emptyUsage } from './budget.js'
 import {
@@ -25,7 +25,7 @@ import {
 } from './contracts.js'
 import { createExploration, explorationScript } from './exploration.js'
 import {
-  allowedQuotes, applyResponse, finishReport, needsRecheck, packet,
+  allowedQuotes, applyResponse, finishReport, limitReview, needsRecheck, packet,
   type BoundModel, type ModelStage,
 } from './inference.js'
 import { evaluateLocalTrial } from './localTrial.js'
@@ -158,7 +158,8 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
   let previous = fingerprint(definition.script, runId)
   let report: Report
   let exploration: ReturnType<typeof createExploration> | undefined
-  let pending: { key: string; stage: ModelStage; data: ReturnType<typeof packet>; delayMs?: number } | undefined
+  type ReviewPacket = { key: string; data: ReturnType<typeof packet> }
+  let pending: { key: string; stage: ModelStage; current: ReviewPacket; smaller: (() => ReviewPacket)[]; delayMs?: number } | undefined
   let sent: Quote[] = []
 
   async function verify(ref: EvidenceRef) {
@@ -243,17 +244,33 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
     const key = fingerprint(workflowCacheKey(fingerprint(data.request), {
       model: model.id, digests: sent.map(row => row.ref.digest),
     }, previous))
+    // At most six proposals enter a review. Try the full request first.
+    // Smaller packets keep the full evidence and remove one lower-priority
+    // candidate at a time. The subset is part of the journal identity.
+    const order = data.reviewIds.size > 1
+      ? reviewOrder(report.candidates.filter(item => data.reviewIds.has(item.id)), conflicts) : []
+    const smaller = order.slice(1).map((_, i) => {
+      const ids = order.slice(0, -1 - i)
+      const subset = fingerprint(key, ids)
+      return { key: subset, get: () => ({ key: subset, data: limitReview(data, ids) }) }
+    })
+    const full = { key, data }
     previous = key
-    const cached = journal?.results.get(key)?.result
-    if (typeof cached === 'string') {
-      await recheck(sent, true)
-      if (applyResponse(cached, data, report, input)) {
-        ledger.replay()
-        return { replayed: true }
+    if (journal?.results.size) {
+      const cached = [{ key, get: () => full }, ...smaller].find(row => journal.results.has(row.key))
+      const result = cached && journal.results.get(cached.key)?.result
+      if (cached && typeof result === 'string') {
+        await recheck(sent, true)
+        if (applyResponse(result, cached.get().data, report, input)) {
+          previous = cached.key
+          if (cached.key !== key) reason('budget')
+          ledger.replay()
+          return { replayed: true }
+        }
       }
     }
     if (!ledger.available()) { reason('budget'); return null }
-    pending = { stage, key, data }
+    pending = { key, stage, current: full, smaller: smaller.map(row => row.get) }
     return { key, replayed: false }
   }
 
@@ -344,14 +361,25 @@ export async function executeBrainstorm(options: WorkflowOptions): Promise<RunVi
         onAgentId(agentId)
         if (exploration) return exploration.run(prompt, agentId, AbortSignal.any([signal, abortController.signal]))
         if (!model || !pending || prompt !== pending.key) throw Error('Unknown dispatch')
-        const { key, data } = pending
+        const before = ledger.usage().modelCalls
         const tokens = ledger.usage().modelTokens
         const response = (ok: boolean, retry = false) => ({
           agentId, tokens: ledger.usage().modelTokens - tokens, toolCalls: 0, value: { ok, retry },
         })
         try {
-          const result = await ledger.send(model, data.request, () => recheck(sent, true), abortController.signal)
+          let result = await ledger.send(model, pending.current.data.request, () => recheck(sent, true), abortController.signal)
           guard()
+          // Shrink only a preflight rejection. A billed attempt, cancellation,
+          // revoked grant or transport error never buys another physical call.
+          while (result.reason === 'budget' && pending.smaller.length && ledger.available() &&
+              ledger.usage().modelCalls === before) {
+            reason('budget')
+            pending.current = pending.smaller.shift()!()
+            previous = pending.current.key
+            result = await ledger.send(model, pending.current.data.request, () => recheck(sent, true), abortController.signal)
+            guard()
+          }
+          const { key, data } = pending.current
           if (result.reason) {
             reason(result.reason)
             return response(false)

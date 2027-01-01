@@ -118,6 +118,52 @@ test('final ranking retains the language selected by the question after the last
   expect(view.report?.candidates[0]?.reasons.quality).toContain('支持来源组')
 })
 
+test('a small review budget preserves a discriminating counter-test, omits other verdicts and replays the exact shortlist', async () => {
+  const sent: ModelRequest[] = []
+  const prepared: number[] = []
+  const model: BoundModel = { id: 'm', label: 'fixture', async prepare(request) {
+    const { candidates, evidence } = JSON.parse(request.content)
+    const body = JSON.stringify(request)
+    if (candidates) prepared.push(candidates.length)
+    return { body, outputLimit: request.maxOutputTokens, async send() {
+      sent.push(request)
+      const draft = JSON.parse(answer(sample, { ...request, stage: 'propose' })).candidates[0]
+      const make = (statement: string, resources: string, opposing: boolean, measured = true) => ({
+        ...draft, statement, plan: { ...draft.plan, resources,
+          success: measured ? 'Gain >= 5%' : 'Improvement', falsification: measured ? 'Gain < 5%' : 'No improvement' },
+        citations: [{ id: evidence[0].id, relation: 'supports' },
+          ...(opposing ? [{ id: evidence[1].id, relation: 'contradicts' }] : [])],
+      })
+      const text = !candidates ? JSON.stringify({ candidates: [
+        make('Check a quick preliminary estimate.', '5 seconds', false),
+        make('Replicate at a longer time scale.', '2 hours', true),
+        make('A qualitative impression.', '1 minute', true, false),
+        make('Compare both controls on the same sample.', '1 CPU, 8 minutes', true),
+      ] }) : JSON.stringify({ reviews: ['hypothesis.4', 'hypothesis.1'].map(id => ({
+        id, verdict: 'challenge', reason: 'Check opposing observations.', citations: [{ id: 'E1', relation: 'contradicts' }],
+      })) })
+      return { text, usage: { inputTokens: 180, outputTokens: Math.ceil(text.length / 4) } }
+    } }
+  } }
+  const journal = { results: new Map(), started: new Map() }
+  const scope = { ...options, model, journal, input: { ...input, budget: { ...input.budget, tokens: 6400, calls: 2 } } }
+  const view = await executeBrainstorm(scope)
+  expect(prepared[0]).toBe(4)
+  expect(sent.map(x => x.stage)).toEqual(['propose', 'challenge'])
+  const review = JSON.parse(sent[1]!.content)
+  expect(review.candidates.map((item: { id: string }) => item.id)).toEqual(['hypothesis.4'])
+  expect(review.candidates[0].citedAs).toEqual({ supports: ['E1'], contradicts: ['E2'] })
+  expect(view.report?.candidates).toHaveLength(4)
+  expect(view.report?.candidates.filter(c => c.critiques.length).map(c => c.id)).toEqual(['hypothesis.4'])
+  expect(view.reasons).toContain('budget')
+  expect(view.usage).toMatchObject({ modelCalls: 2, reservedTokens: 0 })
+  const replay = await executeBrainstorm({ ...scope, prior: view.usage })
+  expect(sent).toHaveLength(2)
+  expect(replay.usage).toMatchObject({ modelCalls: 2, replayed: 2 })
+  expect(replay.report).toEqual(view.report)
+  expect(replay.reasons).toEqual(view.reasons)
+})
+
 test('review aliases stay on the original passage when the VM reprioritizes evidence for a dispute', async () => {
   const calls: ModelRequest[] = []
   const view = await executeBrainstorm({

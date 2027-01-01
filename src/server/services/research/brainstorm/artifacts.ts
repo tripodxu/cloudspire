@@ -26,6 +26,35 @@ export function evidenceOrigin({ upstream }: Quote) {
   return doi ? 'doi:' + doi : 'label:' + upstream
 }
 
+// Only explicit data identifiers are evidence of a shared sample. Neither
+// a product family nor similar place names establish identical observations.
+const sampleId = /(?:\b(data[ _-]?set|sample)|(数据集|資料集|样本|樣本))[ _-]*(doi|id|accession|编号|編號|标识|標識)\s*[:：=]\s*([A-Za-z0-9][A-Za-z0-9_:/+.-]{0,255})(?=$|[\s,，;；。)）])/giu
+
+/** Join declared origins for independence checks, never to merge text or citations. */
+export function sampleGroups(rows: readonly Quote[]) {
+  const roots = new Map<string, string>()
+  function group(id: string): string {
+    const next = roots.get(id)
+    if (!next) return id
+    const root = group(next)
+    roots.set(id, root)
+    return root
+  }
+  for (const row of rows) {
+    const origin = group(evidenceOrigin(row))
+    for (const [, en, zh, type, token] of row.quote.matchAll(sampleId)) {
+      const id = token!.replace(/\.$/u, '')
+      if (/^(?:na|n\/a|none|null|unknown|missing|tbd)$/iu.test(id)) continue
+      const doi = normalizeDoi(id)
+      if (!doi && type!.toLowerCase() === 'doi') continue
+      const kind = /^(?:sample|样本|樣本)$/iu.test(en ?? zh!) ? 'sample' : 'dataset'
+      const sample = group(doi ? 'data-doi:' + doi : kind + ':' + id)
+      if (origin !== sample) roots.set(sample, origin)
+    }
+  }
+  return (row: Quote) => group(evidenceOrigin(row))
+}
+
 const common = new Set((
   'do does did would could can may might should will which where how what why when who is are was were under ' +
   'compare between against and for in or with over than to by on of a the an as it this that from using ' +
