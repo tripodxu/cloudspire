@@ -535,6 +535,51 @@ test('spelled time denominators, compact rates and percentage points keep their 
   }
 })
 
+test('rates retain their Chinese, calendar and inverse denominators from review to delivery', () => {
+  const s = comparison('The rainfall was 10 mm. The air temperature was 2 °C.',
+    'The rainfall was 25 mm. The reference value was 6 kg/m².', '')
+  const wrong = [
+    '降水强度为 10 毫米每小时。', '降水强度为 999 毫米/小时。', '降水率为 999 mm/年。',
+    'Rainfall was 10 mm per year.', 'Rainfall was 10 mm yr⁻¹.', 'Rainfall was 999 mm/year.',
+    'Air temperature rose 2 °C per year.', '升温为 2 摄氏度每十年。', '降水率为 6 kg/m²/秒。',
+    '气温每年上升 2 ℃。', 'Rainfall ranged from 10 mm/year to 25 mm/day.',
+    'Rainfall was 10 mm/fortnight.', 'Rainfall was 10 mm per fortnight.', 'The flux was 6 kg m⁻² fortnight⁻¹.',
+  ]
+  for (const claim of wrong) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+  expect(s.review('The two studies report different rainfall values.').status).toBe('reviewed')
+  const show = s.display()
+  for (const claim of wrong) {
+    const byline = claim.includes('kg') ? 'Reader' : 'Field'
+    expect(show(byline + ' (2022) reports ' + claim), claim).toMatch(/量值口径未核验|unverified measurement scope/u)
+  }
+})
+
+test('rates in different notations agree without exchanging calendar intervals or SI prefixes', () => {
+  const s = comparison('Rainfall was 10 毫米每小时. Annual warming was 0.1 °C/yr. The gust was 8 米/秒.',
+    'Warming was 0.3 K decade⁻¹. Rainfall was 30 mm per month. The flux was 4 kg/m²/s.', '')
+  for (const claim of [
+    '降雨量为 10 毫米。', 'Annual warming was 0.1 °C/decade.', '降水量为 30 毫米每年。',
+    'Warming was 0.3 K/year.', '气温为 0.3 K。', '阵风为 8 米/小时。', 'The flux was 4 kg/m²/yr.',
+  ]) expect(s.review(claim), claim).toMatchObject({ status: 'revise' })
+  for (const claim of [
+    'Rainfall was 1 cm/h.', '年升温率为 0.1 摄氏度/年。', 'Warming was 0.3 K per decade.',
+    '变暖趋势为 0.3 K/10年。', '气温每年上升 0.1 ℃。', 'Warming was 0.3 K (10 yr)⁻¹.',
+    '升温趋势为 0.3 K/(10 a)。', '降水率为 30 毫米/月。', 'Wind gusts reached 8 m s⁻¹.',
+    'The flux was 4 kg m-2 per second.', '降水率为 4 kg/m²/秒。',
+  ]) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'reviewed', assessments: [{ statements: {
+      checks: [{ kind: 'measurement' }],
+    } }] })
+  }
+  const show = s.display()
+  for (const claim of ['Field (2022) reports 10 mm h⁻¹.', 'Reader (2022) reports 0.3 K per decade.',
+    'Field (2022) used 32 MB files.', 'Reader (2022) describes changes per year.']) {
+    expect(show(claim), claim).toBe(claim)
+  }
+})
+
 test('temperature differences and absolute readings cannot trade Fahrenheit values', () => {
   const s = comparison('The air temperature anomaly was 2 °F. The temperature difference was 3 Δ°C.',
     'The air temperature was 8 °F. The soil temperature was 7 ℃.', '')

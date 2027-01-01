@@ -81,15 +81,34 @@ const temperature = String.raw`(?:(?:[Δ∆]|delta_?)\s*)?(?:°\s*[CF]|[℃℉]|
 // Consume the complete denominator before considering a simple unit. In
 // particular, a vertical velocity in Pa s⁻¹ is not a pressure coordinate.
 const inverse = String.raw`(?:⁻¹|\^?[−-]1)`
-const denominator = String.raw`(?:s(?:ec(?:onds?)?)?|min(?:utes?)?|h(?:r|ours?)?|d(?:ays?)?)`
-const rate = String.raw`(?:(?:\s*\/\s*|\s+per\s+)${denominator}|\s*(?:[·⋅]\s*)?${denominator}\s*${inverse})`
-const inverseTime = new RegExp('(' + denominator + ')-1$', 'u')
+// A month, year and decade do not have a fixed length in seconds. Normalize
+// spellings within each interval but never infer one trend from another.
+const intervals = {
+  s: /s(?:ec(?:s|onds?)?)?|秒[钟鐘]?/,
+  min: /min(?:s|utes?)?|分[钟鐘]/,
+  h: /h(?:rs?|ours?)?|小[时時]|[时時]/,
+  d: /d(?:ays?)?|天|日/,
+  month: /mo(?:s|nths?)?|[个個]?月/,
+  year: /yrs?|years?|a|年/,
+  decade: /decades?|(?:10|十)\s*(?:yrs?|years?|a|年)/,
+}
+const interval = '(?:' + Object.values(intervals).map(unit => unit.source).join('|') + ')'
+const denominator = `(?:${interval}|\\(\\s*${interval}\\s*\\))`
+const trendPrefix = new RegExp('每\\s*(' + interval + ')\\s*(?:上升|下降|增[加長长暖温溫]|[减減]少|升[高温溫]|降[低温溫])了?\\s*$', 'iu')
+const rate = String.raw`(?:(?:\s*[/／]\s*|\s+(?:per|every)\s+|\s*每\s*)${denominator}|\s*(?:[·⋅]\s*)?${denominator}\s*${inverse})`
+const timeSuffix = new RegExp(rate + '$', 'iu')
+const intervalNames = Object.entries(intervals).map(([name, pattern]) =>
+  ({ name, pattern: new RegExp('^(?:' + pattern.source + ')$', 'iu') }))
+// Keep an unfamiliar denominator visible to review instead of silently
+// shortening a rate to a scalar or treating it as non-numeric commentary.
+const unknownDivisor = /^\s*(?:[/／]\s*[\p{L}\d(]|(?:per|every)\s+\p{L}|每[\p{Script=Han}\d]|(?:[·⋅]\s*)?[a-z]{1,18}\s*(?:⁻\d?|\^?[−-]\d))/iu
 const area = String.raw`\s*(?:\/\s*m(?:²|\^?2)|(?:[·⋅]\s*)?m\s*(?:⁻²|\^?[−-]2))`
 const ratio = String.raw`k?g\s*(?:\/\s*kg|(?:[·⋅]\s*)?kg\s*${inverse})`
-const scaled = String.raw`(?:[mk]?[JW]|kg)${area}(?:${rate})?|${ratio}|(?:[hk]?Pa|mb(?:ar)?)(?:${rate})?`
-const symbol = String.raw`${scaled}|(?:mm|cm|km|m)(?:${rate})?|毫米|厘米|千米|米|kph|kts?|kn(?:ots?)?|[节節]|${temperature}|percent(?:age)?\s+points?|[个個]?百分[点點]|percent|%|％|(?:minutes?|mins?|hours?|hrs?|h|days?|d|分钟|小时|天|日)`
+const scaled = String.raw`(?:[mk]?[JW]|kg)${area}|${ratio}|[hk]?Pa|mb(?:ar)?`
+const numerator = String.raw`${scaled}|mm|cm|km|m|毫米|厘米|千米|米|${temperature}|percent(?:age)?\s+points?|[个個]?百分[点點]|percent|%|％`
+const symbol = String.raw`(?:${numerator})(?:${rate})?|kph|kts?|kn(?:ots?)?|[节節]|(?:minutes?|mins?|hours?|hrs?|h|days?|d|分钟|小时|天|日)`
 const quantity = new RegExp('(?<![.\\dA-Za-z_])(?<!\\d,)(' + numeric + ')(?:(?:\\s*(' + symbol + '))?\\s*(?:[-–—~至到]|\\bto\\b)\\s*(' +
-  numeric + '))?\\s*(?:[-‐‑]\\s*)?(' + symbol + ')(?![\\p{Script=Latin}\\p{N}_/⁻^·⋅]|\\s*[/·⋅^]|\\s*[smhdK](?:⁻|\\^?[−-]\\d))', 'giu')
+  numeric + '))?\\s*(?:[-‐‑]\\s*)?(' + symbol + ')(?![\\p{Script=Latin}\\p{N}_⁻^·⋅])', 'giu')
 
 function unique<T extends string>(patterns: Record<T, RegExp>, text: string): T | undefined {
   const found = (Object.keys(patterns) as T[]).filter(key => patterns[key].test(text))
@@ -149,13 +168,20 @@ const temperatureDifference = /\b(?:temperatures? (?:anomal(?:y|ies)|differences
 
 // Match equivalent printed units without rewriting the original text or
 // treating a temperature difference as an absolute thermometer reading.
-function printedUnit(symbol: string, difference: boolean) {
+function printedUnit(symbol: string, difference: boolean): string {
+  const suffix = timeSuffix.exec(symbol)
+  if (suffix) {
+    const interval = suffix[0].trim().replace(/^(?:[/／·⋅]|per|every|每)\s*/iu, '')
+      .replace(/\s*(?:⁻¹|\^?[−-]1)$/u, '').replace(/^\(\s*(.*?)\s*\)$/u, '$1')
+    const unit = intervalNames.find(entry => entry.pattern.test(interval))
+    if (!unit) return 'unsupported-divisor'
+    // A trend in degrees represents a change, not an absolute reading.
+    return printedUnit(symbol.slice(0, suffix.index), true) + '/' + unit.name
+  }
   if (/(?:points?|百分[点點])$/iu.test(symbol)) return 'percentage-points'
-  const compact = symbol.normalize('NFKC').replace(/\s+per\s+/iu, '/')
+  const compact = symbol.normalize('NFKC')
     .replace(/[\s·⋅]/gu, '').replaceAll('−', '-').replace(/\^(?=-?[12])/gu, '')
     .replace(/m-2/u, '/m2').replace(/kg-1$/u, '/kg')
-    .replace(inverseTime, '/$1').replace(/\/sec(?:onds?)?$/iu, '/s').replace(/\/minutes?$/iu, '/min')
-    .replace(/\/h(?:r|ours?)$/iu, '/h').replace(/\/days?$/iu, '/d')
   // Preserve case on SI symbols (MJ and mJ differ by nine orders of magnitude).
   if (/^(?:[mk]?[JW]|k?g|[hk]?Pa|mb(?:ar)?)/iu.test(compact)) {
     return compact.replace(/^mb(?:ar)?(?=\/|$)/u, 'hPa')
@@ -229,15 +255,21 @@ function quantities(text: string) {
     if ([match[2], match[4]].some(token => token && /^(?:kN|MB|Mb|mB)$/u.test(token))) return []
     if (/[节節]/u.test(match[0]) && (/第\s*$/u.test(text.slice(0, match.index)) ||
       !/[风風]速|[阵陣][风風]|\b(?:wind|gusts?)\b/iu.test(text))) return []
-    const raw = printedUnit(match[4]!, difference)
-    // An interval can repeat a unit in a different spelling, not a different scale.
-    if (match[2] && printedUnit(match[2], difference) !== raw) return []
+    const end = match.index + match[0].length
+    const trend = trendPrefix.exec(text.slice(Math.max(0, match.index - 32), match.index))?.[1]
+    const readUnit = (token: string) => trend && !timeSuffix.test(token)
+      ? printedUnit(token + '/' + trend, true) : printedUnit(token, difference)
+    const unit = readUnit(match[4]!)
+    // A range that changes denominator has no single comparable unit.
+    const mixed = match[2] && readUnit(match[2]) !== unit
+    if (mixed && !timeSuffix.test(match[2]!) && !timeSuffix.test(match[4]!)) return []
+    const raw = mixed || unknownDivisor.test(text.slice(end, end + 96)) ? 'unsupported-divisor' : unit
     const scale = /^(?:min(?:ute)?s?|分钟)$/u.test(raw) ? 1 : /^(?:h(?:rs?|ours?)?|小时)$/u.test(raw) ? 60
       : /^(?:days?|d|天|日)$/u.test(raw) ? 1440 : 0
     const low = Number(match[1]!.replace('−', '-'))
     const high = match[3] ? Number(match[3].replace('−', '-')) : undefined
     const time = scale ? { unit: scale === 1440 ? 'd' : scale === 60 ? 'h' : 'min', low, high } : undefined
-    return [{ start: match.index, end: match.index + match[0].length,
+    return [{ start: match.index, end,
       unit: scale ? 'minutes' : raw, low: low * (scale || 1), time,
       high: high !== undefined ? high * (scale || 1) : undefined }]
   }).filter(q => Number.isFinite(q.low) && (q.high === undefined || Number.isFinite(q.high)))
@@ -464,6 +496,7 @@ export function paperConflicts(claim: string, groups: Fact[][], lead = '', requi
     const sentence = claim.slice(0, assertion.start).split(/[。；;!\n]|\.(?!\d)/u).at(-1)! +
       claim.slice(assertion.start).split(/[。；;!\n]|\.(?!\d)/u, 1)[0]!
     const failure = (reason: string) => [{ start: assertion.start, end: assertion.end, reason }]
+    if (assertion.unit === 'unsupported-divisor') return failure('unrecognized rate denominator')
     if (assertion.unit.startsWith('count:')) {
       if (!originals.some(f => f.unit === assertion.unit && f.low === assertion.low)) return failure('unverified per-unit count')
     } else if (!groups.length) return []
