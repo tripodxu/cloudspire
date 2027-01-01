@@ -57,7 +57,7 @@ function comparison(first = result, second = 'A peak storm total of 74 mm was ob
     return review('The studies report measurements for individual events.')
   }
   const replace = (passage: string, quote = passage, doi?: string, reader?: string) => original('A. Field', passage, quote, doi, reader)
-  return { basis, check, review, report, replace, display: () => studyPublicationFilter(rows)! }
+  return { basis, check, review, report, replace, original, display: () => studyPublicationFilter(rows)! }
 }
 
 function findings(s: ReturnType<typeof comparison>) {
@@ -127,6 +127,65 @@ test('a number from a real but different paper fails even with a valid title, DO
   expect(s.report(trailing)).toMatchObject({ status: 'revise', issues: [{ code: 'citation' }] })
   const independent = 'Field (2022) reports a maximum of 82.4 mm. Reader (2022) reports 74 mm.'
   expect(show(independent)).toBe(independent)
+})
+
+test('a review binds a measurement to its explicit title before checking or indexing the sentence', () => {
+  const s = comparison()
+  const title = s.basis.paper.title
+  for (const claim of [
+    '《' + title + '》报告最大单场降水为 74 毫米。',
+    '“' + title + '” reports a maximum single-event rainfall of 74 mm.',
+    '＂' + title + '＂报告最大单场降水为 74 毫米。',
+    'A peak storm total of 74 mm was observed (『' + title + '』).',
+  ]) {
+    for (const fields of [{}, findings(s)]) {
+      expect(s.review(claim, fields), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+    }
+    const qualified = comparison().review(claim, { verdict: 'inconclusive', limitation: 'The readings need checking.' })
+    expect(qualified).toMatchObject({ status: 'partial', assessments: [{ statements: {
+      checks: [{ sentence: 1, kind: 'unlocated', links: [] }], unlocated: [1],
+    } }] })
+  }
+  // A period in an author's initial is part of the title, not a sentence break.
+  const correct = '《' + title + '》报告最大单场降水为 82.4 毫米。另一组最大单场降水为 74 毫米。'
+  expect(s.review(correct, { basis: s.check, check: s.basis })).toMatchObject({
+    status: 'reviewed', assessments: [{ statements: { checks: [
+      { sentence: 1, kind: 'measurement', links: [1] }, { sentence: 2, kind: 'measurement', links: [0] },
+    ] } }],
+  })
+  expect(s.review('《' + title + ' revised》报告最大单场降水为 82.4 毫米。')).toMatchObject({
+    status: 'revise', issues: [{ code: 'citation' }],
+  })
+})
+
+test('multiple titles in one sentence cannot exchange results or borrow a joint finding', () => {
+  const s = comparison()
+  const first = '《' + s.basis.paper.title + '》'
+  const second = '《' + s.check.paper.title + '》'
+  const paired = (a: number, b: number) => first + '报告最大单场降水为 ' + a + ' mm，' + second + '报告为 ' + b + ' mm。'
+  expect(s.review(paired(74, 82.4))).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.review(paired(82.4, 74))).toMatchObject({ status: 'reviewed', assessments: [{ statements: {
+    checks: [{ sentence: 1, kind: 'synthesis', links: [] }],
+  } }] })
+  expect(s.review(first + '和' + second + '均报告单场降水为 74 mm。')).toMatchObject({
+    status: 'revise', issues: [{ code: 'alignment' }],
+  })
+  const same = comparison(result, result, '')
+  expect(same.review(first + '和' + second + '两项研究均报告单场降水为 82.4 mm。').status).toBe('reviewed')
+  expect(same.review(second + '报告单场降水为 82.4 mm。')).toMatchObject({
+    status: 'reviewed', assessments: [{ statements: { checks: [{ sentence: 1, kind: 'measurement', links: [1] }] } }],
+  })
+})
+
+test('a named background paper cannot borrow support from the two other papers', () => {
+  const s = comparison(result, result, '')
+  const background = s.original('C. Forecaster', 'A peak storm total of 74 mm was observed.')
+  const fields = findings(s)
+  fields.papers.push({ ...background, relation: 'background' })
+  expect(s.review('Both studies report a maximum event rainfall of 82.4 mm.', fields).status).toBe('reviewed')
+  expect(s.review('《' + background.paper.title + '》报告单场降水为 82.4 mm。', fields)).toMatchObject({
+    status: 'revise', issues: [{ code: 'alignment' }],
+  })
 })
 
 test('each statement in a synthesis distinguishes body matches from interpretation without repeating text', () => {

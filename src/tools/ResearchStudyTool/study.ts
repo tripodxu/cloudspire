@@ -13,7 +13,7 @@ import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
 import { sampleRows } from './rowReferences.js'
-import { paperSampleKeys, paperScopeIssue, paperStatements } from './paperScope.js'
+import { paperSampleKeys, paperStatements } from './paperScope.js'
 import { analysisScopeIssue } from './analysisScope.js'
 import { currentDrafts, section, stageSection } from './sections.js'
 import { inspectCalculation, inspectPage, seriesSupport, tableSupport, type Reopened } from './inspection.js'
@@ -692,12 +692,11 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     return [{ ...proof, via, ...(item?.scope && { scope: item.scope }), ...(run && { sameInputRun: run }),
       ...(row.papers && { relation: row.papers[index]!.relation }) }]
   })
-  if (state.plan.purpose === 'literature' && row.verdict === 'supported' && links.length === evidence.length) {
-    const supporting = links.flatMap((link, index) => !row.papers || link.relation === 'supports'
-      ? [{ ...link, identity: evidence[index]?.paper }] : [])
-    const issue = paperScopeIssue(row.claim, supporting, state.sources)
-    if (issue) warn('alignment', issue)
-  }
+  const review = state.plan.purpose === 'literature' && links.length === evidence.length
+    ? paperStatements(row.claim, links.map((link, index) => ({ ...link, identity: evidence[index]?.paper })),
+      state.sources, row.verdict === 'supported')
+    : undefined
+  if (review?.issue) warn('alignment', review.issue)
   const dependent = paperDependency(links, state.sources)
   const synthesis = row.papers && links.length === row.papers.length ? synthesize(row.papers, links, state, dependent) : undefined
   if (!decisive) {
@@ -771,9 +770,7 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
       warn('reversal', 'Explain what changed and repeat the test with new evidence before reversing the verdict.')
     }
   }
-  const statements = state.plan.purpose === 'literature' && links.length === evidence.length
-    ? paperStatements(row.claim, links.map((link, index) => ({ ...link, identity: evidence[index]?.paper })), state.sources)
-    : undefined
+  const statements = review?.statements
   const cases = links.flatMap(link => state.samples.get(link.id)?.event?.summary ?? [])
   return { id: row.id, verdict: row.verdict, links: links.map(({ workKeys: _, ...link }) => link),
     ...(statements && { statements }), ...(synthesis && { synthesis }), ...(cases.length > 0 && { cases }) }

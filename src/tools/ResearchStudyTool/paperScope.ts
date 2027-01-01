@@ -5,6 +5,7 @@ import { knownInstant } from './timeAxis.js'
 type Located = {
   id: string
   identity?: EvidenceLink['paper']
+  relation?: string
   start?: number
   end?: number
   section?: string
@@ -396,37 +397,84 @@ export function paperConflicts(claim: string, groups: Fact[][], lead = '', requi
   })
 }
 
+// Resolve complete titles before sentence splitting. An initial, a period
+// or even a measurement inside a title is not part of the reported finding.
+function attributedStatements(claim: string, links: readonly Located[], eligible: number[]) {
+  const key = (s: string) => s.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/\s+/gu, ' ').trim()
+  const titles = links.map(link => link.identity && key(link.identity.title))
+  const names: { at: number, indices: number[] }[] = []
+  const masked = claim.replace(/《[^《》]+》|『[^『』]+』|[“"＂«「][^”"＂»」]+[”"＂»」]/gu, (raw, at: number) => {
+    const title = key(raw.slice(1, -1))
+    const indices = titles.flatMap((name, i) => name === title ? [i] : [])
+    if (!indices.length) return raw
+    names.push({ at, indices })
+    return ' '.repeat(raw.length)
+  })
+  let offset = 0
+  return masked.split(/(?<=[。！？!?;；\n])|(?<=\.)(?=\s)/u).flatMap(part => {
+    const start = offset
+    offset += part.length
+    const text = claim.slice(start, offset)
+    if (!text.trim()) return []
+    const named = names.filter(name => name.at >= start && name.at < offset)
+    if (!named.length) return [{ text, scopes: [{ part, indices: eligible }] }]
+    // Divide a comparison only when each quantity and title has an explicit
+    // partner in its own clause. Otherwise require the reading in every work.
+    if (named.length > 1) {
+      const pieces = clauses(part).filter(c => quantities(c.part).length).map(c => {
+        const from = start + c.start
+        return { part: c.part, names: named.filter(n => n.at >= from && n.at < from + c.part.length) }
+      })
+      if (pieces.length === named.length && pieces.every(c => c.names.length === 1)) {
+        return [{ text, scopes: pieces.map(c => ({ part: c.part, indices: c.names[0]!.indices })) }]
+      }
+      if (claimsAgreement(part)) {
+        const indices = [...new Set(named.flatMap(n => n.indices))]
+        return [{ text, scopes: [{ part, indices }] }]
+      }
+    }
+    return [{ text, scopes: named.map(n => ({ part, indices: n.indices })) }]
+  })
+}
+
 // A match establishes a location or compatible measurements, never
 // semantic entailment. Only approved body offsets are eligible.
-export function paperStatements(claim: string, links: readonly Located[], sources: StudySources) {
+export function paperStatements(claim: string, links: readonly Located[], sources: StudySources, supported: boolean) {
   const clean = (s: string) => s.normalize('NFC').replace(/\s+/gu, ' ').trim()
+  // Keep all titles for resolving references, but only supporting bodies
+  // can supply a reading for a supported claim. Keep original link indices.
+  const readings: Fact[][] = links.map(() => [])
   const passages = links.flatMap((link, index) => {
+    if (supported && link.relation && link.relation !== 'supports') return []
     if (link.section !== 'body' || link.start === undefined || link.end === undefined) return []
     const source = sources.get(link.id)
     if (!source || source.superseded) return []
-    return [{ index, text: clean(source.text.slice(link.start, link.end)), facts: paperFacts(link, sources) }]
+    readings[index] = paperFacts(link, sources)
+    return [{ index, text: clean(source.text.slice(link.start, link.end)) }]
   })
   if (!passages.length) return
-  const sentences = claim.split(/(?<=[。！？!?;；])|(?<=\.)\s+|\r?\n+/u).map(clean).filter(Boolean)
-  const checks = sentences.map((statement, i) => {
+  let issue: string | undefined
+  const sentences = attributedStatements(claim, links, passages.map(p => p.index))
+  const checks = sentences.map(({ text, scopes }, i) => {
     const sentence = i + 1
-    const exact = passages.filter(p => statement.length >= 8 && p.text.includes(statement)).map(p => p.index)
+    const statement = clean(text)
+    for (const { part, indices } of scopes) {
+      const [conflict] = paperConflicts(part, indices.map(index => readings[index]!), '', true)
+      if (!conflict) continue
+      if (supported) issue ??= 'Check the reported quantity (' + conflict.reason + ') against the same body passage and its scopeQuote. ' +
+        'Keep the original definition and interval, or state the unresolved comparison as inconclusive with a limitation.'
+      return { sentence, kind: 'unlocated', links: [] }
+    }
+    const candidates = passages.filter(p => scopes.every(scope => scope.indices.includes(p.index)))
+    const exact = candidates.filter(p => statement.length >= 8 && p.text.includes(statement)).map(p => p.index)
     if (exact.length) return { sentence, kind: 'verbatim', links: exact }
-    if (!facts(statement).length) return { sentence, kind: 'interpretation', links: [] }
-    const groups = passages.map(p => p.facts)
-    if (paperConflicts(statement, groups, '', true).length) return { sentence, kind: 'unlocated', links: [] }
-    const matches = passages.filter(p => p.facts.length &&
-      !paperConflicts(statement, [p.facts], '', true).length).map(p => p.index)
+    if (!scopes.some(scope => facts(scope.part).length)) return { sentence, kind: 'interpretation', links: [] }
+    const matches = candidates.filter(p => readings[p.index]!.length && scopes.every(scope =>
+      !paperConflicts(scope.part, [readings[p.index]!], '', true).length)).map(p => p.index)
     return { sentence, kind: matches.length ? 'measurement' : 'synthesis', links: matches }
   })
   // Keep warning positions even when the display cap omits individual details.
   const unlocated = checks.filter(check => check.kind === 'unlocated').map(check => check.sentence)
-  return { checks: checks.slice(0, 8), ...(checks.length > 8 && { omitted: checks.length - 8 }),
-    ...(unlocated.length && { unlocated }) }
-}
-
-export function paperScopeIssue(claim: string, links: readonly Located[], sources: StudySources) {
-  const [conflict] = paperConflicts(claim, links.map(link => paperFacts(link, sources)), '', true)
-  if (conflict) return 'Check the reported quantity (' + conflict.reason + ') against the same body passage and its scopeQuote. ' +
-    'Keep the original definition and interval, or state the unresolved comparison as inconclusive with a limitation.'
+  return { issue, statements: { checks: checks.slice(0, 8), ...(checks.length > 8 && { omitted: checks.length - 8 }),
+    ...(unlocated.length && { unlocated }) } }
 }
