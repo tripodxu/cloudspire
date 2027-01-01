@@ -2,6 +2,7 @@ import { z } from 'zod/v4'
 import { normalizeArxiv, normalizeDoi } from '../../../src/shared/researchIdentifiers'
 import { scanForSecrets } from '../../../src/services/teamMemorySync/secretScanner'
 import { hash } from './cliReport'
+import { isStudyCalculation } from './studyTiming'
 
 export const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/)
 const text = z.string().trim().min(1).max(2048)
@@ -129,12 +130,11 @@ const summaryReceipt = z.object({
     sha256: digest, columnIndex: count.positive(), compareIndex: count.positive().optional(), paired: errors.optional(),
   }),
 })
+const clock = z.object({ call: count.positive(), finishedMs: count.optional(), durationMs: count.optional() })
 const record = z.object({
   calls: z.array(z.unknown()).default([]),
   tools: z.array(z.unknown()).default([]),
-  timing: z.object({
-    calculations: z.array(z.object({ call: count.positive(), finishedMs: count.optional() })),
-  }).optional(),
+  timing: z.object({ calculations: z.array(clock), computeMs: count.optional() }).optional(),
   status: z.enum(['completed', 'blocked', 'failed', 'timeout']), answerSha256: digest,
   model: text, permissions: z.object({ mode: text, available: tools }), elapsedMs: count,
   requests: z.array(z.object({ maxTokens: count.optional() })),
@@ -145,6 +145,32 @@ const record = z.object({
     outputsReadBack: count.optional(),
   }),
 })
+
+function consistentClock(item: z.infer<typeof clock>, elapsedMs: number) {
+  const end = item.finishedMs ?? elapsedMs
+  return end <= elapsedMs && (item.durationMs === undefined || item.durationMs <= end)
+}
+
+const attempt = z.object({ tool: z.string(), action: z.string().optional(), failed: z.boolean().optional() })
+
+// studyTiming.report records all calculation attempts in call order, including
+// failures and retries that are deliberately absent from the reviewable results.
+function measuredComputeMs({ calls, timing, status, elapsedMs }: z.infer<typeof record>) {
+  if (status !== 'completed' || timing?.computeMs === undefined) return
+  let total = 0
+  let index = 0
+  for (const [i, raw] of calls.entries()) {
+    const call = attempt.safeParse(raw).data
+    if (!call) return
+    if (!isStudyCalculation(call)) continue
+    const item = timing.calculations[index++]
+    if (call.failed === undefined || !item || item.call !== i + 1 || item.durationMs === undefined ||
+      !consistentClock(item, elapsedMs)) return
+    // Parallel attempts can legitimately sum to more than the wall time.
+    total += item.durationMs
+  }
+  if (index === timing.calculations.length && total === timing.computeMs) return total
+}
 
 function projectCalculations(run: z.infer<typeof record>, materials: string[]) {
   // MCP stores the call and its measurements separately without a common ID.
@@ -168,12 +194,13 @@ function projectCalculations(run: z.infer<typeof record>, materials: string[]) {
     const reviewable = (!native || native.tool) && !native?.scope && rows !== undefined && valid !== undefined &&
       Number.isSafeInteger(rows) && Number.isSafeInteger(valid) && rows >= valid && valid > 0
     const clocks = run.timing?.calculations.filter(row => row.call === i + 1)
-    const finishedMs = clocks?.length === 1 ? clocks[0]!.finishedMs : undefined
+    const item = clocks?.length === 1 ? clocks[0] : undefined
+    const finishedMs = item && consistentClock(item, run.elapsedMs) ? item.finishedMs : undefined
     return [{
       action, source: sources[0]!, statistics,
       ...(native?.scope && { scope: native.scope }),
       ...(reviewable && { call: i + 1 }),
-      ...(reviewable && finishedMs !== undefined && finishedMs <= run.elapsedMs && { finishedMs }),
+      ...(reviewable && finishedMs !== undefined && { finishedMs }),
     }]
   })
 }
@@ -192,10 +219,14 @@ export function normalize(summary: unknown, answer: string, info: unknown) {
   const inputTokens = usage?.input_tokens === undefined ? undefined
     : usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
   const calculations = projectCalculations(run, shared.materials)
+  const measured = measuredComputeMs(run)
+  const timed = status === 'completed' && calculations.some(item => item.finishedMs !== undefined)
   return {
     ...originInfo, shared, profile, model, permission: permissions.mode, answer, status, evidence, calculations,
+    ...(measured !== undefined && { measuredComputeMs: measured }),
     cost: { elapsedMs, requests: requests.length, inputTokens, outputTokens: usage?.output_tokens,
-      firstValidMs: originInfo.firstValidMs, computeMs: originInfo.computeMs },
+      firstValidMs: timed ? originInfo.firstValidMs : undefined,
+      computeMs: measured === originInfo.computeMs ? measured : undefined },
   }
 }
 

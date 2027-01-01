@@ -6,6 +6,7 @@ import { hash } from './cliReport'
 import { answers, freeze, normalize, pair, snapshot } from './blindProtocol'
 import { evaluate, matches, reveal } from './blindScore'
 import { main } from './blind'
+import { createStudyTiming, reviewedStudyTiming } from './studyTiming'
 
 const sides = [{ name: 'control', commit: 'a'.repeat(40) }, { name: 'variant', commit: 'b'.repeat(40) }]
 const tools = ['read', 'write']
@@ -121,28 +122,108 @@ test('numerical units, UTC offsets, station IDs, dates and event equality are ev
   expect(matches({ ...base, ...event, value: 5 }, { ...event, op: 'gt', happened: true })).toBe(false)
 })
 
+function timedStudy(id: string) {
+  const read = { tool: 'mcp__study__read', failed: false }
+  const failed = { tool: 'ResearchStudy', action: 'series', failed: true }
+  const computed = { tool: 'ResearchStudy', action: 'analyze', status: 'computed', failed: false,
+    sourceHash: hash('material ' + id), statistics: { rows: 3, valid: 2, sum: 4 } }
+  const calls = [read, failed, computed]
+  const timer = createStudyTiming(0)
+  for (const [call, ms, durationMs] of [[failed, 50, 15], [computed, 300, 30]] as const) {
+    timer.finish(call, { parent_tool_use_id: null, timestamp: new Date(ms).toISOString(),
+      durationMs, message: { content: [{ type: 'tool_result' }] } })
+  }
+  return { calls, timing: timer.report(calls, 400, true) }
+}
+
 test('cost reductions require equal valid outcomes and measured costs across the full batch', () => {
   const plan = freeze(protocol())
-  const build = (unknown: boolean) => pair(plan, ['t1', 't2'].flatMap(id => [run(id, 0, {
-    calls: [{ tool: 'ResearchStudy', action: 'analyze', status: 'computed', failed: false,
-      sourceHash: hash('material ' + id), statistics: { rows: 3, valid: 2, sum: 4 } }],
-  }),
-    run(id, 1, { elapsedMs: 400, ...(unknown && { usage: undefined }) })]))
+  const build = (missing: boolean) => pair(plan, ['t1', 't2'].flatMap(id => [
+    run(id, 0, timedStudy(id)),
+    run(id, 1, { ...timedStudy(id), elapsedMs: 400, ...(missing && { usage: undefined }) }),
+  ]))
   for (const missing of [false, true]) {
     const batch = build(missing)
     const { first, audit } = assessment(batch)
     for (const row of first) row.readings[0]!.value = 4
     expect(evaluate(batch, first, audit)).toMatchObject({
-      conclusion: missing ? 'inconclusive' : 'lower-cost', pairs: { both: 2 },
+      conclusion: 'inconclusive', pairs: { both: 2 },
+      sides: [0, 1].map(() => ({ cost: { firstValidMs: { n: 0, missing: 2, perValid: null } } })),
     })
-    const verified = audit.map((row, i) => batch.rows[i]!.side ? row :
-      { ...row, checks: row.checks.map(check => ({ ...check, call: 1 })) })
-    expect(evaluate(batch, first, verified)).toMatchObject({ conclusion: 'inconclusive',
+    const verified = audit.map(row => ({ ...row, checks: row.checks.map(check => ({ ...check, call: 3 })) }))
+    expect(evaluate(batch, first, verified)).toMatchObject({
+      conclusion: missing ? 'inconclusive' : 'lower-cost', pairs: { both: 2 },
+      sides: [0, 1].map(() => ({ checkedInTime: 2,
+        cost: { firstValidMs: { knownTotal: 600, n: 2 }, computeMs: { knownTotal: 90, n: 2 } } })),
+    })
+    const oneSide = verified.map((row, i) => batch.rows[i]!.side ? audit[i]! : row)
+    expect(evaluate(batch, first, oneSide)).toMatchObject({ conclusion: 'inconclusive',
       sides: [{ checkedInTime: 2 }, { checkedInTime: 0 }] })
     audit[0]!.checks[0]!.addressed = false
     expect(evaluate(batch, first, audit).sides.reduce((n, side) => n + side.missed, 0)).toBe(1)
     first[0]!.readings.length = 0
     expect(evaluate(batch, first, audit).conclusion).toBe('incomplete')
+  }
+})
+
+test('declared clocks alone cannot make a historical or unmeasured batch cheaper', () => {
+  const batch = pair(freeze(protocol()), ['t1', 't2'].flatMap(id => [
+    run(id, 0), run(id, 1, { elapsedMs: 400 }),
+  ]))
+  const { first, audit } = assessment(batch)
+  for (const row of first) row.readings[0]!.value = 4
+  for (const { run } of batch.rows) {
+    expect(run!.cost.firstValidMs).toBeUndefined()
+    expect(run!.cost.computeMs).toBeUndefined()
+    // Previously sealed runs carried the origin's claims without timing receipts.
+    Object.assign(run!.cost, { firstValidMs: 300, computeMs: 45 })
+  }
+  expect(evaluate(batch, first, audit)).toMatchObject({
+    conclusion: 'inconclusive', pairs: { both: 2 },
+    sides: [0, 1].map(() => ({ passed: 2, cost: {
+      firstValidMs: { n: 0, missing: 2 }, computeMs: { n: 0, missing: 2 },
+    } })),
+  })
+})
+
+test('compute cost needs every measured attempt, including failed retries, and a consistent total', () => {
+  const { calls, timing } = timedStudy('t1')
+  const summary = { ...study('t1'), calls, timing }
+  const clocks = reviewedStudyTiming(summary, [3])
+  expect(clocks).toEqual({ firstValidMs: 300, computeMs: 45 })
+  const [failed, completed] = timing.calculations
+  const project = (override: object) => run('t1', 0, { calls, timing: { ...timing, ...override } })
+  for (const override of [
+    { computeMs: 30 },
+    { computeMs: undefined },
+    { calculations: [{ ...completed, durationMs: 45 }] },
+    { calculations: [{ ...failed, durationMs: 14 }, completed] },
+    { computeMs: 44, calculations: [{ ...failed, durationMs: 14 }, completed] },
+    { calculations: [{ ...failed, call: 1 }, completed] },
+    { calculations: [{ ...failed, durationMs: undefined }, completed] },
+    { calculations: [{ ...failed, finishedMs: 5 }, completed] },
+    { calculations: [failed, completed, { ...completed, durationMs: 0 }] },
+  ]) expect(project(override).cost.computeMs).toBeUndefined()
+  expect(project({ calculations: [failed, { ...completed, durationMs: 301 }] }).cost.firstValidMs).toBeUndefined()
+  expect(project({ calculations: [failed, completed, completed] }).cost.firstValidMs).toBeUndefined()
+  expect(run('t1', 0, { ...summary, status: 'failed' }).cost.computeMs).toBeUndefined()
+})
+
+test('measured zero and overlapping MCP and native attempts are both valid costs', () => {
+  for (const durationMs of [0, 300]) {
+    const calls = [{ tool: 'mcp__study__summarize', failed: true }, timedStudy('t1').calls[2]!]
+    const timer = createStudyTiming(0)
+    for (const call of calls) timer.finish(call, {
+      parent_tool_use_id: null, timestamp: new Date(300).toISOString(), durationMs,
+      message: { content: [{ type: 'tool_result' }] },
+    })
+    const sample = study('t1')
+    const summary = { ...sample, calls, timing: timer.report(calls, sample.elapsedMs, true) }
+    const clocks = reviewedStudyTiming(summary, [2])
+    const measured = normalize(summary, answer, {
+      task: 't1', side: sides[0]!.name, commit: sides[0]!.commit, ...clocks,
+    })
+    expect(measured.cost).toMatchObject({ firstValidMs: 300, computeMs: 2 * durationMs })
   }
 })
 

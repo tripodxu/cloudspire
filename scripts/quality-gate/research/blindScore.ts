@@ -133,7 +133,7 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
         const valid = !!(delivered && evidence?.autonomous && !hard.length && correct && supported &&
           proof?.reproduced && !missed)
         const call = proof?.call
-        const receipt = call === undefined ? undefined : run?.calculations.find(item => item.call === call)
+        const receipt = call === undefined ? undefined : run?.calculations?.find(item => item.call === call)
         if (call !== undefined) {
           requireThat(t.computable && ['number', 'time', 'location', 'event'].includes(g.kind) &&
             proof?.reproduced && run?.evidence.statisticsComputed && receipt, 'unverified calculation reference')
@@ -143,11 +143,18 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
           omitted: !answer || r?.kind === 'omitted', reproduced: proof?.reproduced === true }
       })
       const checked = goals.filter(g => g.valid && g.call !== undefined)
-      if (checked.length && run?.cost.firstValidMs !== undefined && checked.every(g => g.finishedMs !== undefined)) {
-        requireThat(run.cost.firstValidMs === Math.min(...checked.map(g => g.finishedMs!)), 'first calculation time mismatch')
+      const cost = run && { ...run.cost }
+      if (cost) {
+        // An origin can declare times even on an old run without clocks. Keep
+        // its scientific score, but never count unverified costs as measured.
+        if (cost.computeMs !== run?.measuredComputeMs) cost.computeMs = undefined
+        if (!checked.length || checked.some(g => g.finishedMs === undefined)) cost.firstValidMs = undefined
+        else if (cost.firstValidMs !== undefined) {
+          requireThat(cost.firstValidMs === Math.min(...checked.map(g => g.finishedMs!)), 'first calculation time mismatch')
+        }
       }
       return {
-        status: run?.status ?? 'missing', cost: run?.cost, online: run?.online, hard, goals, passed: goals.every(g => g.valid),
+        status: run?.status ?? 'missing', cost, online: run?.online, hard, goals, passed: goals.every(g => g.valid),
         planOnly: !!mark?.planOnly && t.computable, reviewed: answer !== '[withheld]' &&
           mark?.readings.length === t.goals.length && evidence?.checks.length === t.goals.length,
         checkedInTime: checked.length > 0,

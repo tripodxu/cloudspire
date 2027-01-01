@@ -31,7 +31,7 @@ function milliseconds(value: unknown, limit: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= limit
 }
 
-function calculation(call: Call) {
+export function isStudyCalculation(call: Call) {
   return call.tool === 'mcp__study__summarize' ||
     (call.tool === 'ResearchStudy' && (call.action === 'analyze' || call.action === 'series'))
 }
@@ -39,7 +39,7 @@ function calculation(call: Call) {
 export function createStudyTiming(started: number) {
   const results = new WeakMap<Call, { finishedMs: number; durationMs: unknown }>()
   function finish(call: Call, frame: Result) {
-    if (!calculation(call) || frame.parent_tool_use_id !== null || frame.isReplay || frame.isSynthetic ||
+    if (!isStudyCalculation(call) || frame.parent_tool_use_id !== null || frame.isReplay || frame.isSynthetic ||
         frame.message.content.length !== 1) return
     const { timestamp, durationMs } = frame
     const at = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN
@@ -52,7 +52,7 @@ export function createStudyTiming(started: number) {
     let measured = completed
     let total = 0
     for (const [index, call] of calls.entries()) {
-      if (!calculation(call)) continue
+      if (!isStudyCalculation(call)) continue
       const item: Measurement = { call: index + 1 }
       calculations.push(item)
       const result = results.get(call)
@@ -79,7 +79,7 @@ export function createStudyTiming(started: number) {
 }
 
 function reviewable(call: Call) {
-  if (!calculation(call) || call.failed !== false) return false
+  if (!isStudyCalculation(call) || call.failed !== false) return false
   // The isolated summarize tool rejects an empty common sample.
   if (call.tool === 'mcp__study__summarize') return true
   const { rows, valid } = call.statistics ?? {}
