@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { parseBibliography } from './bibliography.js'
+import { parseBibliography, parseBibliographyRows } from './bibliography.js'
+import { fingerprint } from './model.js'
 import { pullZotero, syncZotero } from './zoteroSync.js'
 import { type Transport } from './zoteroTransport.js'
 
@@ -90,6 +91,85 @@ test('an incremental pull catches collisions with unchanged items and an identif
   expect(parseBibliography(JSON.stringify(receipt), 'zotero')).toMatchObject([{ doi: '10.1234/b', abstract: 'Revision 3' }])
 })
 
+test('a v1 cursor permits added identifiers and layout changes but retains the last confirmed identity across conflicts', async () => {
+  const old = { cloudspire: {
+    format: 'zotero-v1', project, library, collection, owner: 123, version: 7, versions: { [first]: 7 },
+    identities: { [first]: { ids: [fingerprint('doi:10.1234/abc')], title: fingerprint('title:华南降雨') } },
+    omitted: [],
+  } }
+  let revision = 8
+  let changes: object = {}
+  const draft = 'arXiv: 2306.12345v2'
+  const { access, writes } = fixture(url => {
+    if (url.searchParams.get('format') === 'versions') return reply({ [first]: revision }, revision)
+    return reply([entry(first, revision, {
+      title: '华 南 降 雨', publicationTitle: 'Journal', extra: draft, abstractNote: 'Updated summary', ...changes,
+    })], revision, 1)
+  })
+  let receipt = await pullZotero(access, JSON.stringify(old))
+  expect(receipt.cloudspire.status).toBe('ready')
+  const saved = receipt.cloudspire.identities[first]!
+  expect(saved.ids).toHaveLength(2)
+  expect(parseBibliography(JSON.stringify(receipt), 'zotero')).toMatchObject([
+    { doi: '10.1234/abc', arxiv: '2306.12345v2', abstract: 'Updated summary' },
+  ])
+  for (changes of [{ title: '华北降雨' }, { DOI: '10.1234/other' }, { extra: 'arXiv: 2306.54321' }, { DOI: '' }]) {
+    revision++
+    receipt = await pullZotero(access, JSON.stringify(receipt))
+    expect(receipt.items).toEqual([])
+    expect(receipt.cloudspire).toMatchObject({ omitted: [first], status: 'partial', identities: { [first]: saved } })
+  }
+  changes = {}
+  revision++
+  receipt = await pullZotero(access, JSON.stringify(receipt))
+  expect(receipt.cloudspire).toMatchObject({ omitted: [], status: 'ready' })
+  expect(receipt.items).toHaveLength(1)
+  expect(writes).toEqual([])
+})
+
+test('a shared draft cannot authorize editing a different publication or accepting a switched readback', async () => {
+  const source = '@article{a,title={Seasonal changes},journal={Journal},doi={10.1234/abc},arxiv={2306.12345v2}}'
+  for (const drift of ['before', 'after']) {
+    const { access, writes } = fixture((url, req) => {
+      if (req.method === 'PATCH') return new Response(null, { status: 204, headers: version(11) })
+      const listing = url.pathname.endsWith('/items/top')
+      const item = entry(first, listing ? 8 : 11, {
+        extra: 'arXiv: 2306.12345v2', publicationTitle: 'Journal', collections: listing ? [] : [collection],
+        DOI: !listing || drift === 'before' ? '10.1234/other' : '10.1234/abc',
+      })
+      return listing ? reply([item], 10, 1) : reply(item, 11)
+    })
+    const preview = await syncZotero(access, source, [])
+    const result = await syncZotero(access, source, [], preview.approve!)
+    expect(result.status).toBe('partial')
+    expect(result.actions[0]).toMatchObject(drift === 'before' ? { kind: 'review' } : { kind: 'add', outcome: 'unverified' })
+    expect(writes).toHaveLength(drift === 'before' ? 0 : 1)
+  }
+})
+
+test('a journal entry with a draft link and no venue stays published across pull, preview, create and readback', async () => {
+  const common = { extra: 'arXiv: 2306.12345v2' }
+  const existing = entry(first, 8, common)
+  const read = fixture(url => url.searchParams.get('format') === 'versions' ? reply({ [first]: 8 }) : reply([existing], 10, 1))
+  const draft = '@misc{d,type={preprint},title={Seasonal changes},doi={10.1234/abc},arxiv={2306.12345v2}}'
+  const blocked = await syncZotero(read.access, draft, ['lab'])
+  expect(blocked.actions[0]?.kind).toBe('review')
+  const selection = JSON.stringify(await pullZotero(read.access))
+  expect(parseBibliographyRows(selection, 'zotero')).toMatchObject([
+    { edition: 'published', citation: { doi: '10.1234/abc', arxiv: '2306.12345v2' } },
+  ])
+  expect((await syncZotero(read.access, selection, [])).actions[0]?.kind).toBe('unchanged')
+  const { access, writes } = fixture((url, req) => {
+    if (url.pathname.endsWith('/items/top')) return reply([], 10, 0)
+    if (req.method === 'POST') return reply({ success: { 0: second }, failed: {} }, 11)
+    return reply(entry(second, 11, common), 11)
+  })
+  const plan = await syncZotero(access, selection, [])
+  const result = await syncZotero(access, selection, [], plan.approve!)
+  expect(writes[0]!.body[0]).toMatchObject({ itemType: 'journalArticle', DOI: '10.1234/abc', ...common })
+  expect(result).toMatchObject({ status: 'applied', actions: [{ kind: 'create', outcome: 'verified' }] })
+})
+
 test('group permission does not leak from another group, and edits after review invalidate an approval', async () => {
   let revision = 10
   const allowed = fixture(() => reply([], revision, 0))
@@ -124,10 +204,12 @@ test('an arXiv anchor and its version stay together across Cloudspire selection 
 test('a second page downloads only the last changed key and excludes anonymous records rather than re-importing them', async () => {
   const keys = Array.from({ length: 51 }, (_, i) => 'ABCD' + String(2000 + i))
   const batches: string[][] = []
+  let repeated = false
   const { access } = fixture(url => {
     if (url.searchParams.get('format') === 'versions') return reply(Object.fromEntries(keys.map(key => [key, 9])), 10, 51)
     const batch = url.searchParams.get('itemKey')!.split(',')
     batches.push(batch)
+    if (repeated && batch.length === 1) return reply([entry(keys[0]!, 9)], 10, 1)
     return reply(batch.map(key => entry(key, 9, { title: key, DOI: key === keys[50] ? '' : '10.1234/' + key })), 10, batch.length)
   })
   const result = await pullZotero(access)
@@ -137,6 +219,8 @@ test('a second page downloads only the last changed key and excludes anonymous r
   const next = await pullZotero(access, JSON.stringify(result))
   expect(batches.at(-1)).toEqual(keys.slice(50))
   expect(next.cloudspire.status).toBe('partial')
+  repeated = true
+  await expect(pullZotero(access)).rejects.toThrow('collection-changed')
 })
 
 test('a conflicting DOI resolver URL blocks creation even when the primary ID and title are different', async () => {

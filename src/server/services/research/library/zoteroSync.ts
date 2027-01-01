@@ -1,7 +1,7 @@
 import { z } from 'zod/v4'
 import {
-  BIBLIOGRAPHY_BYTES, CITATION_LIMIT, exportBibliography, normalizeArxiv, normalizeDoi,
-  parseBibliography, type Citation,
+  BIBLIOGRAPHY_BYTES, CITATION_LIMIT, exportPaperBibliography, normalizeArxiv, normalizeDoi,
+  parseBibliography, parseBibliographyRows, type Citation,
 } from './bibliography.js'
 import { comparableTitle, matchesArxivDoi } from './discoveryIdentity.js'
 import { editionKind, fingerprint } from './model.js'
@@ -26,13 +26,19 @@ const cursor = z.object({
   owner: z.int().positive(), version: revision, versions, identities: z.record(objectKey, identity), omitted: z.array(objectKey),
 })
 
+type Selection = { citation: Citation; edition: ReturnType<typeof editionKind> }
+
 function decode(value: unknown) {
   const { data, key, version } = envelope.parse(value)
   requireZotero((data.key === undefined || data.key === key) && (data.version === undefined || data.version === version) &&
     !['note', 'attachment', 'annotation'].includes(data.itemType), 'invalid-item')
   const [citation] = parseBibliography(JSON.stringify([value]), 'zotero')
   requireZotero(citation, 'invalid-item')
-  return { key, version, data, citation }
+  // Minimal journal entries may have a DOI and a draft link but no venue.
+  // Zotero's explicit item type is stronger than inferring a draft from that omission.
+  const edition: Selection['edition'] = data.itemType === 'journalArticle' || data.itemType === 'conferencePaper' ? 'published'
+    : data.itemType === 'preprint' ? 'preprint' : editionKind(citation)
+  return { key, version, data, citation, edition }
 }
 type Item = ReturnType<typeof decode>
 
@@ -58,8 +64,8 @@ function aliases(citation: Citation) {
     ...(citation.title ? ['title:' + comparableTitle(citation.title)] : [])]
 }
 
-function sameEdition(a: Citation, b: Citation) {
-  return anchored(a) && anchored(b) && a.doi === b.doi && a.arxiv === b.arxiv && editionKind(a) === editionKind(b) &&
+function sameEdition({ citation: a, edition }: Selection, { citation: b, edition: other }: Selection) {
+  return anchored(a) && anchored(b) && a.doi === b.doi && a.arxiv === b.arxiv && edition === other &&
     comparableTitle(a.title!) === comparableTitle(b.title!)
 }
 
@@ -118,7 +124,10 @@ export async function pullZotero(access: ZoteroAccess, after?: string) {
   for (const { key, citation } of incoming) {
     if (!anchored(citation)) { disputed.add(key); continue }
     const marker = { ids: identifiers(citation).map(id => fingerprint(id)), title: fingerprint('title:' + comparableTitle(citation.title!)) }
-    if (identities[key] && !identities[key].ids.some(id => marker.ids.includes(id))) disputed.add(key)
+    // An existing DOI may gain a draft link (or vice versa). Keeping just
+    // the draft link cannot vouch for a replaced DOI, or a different title.
+    const known = identities[key]
+    if (known && (known.title !== marker.title || !known.ids.every(id => marker.ids.includes(id)))) disputed.add(key)
     index(key, marker)
     identities[key] = marker
   }
@@ -128,8 +137,10 @@ export async function pullZotero(access: ZoteroAccess, after?: string) {
     if (known) identities[key] = known
     else delete identities[key]
   }
-  const accepted = incoming.filter(item => !disputed.has(item.key)).map(item => item.citation)
-  const items: unknown[] = JSON.parse(exportBibliography(accepted, 'zotero'))
+  const accepted = incoming.filter(item => !disputed.has(item.key)).map(({ citation, edition }) => ({
+    citation, edition, provenance: { edition: 'zotero' },
+  }))
+  const items: unknown[] = JSON.parse(exportPaperBibliography(accepted, 'zotero'))
   const status = omitted.length || removed.length ? 'partial' : items.length ? 'ready' : 'unchanged'
   const snapshot = { cloudspire: { format: 'zotero-v1', project, library, collection, owner: client.owner,
     version, versions: current, identities, removed, omitted, status }, items }
@@ -168,7 +179,8 @@ type Action = {
   outcome?: 'verified' | 'failed' | 'conflict' | 'unverified' | 'skipped'
 }
 
-function action(citation: Citation, row: number, matches: Item[], duplicate: boolean, collection: string, tags: string[]): Action {
+function action(selection: Selection, row: number, matches: Item[], duplicate: boolean, collection: string, tags: string[]): Action {
+  const { citation, edition: kind } = selection
   const { title, doi, arxiv } = citation
   const review = (reason: string): Action => ({ row, title, kind: 'review', reason })
   if (!anchored(citation)) return review('check-title-and-identifier')
@@ -178,7 +190,6 @@ function action(citation: Citation, row: number, matches: Item[], duplicate: boo
   if (!existing) {
     // Create a minimal bibliographic stub. Never upload a source file, abstract,
     // author list, saved link, notes, or implicit tags from the selected export.
-    const kind = editionKind(citation)
     const itemType = kind === 'preprint' && arxiv ? 'preprint'
       : kind === 'published' && doi && !citation.conference ? 'journalArticle' : undefined
     if (!itemType) return review('unsupported-edition')
@@ -187,7 +198,7 @@ function action(citation: Citation, row: number, matches: Item[], duplicate: boo
       tags: additions, collections: [collection], relations: {},
     } }
   }
-  if (existing.data.deleted || !sameEdition(citation, existing.citation)) return review('different-or-deleted-edition')
+  if (existing.data.deleted || !sameEdition(selection, existing)) return review('different-or-deleted-edition')
   const { key, version, data } = existing
   const extra = additions.filter(t => !data.tags.some(old => old.tag === t.tag))
   const body = {
@@ -206,7 +217,7 @@ const written = z.object({
 
 // A lost response is not evidence of failure. Never replay an uncertain
 // create. A fresh preview will match items already present on the next run.
-async function apply(client: ZoteroClient, actions: Action[], input: Citation[], remote: Awaited<ReturnType<typeof catalog>>,
+async function apply(client: ZoteroClient, actions: Action[], input: Selection[], remote: Awaited<ReturnType<typeof catalog>>,
   collection: string, tags: string[]) {
   const creates = actions.filter(a => a.kind === 'create')
   const updates = actions.filter(a => a.kind === 'add')
@@ -221,7 +232,7 @@ async function apply(client: ZoteroClient, actions: Action[], input: Citation[],
     const item = await inspect(a)
     const prior = remote.records.get(a.key!)
     return !item.data.deleted && item.version === assigned && item.version > (a.version ?? remote.version) &&
-      sameEdition(item.citation, input[a.row - 1]!) && item.data.collections.includes(collection) &&
+      sameEdition(item, input[a.row - 1]!) && item.data.collections.includes(collection) &&
       tags.every(tag => item.data.tags.some(t => t.tag === tag)) &&
       (!prior || prior.data.collections.every(key => item.data.collections.includes(key)) &&
         prior.data.tags.every(t => item.data.tags.some(u => u.tag === t.tag && (u.type ?? 0) === (t.type ?? 0))))
@@ -272,12 +283,14 @@ async function apply(client: ZoteroClient, actions: Action[], input: Citation[],
 }
 
 export async function syncZotero(access: ZoteroAccess, source: string, labels: string[], approve?: string) {
-  const input = parseBibliography(source)
+  const input = parseBibliographyRows(source).map(({ citation, edition }) => ({
+    citation, edition: edition ?? editionKind(citation),
+  }))
   requireZotero(input.length <= 50 && !source.includes(access.token), 'invalid-selection')
   const tags = [...new Set(z.array(tag).max(32).parse(labels))]
   const { project, library, collection } = access
   const client = await openZotero(access, approve !== undefined)
-  const selected = input.map(aliases)
+  const selected = input.map(row => aliases(row.citation))
   const remote = await catalog(client, selected)
   const actions = input.map((paper, i) => {
     const overlaps = (terms: string[]) => terms.some(term => selected[i]!.includes(term))
