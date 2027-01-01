@@ -107,7 +107,7 @@ python3 -I -B research_compute.py run PLAN.json INPUT.csv NEW.json --job-id REAL
 python3 -I -B research_compute.py verify PLAN.json INPUT.csv NEW.json --job-id REAL_JOB_ID
 ```
 
-**Slurm。** 在有 `sbatch` 和 `sacct` 的节点上操作。两个脚本放在同一目录，Python 路径、计划、输入和结果目录须对计算节点可见。先预览，输出中的路径留在站点内。
+**Slurm。** 在有 `sbatch` 和 `sacct` 的节点上操作。计算脚本与调度脚本放在同一目录，格点任务还需 `research_grid.py`。Python 路径、计划、输入和结果目录须对计算节点可见。先预览，输出中的路径留在站点内。
 
 ```sh
 python3 -I -B research_slurm.py PLAN.json INPUT.csv NEW.json
@@ -119,14 +119,16 @@ python3 -I -B research_slurm.py PLAN.json INPUT.csv NEW.json
 python3 -I -B research_slurm.py PLAN.json INPUT.csv NEW.json --submit
 ```
 
-保留计划目录下的 `.cloudspire-*.request` 和 `.cloudspire-*.job`。若改用 `--ledger DIR`，所有调用都指定同一个已有共享目录。排队时保留原计划、路径和输入。拿到编号后，在允许复算的节点查询原作业。
+保留计划目录下的 `.cloudspire-*.request` 和 `.cloudspire-*.job`。若改用 `--ledger DIR`，所有调用都指定同一个已有共享目录。排队时保留原计划、路径和输入。拿到编号后，用原路径查询调度记录。
 
 ```sh
 python3 -I -B research_slurm.py PLAN.json INPUT.csv NEW.json --status
 ```
 
 - `submitted` 表示已受理或仍在进行。`unknown` 时核对原作业。若提交响应丢失，先在站点确认编号，再给查询命令追加 `--job-id REAL_JOB_ID`，替换成该编号。不要换目录重投。
-- `finished` 要求调度记录为 `COMPLETED`、退出码和信号均为零且回执复验通过。**首次看到 `finished` 后停止轮询。** 对已完成作业每次执行 `--status` 都会在查询机器上重读原始输入并复算。
+- 单独的 `--status` 不会复算。若同时看到 `state=COMPLETED`、`reason=verification-required`，请停止轮询。结果仍是 `unknown`，程序返回 1，表示回执还有待复核。
+- 在获准复算且有剩余额度的计算节点上，给原查询追加 `--verify`。如需把结果导回研究树，直接追加 `--handoff RETURN.json` 即可。两者都会重读输入并复算，选一种执行一次。
+- 只有调度记录为 `COMPLETED`、退出码和信号均为零且回执复验通过，才会得到 `finished` 和 `receiptVerified=true`。核验失败时保留工单、回执与记账信息，核对差异。
 
 ### 把获准带回的结果加入节点
 

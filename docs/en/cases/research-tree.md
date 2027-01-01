@@ -107,7 +107,7 @@ python3 -I -B research_compute.py run PLAN.json INPUT.csv NEW.json --job-id REAL
 python3 -I -B research_compute.py verify PLAN.json INPUT.csv NEW.json --job-id REAL_JOB_ID
 ```
 
-**Slurm.** Use a node with `sbatch` and `sacct`. Keep the two scripts together. Compute nodes need access to the Python executable, scripts, plan, input and output directory. Preview first. Keep paths printed in the preview at the site.
+**Slurm.** Use a node with `sbatch` and `sacct`. Keep the compute and scheduler scripts together. Include `research_grid.py` for grids. Compute nodes need access to the Python executable, scripts, plan, input and output directory. Preview first. Keep paths printed in the preview at the site.
 
 ```sh
 python3 -I -B research_slurm.py PLAN.json INPUT.csv NEW.json
@@ -119,14 +119,16 @@ Check paths, resources and authorization before submitting once.
 python3 -I -B research_slurm.py PLAN.json INPUT.csv NEW.json --submit
 ```
 
-Keep the `.cloudspire-*.request` and `.cloudspire-*.job` markers in the plan directory. If you use `--ledger DIR`, specify the same existing shared directory for every invocation. Keep the plan, paths and input unchanged while queued. Once you receive an ID, check the original job from a node authorized to repeat the calculation.
+Keep the `.cloudspire-*.request` and `.cloudspire-*.job` markers in the plan directory. If you use `--ledger DIR`, specify the same existing shared directory for every invocation. Keep the plan, paths and input unchanged while queued. Once you receive an ID, check the scheduler record using the original paths.
 
 ```sh
 python3 -I -B research_slurm.py PLAN.json INPUT.csv NEW.json --status
 ```
 
 - `submitted` means accepted or still in progress. For `unknown`, check the original job. If the submission response was lost, confirm the ID with the site, then append `--job-id REAL_JOB_ID` to the status command and substitute that ID. Avoid switching directories to resubmit.
-- `finished` requires a `COMPLETED` scheduler record, zero exit code and signal, and successful receipt verification. **Stop polling after the first `finished`.** Each `--status` check on a completed job reads the original input and recalculates on the machine running the query.
+- A plain `--status` checks accounting without repeating the calculation. Stop polling on `state=COMPLETED` with `reason=verification-required`. The result stays `unknown` and the command exits with code 1 until you verify the receipt.
+- On an authorized compute node with enough budget, append `--verify` to the status command. For a combined receipt you can import, use `--handoff RETURN.json`. Choose one option and run it once. Both read the inputs again and repeat the calculation.
+- A `COMPLETED` scheduler record, zero exit code and signal, and a successful replay yield `finished` with `receiptVerified=true`. If verification fails, keep the ticket, receipt and accounting record for review.
 
 ### Attach an authorized result to its node
 

@@ -79,7 +79,8 @@ function ComputeGuide() {
       'python3 -I -B research_compute.py verify PLAN.json INPUT NEW.json'}</pre>
     <p className={small}>{t('research.resources.slurm')}</p>
     <pre className={command}>{'python3 -I -B research_slurm.py PLAN.json INPUT NEW.json\n' +
-      'python3 -I -B research_slurm.py PLAN.json INPUT NEW.json --status --checks 3 --handoff RETURN.json'}</pre>
+      'python3 -I -B research_slurm.py PLAN.json INPUT NEW.json --status --checks 3\n' +
+      'python3 -I -B research_slurm.py PLAN.json INPUT NEW.json --status --handoff RETURN.json'}</pre>
   </details>
 }
 

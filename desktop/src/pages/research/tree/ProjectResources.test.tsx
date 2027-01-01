@@ -241,6 +241,12 @@ it('provides the packaged Python scripts and a matching input without opening an
   const files = vi.mocked(downloadTextFile).mock.calls
   expect(files[0]).toEqual([expect.stringContaining('cloudspire-compute-v1'), 'research_compute.py', expect.any(String)])
   expect(files[1]).toEqual([expect.stringContaining('sbatch'), 'research_slurm.py', expect.any(String)])
+  const instructions = screen.getByText(/research_slurm\.py PLAN\.json INPUT NEW\.json/, { selector: 'pre' })
+  const calls = instructions.textContent!.trim().split('\n')
+  expect(calls[1]).toMatch(/ --status --checks 3$/)
+  expect(calls[2]).toMatch(/ --status --handoff RETURN\.json$/)
+  expect(files[1]?.[0]).toContain('verification-required')
+  expect(files[3]?.[0]).toContain('--status --verify')
   expect(files[2]).toEqual([expect.stringContaining('region,block,sample,split'), 'land.csv', expect.any(String)])
   expect(files[3]).toEqual([expect.stringContaining('name: research-tree'), 'SKILL.md', 'text/markdown;charset=utf-8'])
   expect(save).not.toHaveBeenCalled()

@@ -64,6 +64,8 @@ bun --no-env-file $entry zotero-sync apply @scopeArgs @selection --approve $appr
 
 `verified` 表示写回后已按条目键核对题名、类型、标识、版本、集合和标签。`conflict`、`failed`、`unverified`、`skipped` 分别表示版本冲突、远端拒绝该项、尚未核实、后续写入已停。批量操作可能部分成功。先在 Zotero 检查相关键，再重新预演剩余项。程序不会在响应丢失后自动重复创建。返回码 0 表示当前操作完成，1 表示无法执行，2 表示有待核项或集合移出记录。
 
+已有条目增补集合后还要逐项[比对远端原字段](../../src/server/services/research/library/zoteroSync.ts#L234-L263)。如果作者、日期、来源等已有值消失或改变，该项会返回 `unverified` 和 `metadata-changed`。后续写入暂停。已经发出的修改可能已生效，程序不会自动撤销或重发。请在 Zotero 核对原条目和所属集合，再决定是否重新预演。
+
 ```powershell
 Remove-Item -LiteralPath Env:\CLOUDSPIRE_ZOTERO_API_KEY
 ```
