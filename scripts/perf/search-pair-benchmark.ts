@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, statfs, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,7 +14,7 @@ const baseline = 'a3aab719378bc2d1366104a89216b6a46a77c408'
 const sourcePath = 'src/server/services/localIndex/searchContentIndex.ts'
 const scope = 'offline-benchmark'
 const sessionCount = Number(process.argv[2] ?? 400)
-assert.ok(Number.isSafeInteger(sessionCount) && sessionCount >= 10 && sessionCount <= 4_000)
+assert.ok(Number.isSafeInteger(sessionCount) && sessionCount >= 10 && sessionCount <= 10_000)
 const perSession = 30
 
 function populate(index: SearchContentIndex) {
@@ -49,7 +49,8 @@ function compare(legacy: SearchContentIndex, current: SearchContentIndex) {
     for (const method of ['querySessionSuggestions', 'query'] as const) {
       const control = legacy[method](term)
       assert.deepStrictEqual(current[method](term), control)
-      assert.equal(control?.sessions.length !== 0, term !== '积雪')
+      assert.ok(control, 'Baseline query is unavailable')
+      assert.equal(control.sessions.length !== 0, term !== '积雪')
       const observations: number[][] = [[], []]
       const sources = [legacy, current] as const
       for (let round = 0; round < 9; round++) {
@@ -79,6 +80,9 @@ async function run(root: string) {
   const oldFile = join(root, 'legacy.ts')
   await writeFile(oldFile, execFileSync('git', ['--no-replace-objects', 'show', baseline + ':' + sourcePath]))
   const legacy: { createSearchContentIndex: typeof createSearchContentIndex } = await import(pathToFileURL(oldFile).href)
+  const space = await statfs(root)
+  // Leave room for the corresponding WAL and the rest of the test environment.
+  assert.ok(space.bavail * space.bsize >= sessionCount * 256 * 1024, 'Not enough temporary space for this fixture')
   const path = join(root, 'fixture.sqlite')
   const fixture = openSearchContentDatabase({ path })
   const start = performance.now()
@@ -103,7 +107,9 @@ async function run(root: string) {
     const finalBytes = db.getStorageStats().databaseBytes
     const result = compare(legacy.createSearchContentIndex(db, { scope }), createSearchContentIndex(db, { scope }))
     return {
-      baseline, bun: Bun.version, sessions: sessionCount, documents: sessionCount * perSession,
+      baseline, revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      platform: process.platform, arch: process.arch, bun: Bun.version,
+      sessions: sessionCount, documents: sessionCount * perSession,
       fixtureMs: loaded - start, openAndUpgradeMs: upgraded - loaded, initialBytes, finalBytes,
       measurement: 'same connection, one warmup, nine interleaved pairs, no result cache', result,
     }
