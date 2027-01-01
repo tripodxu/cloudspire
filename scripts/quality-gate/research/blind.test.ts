@@ -133,6 +133,8 @@ test('the same meridian and pole stay equal at zero tolerance and sub-millisecon
   expect(matches(stamp, { kind: 'time', id, value: '2025-01-01T00:00:00.000302Z' })).toBe(false)
   expect(matches({ ...stamp, seconds: 0.000302 }, { kind: 'time', id, value: '2024-12-31T23:59:59.999999Z' })).toBe(true)
   expect(matches({ ...stamp, seconds: 0.000301 }, { kind: 'time', id, value: '2024-12-31T23:59:59.999999Z' })).toBe(false)
+  expect(() => matches(stamp, { kind: 'time', id, value: '2025-01-01T00:00:00.' + '1'.repeat(256) + 'Z' }))
+    .toThrow('timestamp')
   expect(matches({ ...stamp, value: '1969-12-31T23:59:59.999999Z', seconds: 1e-6 },
     { kind: 'time', id, value: '1970-01-01T00:00:00Z' })).toBe(true)
 })
@@ -179,6 +181,80 @@ test('cost reductions require equal valid outcomes and measured costs across the
     first[0]!.readings.length = 0
     expect(evaluate(batch, first, audit).conclusion).toBe('incomplete')
   }
+})
+
+test('a missing counter review blocks the verdict and an omitted target cannot address a counter', () => {
+  const batch = pair(freeze(protocol()), ['t1', 't2'].flatMap(id => [run(id, 0), run(id, 1)]))
+  const { first, audit } = assessment(batch)
+  const candidate = batch.rows.findIndex(r => r.side === 1 && r.task === 't1')
+  // An unchecked counter is distinct from a recorded negative judgement.
+  const unchecked = audit.map((row, i) => i !== candidate ? row : {
+    ...row, checks: [{ id: 'g1', supported: true, reproduced: true }],
+  })
+  expect(evaluate(batch, first, unchecked)).toMatchObject({ conclusion: 'incomplete',
+    sides: [{ missed: 0 }, { missed: 1, unaudited: 1 }] })
+  const omitted = first.map((row, i) => i !== candidate ? row : { ...row, readings: [{ id: 'g1', kind: 'omitted' }] })
+  expect(evaluate(batch, omitted, audit).sides[1]).toMatchObject({ omitted: 1, missed: 1, unaudited: 0 })
+  batch.rows[candidate]!.run!.answer = '[withheld]'
+  expect(evaluate(batch, first, audit)).toMatchObject({ conclusion: 'incomplete',
+    sides: [{ withheld: 0 }, { withheld: 1, omitted: 0, unaudited: 1, missed: 1 }] })
+})
+
+test('a lost independent reproduction cannot win the lower cost comparison', () => {
+  const heldout = protocol().heldout.map(t => ({ ...t, goals: [...t.goals,
+    { ...t.goals[0]!, id: 'other', question: 'Other accumulation', value: 6 }] }))
+  const batch = pair(freeze({ ...protocol(), heldout }), heldout.flatMap(({ id }) => [
+    run(id, 0, timedStudy(id)), run(id, 1, { ...timedStudy(id), elapsedMs: 400 }),
+  ]))
+  const { first, audit } = assessment(batch)
+  for (const row of first) {
+    const reading = { ...row.readings[0]!, value: 4 }
+    row.readings = [reading, { ...reading, id: 'g2' }]
+  }
+  const verified = audit.map((row, i) => ({ ...row, checks: [
+    { ...row.checks[0]!, call: 3 }, { ...row.checks[0]!, id: 'g2', reproduced: batch.rows[i]!.side === 0 },
+  ] }))
+  expect(evaluate(batch, first, verified)).toMatchObject({
+    conclusion: 'inconclusive', sides: [{ valid: 2, reproduced: 4 }, { valid: 2, reproduced: 2 }],
+  })
+})
+
+test('predeclared role attribution is scored on exactly the same paired population as the readings', () => {
+  const role = 'Observed precipitation for the frozen station, not the forecast column'
+  const heldout = protocol().heldout.map(t => ({ ...t, goals: [{ ...t.goals[0]!, role }] }))
+  const runs = heldout.flatMap(({ id }) => [run(id, 0), run(id, 1)])
+  const legacy = pair(freeze(protocol()), runs)
+  const old = assessment(legacy)
+  expect(evaluate(legacy, old.first, old.audit)).toMatchObject({
+    conclusion: 'improved', attribution: { eligible: 0, paired: 0 },
+  })
+  const batch = pair(freeze({ ...protocol(), heldout }), runs)
+  const { first, audit } = assessment(batch)
+  expect(JSON.stringify(answers(batch))).not.toContain(role)
+  expect(JSON.stringify(reveal(batch, first))).not.toContain(role)
+  const tagged = audit.map((row, i) => ({ ...row, checks: [
+    { ...row.checks[0]!, roleCorrect: batch.rows[i]!.task === 't2' || batch.rows[i]!.side === 0 },
+  ] }))
+  expect(evaluate(batch, first, tagged)).toMatchObject({
+    sides: [{ valid: 0 }, { correct: 2, supported: 2, valid: 1 }],
+    attribution: { eligible: 2, paired: 2, unobserved: 0, unlabelled: 0, sides: [
+      { correct: 0, roleCorrect: 2, joint: 0, wrongGivenCorrect: null },
+      { correct: 2, roleCorrect: 1, joint: 1, wrongGivenCorrect: 0.5 },
+    ] },
+  })
+  const row = batch.rows.findIndex(r => r.task === 't1' && r.side === 1)
+  const partial = tagged.map((check, i) => i === row ? audit[i]! : check)
+  expect(evaluate(batch, first, partial)).toMatchObject({ conclusion: 'incomplete',
+    attribution: { eligible: 2, paired: 1, unlabelled: 1, unobserved: 0, sides: [
+      { correct: 0, roleCorrect: 1, joint: 0 }, { correct: 1, roleCorrect: 1, joint: 1 },
+    ] } })
+  const omitted = first.map((mark, i) => i === row ? { ...mark, readings: [{ id: 'g1', kind: 'omitted' }] } : mark)
+  expect(evaluate(batch, omitted, partial).attribution).toMatchObject({
+    eligible: 2, paired: 1, unlabelled: 0, unobserved: 1,
+  })
+  expect(() => evaluate(legacy, old.first, old.audit.map(check => ({ ...check,
+    checks: [{ ...check.checks[0]!, roleCorrect: true }],
+  })))).toThrow('undeclared role')
 })
 
 test('declared clocks alone cannot make a historical or unmeasured batch cheaper', () => {

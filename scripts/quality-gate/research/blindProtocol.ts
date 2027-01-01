@@ -8,7 +8,7 @@ export const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/)
 const text = z.string().trim().min(1).max(2048)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const count = z.int().nonnegative()
-const stamp = z.iso.datetime({ offset: true })
+export const stamp = z.iso.datetime({ offset: true }).max(128)
 const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
 const tools = z.array(text).max(128)
 const limits = { maxTurns: count.positive(), maxOutputTokens: count.positive(), deadlineSeconds: count.positive() }
@@ -45,14 +45,15 @@ export function snapshot(before: unknown, after: unknown) {
 }
 
 const base = { id, question: text, evidence: text, counter: text.optional() }
+const measurement = { ...base, role: text.optional() }
 export const position = { lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180) }
 export const event = { threshold: z.number(), op: z.enum(['gt', 'gte', 'lt', 'lte']), unit: text }
 const goal = z.discriminatedUnion('kind', [
-  z.strictObject({ ...base, kind: z.literal('number'), value: z.number(), unit: text, tolerance: z.number().nonnegative() }),
-  z.strictObject({ ...base, kind: z.literal('time'), value: stamp, seconds: z.number().nonnegative() }),
-  z.strictObject({ ...base, kind: z.literal('station'), value: text }),
-  z.strictObject({ ...base, kind: z.literal('location'), ...position, km: z.number().nonnegative() }),
-  z.strictObject({ ...base, kind: z.literal('event'), value: z.number(), ...event }),
+  z.strictObject({ ...measurement, kind: z.literal('number'), value: z.number(), unit: text, tolerance: z.number().nonnegative() }),
+  z.strictObject({ ...measurement, kind: z.literal('time'), value: stamp, seconds: z.number().nonnegative() }),
+  z.strictObject({ ...measurement, kind: z.literal('station'), value: text }),
+  z.strictObject({ ...measurement, kind: z.literal('location'), ...position, km: z.number().nonnegative() }),
+  z.strictObject({ ...measurement, kind: z.literal('event'), value: z.number(), ...event }),
   z.strictObject({ ...base, kind: z.literal('text'), rubric: text }),
   z.strictObject({ ...base, kind: z.literal('reservation'), rubric: text }),
 ])

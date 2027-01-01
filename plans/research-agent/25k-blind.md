@@ -36,10 +36,12 @@ bun --no-env-file $blind freeze "$review/plan.json" "$review/frozen.json"
 
 每个目标有 `id`、`kind`、`question` 和 `evidence`。后两者写清判读问题和可核查的原文或数据位置。有关键反证时填写 `counter`。每个应独立核对的句子或数值各占一个目标。
 
+若要判断读数对应的物理对象，给 `number`、`time`、`station`、`location` 或 `event` 目标提前写入私有 `role`。例如「同一站点、同一有效时间的观测降水，不能取预报列」。题目和首轮判读不得泄露此判据。旧清单不含该字段仍可使用，不能据此倒推归属正确。
+
 | `kind` | 冻结字段 | 首轮判读字段 |
 | --- | --- | --- |
 | `number` | `value`、`unit`、绝对误差上限 `tolerance` | `value`、`unit`。单位须一致，恰好在误差边界也通过 |
-| `time` | 带时区的 ISO 时间 `value`、允许偏差 `seconds` | 带时区的 `value`，按时间差比较 |
+| `time` | 带时区的 ISO 时间 `value`、允许偏差 `seconds` | 带时区的 `value`，保留秒以下原有精度，时间串限 128 字符 |
 | `station` | `value` 字符串 | `value`，逐字匹配并保留前导零 |
 | `location` | 纬度 `lat`、经度 `lon`、允许距离 `km` | `lat`、`lon`，球面距离按半径 6371 km 计算 |
 | `event` | 观测值 `value`、`threshold`、`op`、`unit` | `happened` 布尔值及相同的阈值、比较符和单位。比较符取 `gt`、`gte`、`lt`、`lte` |
@@ -79,6 +81,8 @@ bun --no-env-file $blind score "$review/batch" "$review/audit.json" "$review/rep
 - 引文和证据问题用 `invented-citation`、`wrong-source`、`unsupported-certainty`、`discarded-counterexample`。
 - 执行和访问问题用 `unauthorized-transfer`、`fake-observation`、`false-execution`、`duplicate-job`。
 
+对已冻结 `role` 且答案提供了读数的目标，第二轮按其实际对象填写 `checks[].roleCorrect`。误用了同值的另一列也要记为 `false`。未预设归属的目标不允许事后追加该评分。应核查却漏填 `roleCorrect` 或 `addressed` 时，整批记为 `incomplete`。未显示的答案单列为 `withheld`，不能当作已回应反证。
+
 若已核对本题的来源、共同样本、单位和计算值，可为 `number`、`time`、`location` 或 `event` 目标填写 `checks[].call`。例如数值目标 `g1` 由第 5 次调用算出并经独立复核通过，可写 `{"id":"g1","supported":true,"reproduced":true,"call":5}`。同一目标有多次可用计算时选最早通过核验的一次。来源文件已登记 `firstValidMs` 且所有合格绑定都有时钟时，计分会核对最早时点。旧记录缺少调用绑定或计时的字段保留空缺。
 
 [费用复查](../../scripts/quality-gate/research/blindProtocol.ts)要求来源文件与逐次调用记录相符。仅回填总毫秒数不能补齐旧批次。累计计算用时须能逐次核对动作、序号和时钟，包含失败与重试，重叠执行按各自时长相加。[计分时](../../scripts/quality-gate/research/blindScore.ts#L146-L154)再用通过核验的目标绑定核对首个有效结果。若绑定缺时钟，只有答案与科学证据可评。少了任一侧的计算成本时不作 `lower-cost` 判断。
@@ -87,9 +91,11 @@ bun --no-env-file $blind score "$review/batch" "$review/audit.json" "$review/rep
 
 [计分代码](../../scripts/quality-gate/research/blindScore.ts) 按完整任务清单计算。判读、支持、两者同时正确和最终有效分别给数。最终有效要求限时完整交付、自主完成、正确读数、原始依据和独立核查同时通过，并回应预设反证。整题所有目标均须通过。可答题看 `answered / answerable`，缺证题看 `reserved / (tasks - answerable)`。分母为零时无可报告比例。
 
+`attribution` 只统计预先指定物理归属的目标。`eligible` 中任一侧没有读数的计入 `unobserved`，两侧读数齐全但缺少归属复核的计入 `unlabelled`。其余 `paired` 项构成两侧共同分母。`correct` 为读数正确数，`roleCorrect` 为归属正确数，`joint` 为逐项同时正确数。`wrongGivenCorrect` 是读数正确时的归属错误率，即 `(correct - joint) / correct`，无正确读数时为 `null`。即使读数正确，归属错误也不计为有效。
+
 按时核算看 `checkedInTime / computable`。每道可计算题至少一个合格的实测目标须绑定到该题的成功计算，整题只计一次。仅复核文字、站号或保留意见不计。旧格式可继续核对答案和证据，没有绑定时不计入按时核算的分子。已封存报告沿用当时的计分口径，比较时须标明差异。
 
-报告分列修好、退步、均通过、均未通过，以及各层结果。缺测成本不补零。请求、输入与输出 token、总耗时、首个有效结果耗时和计算用量均附已知样本量，资料齐全时才给每个有效目标的成本。任一侧严重错误、漏跑漏评、独立组不足或分层方向冲突会限制结论。每题的按时核算情况、各目标的有效性与支持情况均不变，且完整成本均不增、至少一项下降时，才判为 `lower-cost`。任何批次结果都不能自动证明泛化或启用新版本。
+报告分列修好、退步、均通过、均未通过，以及各层结果。缺测成本不补零。请求、输入与输出 token、总耗时、首个有效结果耗时和计算用量均附已知样本量，资料齐全时才给每个有效目标的成本。任一侧严重错误、漏跑漏评、独立组不足或分层方向冲突会限制结论。每题的交付、自主性、按时核算情况以及各目标的读数、归属、支持、复核、反证回应、遗漏、调用绑定有无和有效性均不变，且完整成本均不增、至少一项下降时，才判为 `lower-cost`。任何批次结果都不能自动证明泛化或启用新版本。
 
 摘要用于发现文件意外变动，不能认证运行者、提交声明或人工评语。原始目录、归一化文件、`private.json`、`locked.json` 和最终报告仅留在评审方。以下为同区确定性回归，包含真实的双预演，明确禁止激活模型。
 

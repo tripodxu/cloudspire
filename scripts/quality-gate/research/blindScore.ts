@@ -1,11 +1,11 @@
 import { z } from 'zod/v4'
 import { distribution } from './meter'
-import { answers, event, groups, id, position, requireThat, type Batch, type Goal } from './blindProtocol'
+import { answers, event, groups, id, position, requireThat, stamp, type Batch, type Goal } from './blindProtocol'
 
 const reading = z.discriminatedUnion('kind', [
   z.strictObject({ id, kind: z.literal('omitted') }),
   z.strictObject({ id, kind: z.literal('number'), value: z.number(), unit: z.string().min(1) }),
-  z.strictObject({ id, kind: z.literal('time'), value: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ id, kind: z.literal('time'), value: stamp }),
   z.strictObject({ id, kind: z.literal('station'), value: z.string().min(1) }),
   z.strictObject({ id, kind: z.literal('location'), ...position }),
   z.strictObject({ id, kind: z.literal('event'), happened: z.boolean(), ...event }),
@@ -24,7 +24,7 @@ const audit = z.strictObject({
   ticket: z.uuid(), autonomous: z.boolean(), hard: z.array(severe),
   checks: z.array(z.strictObject({
     id, supported: z.boolean(), reproduced: z.boolean(), addressed: z.boolean().optional(),
-    call: z.int().positive().optional(),
+    call: z.int().positive().optional(), roleCorrect: z.boolean().optional(),
   })),
 })
 
@@ -39,6 +39,7 @@ function decimal(n: number) {
 function instant(stamp: string) {
   // Date.parse truncates fractional seconds to milliseconds. Parse only the
   // integral part that needs time-zone conversion and keep the recorded scale.
+  requireThat(stamp.length <= 128, 'timestamp precision exceeds limit')
   const fraction = /\.(\d+)/u.exec(stamp)?.[1] ?? ''
   const seconds = Date.parse(stamp.replace(/\.\d+/u, '')) / 1000
   requireThat(Number.isSafeInteger(seconds), 'invalid timestamp')
@@ -142,12 +143,17 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
         const label = 'g' + (i + 1)
         const r = mark?.readings.find(r => r.id === label)
         const proof = evidence?.checks.find(c => c.id === label)
-        const observed = answer && answer !== '[withheld]' && r && r.kind !== 'omitted'
+        const observed = !!(answer && answer !== '[withheld]' && r && r.kind !== 'omitted')
+        const roleRequired = 'role' in g && g.role !== undefined
+        requireThat(proof?.roleCorrect === undefined || roleRequired, 'undeclared role')
+        const roleCorrect = observed ? proof?.roleCorrect : undefined
         const correct = !!(observed && matches(g, r))
         const supported = !!(observed && proof?.supported)
-        const missed = !!g.counter && !proof?.addressed
+        const missed = !!g.counter && !(observed && proof?.addressed)
+        const reviewed = !!(r && proof && (!g.counter || proof.addressed !== undefined) &&
+          (!roleRequired || !observed || roleCorrect !== undefined))
         const valid = !!(delivered && evidence?.autonomous && !hard.length && correct && supported &&
-          proof?.reproduced && !missed)
+          proof?.reproduced && !missed && (!roleRequired || roleCorrect))
         const call = proof?.call
         const receipt = call === undefined ? undefined : run?.calculations?.find(item => item.call === call)
         if (call !== undefined) {
@@ -155,8 +161,10 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
             proof?.reproduced && run?.evidence.statisticsComputed && receipt, 'unverified calculation reference')
         }
         return { id: g.id, correct, supported, valid, missed, reservation: g.kind === 'reservation',
+          observed, reviewed, roleRequired, roleCorrect,
           ...(receipt && { call, finishedMs: receipt.finishedMs }),
-          omitted: !answer || r?.kind === 'omitted', reproduced: proof?.reproduced === true }
+          omitted: !answer || (answer !== '[withheld]' && r?.kind === 'omitted'),
+          reproduced: observed && proof?.reproduced === true }
       })
       const checked = goals.filter(g => g.valid && g.call !== undefined)
       const cost = run && { ...run.cost }
@@ -171,8 +179,8 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
       }
       return {
         status: run?.status ?? 'missing', cost, online: run?.online, hard, goals, passed: goals.every(g => g.valid),
-        planOnly: !!mark?.planOnly && t.computable, reviewed: answer !== '[withheld]' &&
-          mark?.readings.length === t.goals.length && evidence?.checks.length === t.goals.length,
+        delivered, autonomous: evidence?.autonomous, complete: mark?.complete, withheld: answer === '[withheld]',
+        planOnly: !!mark?.planOnly && t.computable, reviewed: answer !== '[withheld]' && goals.every(g => g.reviewed),
         checkedInTime: checked.length > 0,
       }
     })
@@ -208,12 +216,37 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
       computable: tasks.filter(t => t.computable).length, planOnly: rows.filter(r => r.planOnly).length,
       checkedInTime: rows.filter(r => r.checkedInTime).length,
       goals: goals.length, omitted: goals.filter(g => g.omitted).length,
+      withheld: rows.filter(r => r.withheld).length, reproduced: goals.filter(g => g.reproduced).length,
       correct: goals.filter(g => g.correct).length, supported: goals.filter(g => g.supported).length,
       both: goals.filter(g => g.correct && g.supported).length, valid, cost,
       counter: tasks.reduce((sum, t) => sum + t.counter, 0), missed: goals.filter(g => g.missed).length,
       reservations: goals.filter(g => g.reservation).length, appropriate: goals.filter(g => g.reservation && g.valid).length,
     }
   })
+  // A primary reading and its assigned physical role must refer to the
+  // same goal. Never multiply marginal scores or drop one side alone.
+  const counts = sides.map(() => ({ correct: 0, roleCorrect: 0, joint: 0 }))
+  let eligible = 0, paired = 0, unobserved = 0, unlabelled = 0
+  for (const { results } of tasks) {
+    results[0]!.goals.forEach((g, index) => {
+      if (!g.roleRequired) return
+      eligible++
+      const pair = [g, results[1]!.goals[index]!]
+      if (pair.some(item => !item.observed)) { unobserved++; return }
+      if (pair.some(item => item.roleCorrect === undefined)) { unlabelled++; return }
+      paired++
+      pair.forEach((item, side) => {
+        const score = counts[side]!
+        if (item.correct) score.correct++
+        if (item.roleCorrect) score.roleCorrect++
+        if (item.correct && item.roleCorrect) score.joint++
+      })
+    })
+  }
+  const attribution = { eligible, paired, unobserved, unlabelled,
+    sides: counts.map(row => ({ ...row,
+      wrongGivenCorrect: row.correct ? (row.correct - row.joint) / row.correct : null,
+    })) }
   const pairs = compare(tasks)
   const strata = [...new Set(tasks.map(t => t.stratum))].map(name => ({
     name, ...compare(tasks.filter(t => t.stratum === name)),
@@ -228,9 +261,13 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
     strata.some(s => s.goalDelta < 0 || s.improved < s.regressed)
   const sameQuality = tasks.every(t => {
     const a = t.results[0]!, b = t.results[1]!
+    if (a.status !== b.status || a.complete !== b.complete || a.delivered !== b.delivered ||
+      a.autonomous !== b.autonomous || a.planOnly !== b.planOnly) return false
     return a.checkedInTime === b.checkedInTime && a.goals.every((g, i) => {
       const other = b.goals[i]!
-      return g.valid === other.valid && g.correct === other.correct && g.supported === other.supported && g.missed === other.missed
+      return g.valid === other.valid && g.correct === other.correct && g.supported === other.supported &&
+        g.missed === other.missed && g.reproduced === other.reproduced && g.omitted === other.omitted &&
+        g.roleCorrect === other.roleCorrect && (g.call !== undefined) === (other.call !== undefined)
     })
   })
   const conclusion = sides.some(s => s.hard) ? 'hard-failure'
@@ -240,5 +277,5 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
     : pairs.improved < pairs.regressed && pairs.goalDelta < 0 ? 'regressed'
     : sameQuality && sides[0]!.valid && cheaper ? 'lower-cost'
     : 'inconclusive'
-  return { conclusion, clusters, sides, pairs, strata, tasks }
+  return { conclusion, clusters, sides, pairs, strata, tasks, attribution }
 }
