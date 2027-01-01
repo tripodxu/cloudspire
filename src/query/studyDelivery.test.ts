@@ -164,7 +164,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
               ] })
             } else yield createAssistantMessage({ content: 'Unresolved.' })
           },
-          microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID,
+          microcompact: async messages => ({ messages }), autocompact: async () => ({ wasCompacted: false }), uuid: randomUUID,
         },
       }
       const run = query(params)
@@ -289,7 +289,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
             ) })
             else yield createAssistantMessage({ content: 'Execution status reported.' })
           },
-          microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID,
+          microcompact: async messages => ({ messages }), autocompact: async () => ({ wasCompacted: false }), uuid: randomUUID,
         },
       })
       const errors = []
@@ -354,7 +354,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
               yield gap
             }
           },
-          microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID,
+          microcompact: async messages => ({ messages }), autocompact: async () => ({ wasCompacted: false }), uuid: randomUUID,
         },
       })
       for await (const row of run) {
@@ -499,7 +499,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
               }
             }
           },
-          microcompact: async messages => ({ messages }), autocompact: async () => ({}), uuid: randomUUID,
+          microcompact: async messages => ({ messages }), autocompact: async () => ({ wasCompacted: false }), uuid: randomUUID,
         },
       })
       const replies = []

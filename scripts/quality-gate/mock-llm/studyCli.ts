@@ -39,7 +39,7 @@ export async function runStudyCli(rootDir: string, artifactDir: string, label: s
     ]
     const base = fixture.inventory ? 'Glob,Read,ResearchStudy' : 'Read,ResearchStudy'
     const tools = fixture.shell ? base + ',' + fixture.shell : base
-    child = Bun.spawn([
+    const running = Bun.spawn([
       ...cli, '--print', '--model', 'mock-model', '--max-turns', '12',
       '--tools', tools, '--allowedTools', tools,
       '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
@@ -54,9 +54,10 @@ export async function runStudyCli(rootDir: string, artifactDir: string, label: s
         DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
       },
     })
-    timer = setTimeout(() => child?.kill('SIGKILL'), 45_000)
+    child = running
+    timer = setTimeout(() => running.kill('SIGKILL'), 45_000)
     const [exit, stdout, stderr] = await Promise.all([
-      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      running.exited, new Response(running.stdout).text(), new Response(running.stderr).text(),
     ])
     writeFileSync(join(artifactDir, 'cli.log'), stdout + '\n' + stderr)
     return { exit, stdout, stderr, requests: upstream.requests }

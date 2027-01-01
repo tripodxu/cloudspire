@@ -100,7 +100,7 @@ export function productTimeKey(key: string, columns: Columns) {
 
 // One row must represent one cell at a single verification instant or
 // interval. A timestamp in the key must not hide duplicate cells.
-export function gridWindow(text: string, columns: Columns, pair: MeasurementSpec) {
+export function gridWindow(text: string, columns: Columns, pair: MeasurementSpec): { issue: string } | { validTime: string } {
   const { left, right } = pair
   if (left.space?.support !== 'grid' || right.space?.support !== 'grid' ||
       !left.kind || left.kind === 'forecast' || right.kind !== 'forecast') {
@@ -204,7 +204,7 @@ export function forecastTableTiming(text: string, columns: Columns,
       for (const index of [clock.valid, clock.end, clock.start]) {
         if (index === undefined) continue
         const stamp = time(index)
-        const expected = index === clock.start ? from : valid
+        const expected: number | undefined = index === clock.start ? from : valid
         if (stamp === null || stamp < start || stamp > end || (expected !== undefined && stamp !== expected)) {
           return { issue: 'Match the actual valid window across the observation, forecast and baseline.' }
         }

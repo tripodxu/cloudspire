@@ -7,7 +7,7 @@ const table = (a: string, b: string) => [header, 'A,0,0,2.5,' + a, 'B,0,4,2.5,' 
 
 test('the same grid triples can rank forecasts in opposite orders by area and by count', () => {
   const stats = scoreTable(table('3', '1'), columns)
-  expect(stats.paired.rmse).toBeCloseTo(Math.sqrt(8), 13)
+  expect(stats.paired!.rmse).toBeCloseTo(Math.sqrt(8), 13)
   expect(stats.mseSkill).toBeLessThan(0)
   expect(stats.byArea).toMatchObject({
     column: 'area', listed: 4, used: 4, coverage: 1,
@@ -18,7 +18,7 @@ test('the same grid triples can rank forecasts in opposite orders by area and by
   expect(rescaled.byArea?.mseSkill).toBe(stats.byArea!.mseSkill)
   expect(rescaled.byArea?.estimate).toEqual(stats.byArea!.estimate)
   const equal = scoreTable(table('0.01', '0.01'), columns)
-  expect(equal.byArea?.estimate.rmse).toBeCloseTo(equal.paired.rmse, 12)
+  expect(equal.byArea?.estimate.rmse).toBeCloseTo(equal.paired!.rmse, 12)
   expect(equal.byArea?.orderChanged).toBe(false)
   expect(scoreTable(table('3', '1'), { ...columns, cellArea: undefined })).not.toHaveProperty('byArea')
 })
@@ -75,8 +75,8 @@ test('integer areas reproduce an expanded equal-cell control, including signed e
     const weighted = scoreTable(source, columns).byArea!
     expect(weighted.used).toBe(control.valid)
     expect(weighted.listed).toBe(control.rows)
-    expect(weighted.estimate.rmse).toBeCloseTo(control.paired.rmse, 12)
-    expect(weighted.estimate.mae).toBeCloseTo(control.paired.mae, 12)
+    expect(weighted.estimate.rmse).toBeCloseTo(control.paired!.rmse, 12)
+    expect(weighted.estimate.mae).toBeCloseTo(control.paired!.mae, 12)
     expect(weighted.mseSkill).toBeCloseTo(control.mseSkill!, 12)
   }
 })

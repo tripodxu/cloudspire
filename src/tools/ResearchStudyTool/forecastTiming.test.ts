@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import type { Message } from '../../types/message.js'
 import { forecastTableTiming } from './measurementKeys.js'
 import type { MeasurementSpec } from './measurements.js'
 import { runStudyAction, studyInput } from './study.js'
@@ -13,6 +12,8 @@ const available = {
   model_available_at: '2031-08-02T01:00Z', control_available_at: '2031-08-02T10:00+08:00',
 }
 const mismatch = { status: 'revise', issues: [{ code: 'coverage' }] }
+
+type Message = Parameters<typeof runStudyAction>[1][number]
 
 function session(event: boolean, interval = false) {
   const messages = [{ type: 'user', uuid: 'human', message: { content: 'Compare both forecasts.' } }] as Message[]

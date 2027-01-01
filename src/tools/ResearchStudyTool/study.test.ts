@@ -674,7 +674,7 @@ test('inspect reopens an exact calculation without inventing a new sample, losin
     }
     if (detail === 'full') {
       expect(page.omitted).toEqual([])
-      expect((page.calculation as { statistics: object }).statistics).toEqual(output.statistics)
+      expect((page.calculation as { statistics: unknown }).statistics).toEqual(output.statistics)
     }
   }
   expect(costs[0]!.bytes).toBeLessThan(costs[2]!.bytes * 0.65)
@@ -685,7 +685,7 @@ test('inspect reopens an exact calculation without inventing a new sample, losin
   expect(compact.calculation).toMatchObject({ statistics: { points: { p4: { status: 'missing' } } } })
   expect(compact.omitted).toContain('points.p11')
   const tool = openingStudyTool()
-  const args = tool.inputSchema.parse(inspect)
+  const args = studyInput.parse(tool.inputSchema.parse(inspect))
   const context = { messages: s.rows as Message[] }
   const call = await tool.call(args, context as Parameters<typeof tool.call>[1],
     async () => { throw Error('Inspect never launches another tool') }, {} as Parameters<typeof tool.call>[3])
@@ -2286,7 +2286,7 @@ test('analyze actually checks MAE on the same raw triples, preserves adverse ord
   expect(score.next).toContain('same sample')
   expect(score.statistics).not.toHaveProperty('baselineReview.absolute')
   const expanded = s.run({ action: 'inspect', detail: 'full', source: score.id })
-  expect((expanded.calculation as { statistics: object }).statistics).toEqual(score.statistics)
+  expect((expanded.calculation as { statistics: unknown }).statistics).toEqual(score.statistics)
   const basis = { id: score.id, metric: 'paired.mae' }
   expect(s.run(review({ basis, check: { id: score.id, metric: 'mseSkill' } }))).toMatchObject({
     status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'dependent' })]),
@@ -2365,7 +2365,7 @@ test('baseline sensitivity is citable only after exact replay of the recorded ra
     s.record('ResearchStudy', input, JSON.stringify(actual), false, actual)
     const expanded = s.run({ action: 'inspect', source: actual.id, detail: 'full' })
     if (kind === 'forged') expect(expanded.status).toBe('unavailable')
-    else expect((expanded.calculation as { statistics: object }).statistics).toEqual(actual.statistics)
+    else expect((expanded.calculation as { statistics: unknown }).statistics).toEqual(actual.statistics)
     const assess = (metric: string) => s.run(review({ verdict: 'inconclusive', basis: { id: actual.id, metric },
       limitation: 'Need a different sample.' }))
     expect(assess('mseSkill').status).toBe(kind === 'forged' ? 'revise' : 'partial')
@@ -2498,7 +2498,7 @@ test('inspect preserves grid coverage, weighting reversal and forecast timing at
         },
       } })
       if (detail === 'summary') expect(page.omitted).toContain('diagnostics')
-      if (detail === 'full') expect((page.calculation as { statistics: object }).statistics).toEqual(score.statistics)
+      if (detail === 'full') expect((page.calculation as { statistics: unknown }).statistics).toEqual(score.statistics)
     }
     expect(sizes[0]!).toBeLessThan(sizes[1]!)
     expect(sizes[1]!).toBeLessThan(sizes[2]!)
