@@ -8,6 +8,7 @@ import { startMockLlmServer, type MockLlmServer } from './server'
 type StudyFixture = {
   prompt: string
   partialMessages?: boolean
+  inventory?: boolean
   reply(request: MockRequest): MockReply
 }
 
@@ -35,9 +36,10 @@ export async function runStudyCli(rootDir: string, artifactDir: string, label: s
       process.execPath, '--no-env-file', '--feature=TRANSCRIPT_CLASSIFIER', '--preload', join(rootDir, 'preload.ts'),
       join(rootDir, 'src/entrypoints/cli.tsx'),
     ]
+    const tools = fixture.inventory ? 'Glob,Read,ResearchStudy' : 'Read,ResearchStudy'
     child = Bun.spawn([
       ...cli, '--print', '--model', 'mock-model', '--max-turns', '12',
-      '--tools', 'Read,ResearchStudy', '--allowedTools', 'Read,ResearchStudy',
+      '--tools', tools, '--allowedTools', tools,
       '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
       ...(fixture.partialMessages ? ['--include-partial-messages'] : []), fixture.prompt,
     ], {

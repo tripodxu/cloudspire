@@ -53,6 +53,8 @@ test('a single table feasibility check requires an intact empirical turn, spare 
     expect(advice?.message).toContain(id)
     expect(advice?.allows({ action: 'series', source: id, objective: 'a' })).toBe(true)
     expect(advice?.allows({ action: 'series', source: id, objective: 'b' })).toBe(false)
+    expect(advice?.allows({ action: 'analyze', source: id, objective: 'a',
+      forecastSources: { estimate: 'a'.repeat(24), baseline: 'b'.repeat(24) } })).toBe(false)
     expect(advice?.allows({ action: 'review', source: id, objective: 'a' })).toBe(false)
     expect(advice?.message).not.toMatch(/private|风速|1,2/)
   }

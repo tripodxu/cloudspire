@@ -7,6 +7,7 @@ import { fileStep } from './fileStep.js'
 import { collectStudyReceipts } from './receipts.js'
 import { studyPublicationFilter } from './publications.js'
 import { interruptedStudyReport } from './reviewBrief.js'
+import { withStudyReminder } from './progress.js'
 
 test('the initial plan and subsequent review guide the same user language without translating primary sources', async () => {
   for (const tool of [openingStudyTool(), ResearchStudyTool]) {
@@ -2503,6 +2504,186 @@ test('inspect preserves grid coverage, weighting reversal and forecast timing at
     s.run({ action: 'compare', source: input.source, comparison: { left: input.comparison.left,
       right: { ...input.comparison.right, unit: 'Pa' } }, objective: 'a' })
     expect(s.run(reopen).status).toBe('unavailable')
+  }
+})
+
+function separateForecasts(s: ReturnType<typeof session>, update: Partial<Record<'obs' | 'model' | 'base', (body: string) => string>> = {}) {
+  const issuedAt = '2024-03-02T06:00Z'
+  const cutoff = '2024-03-02T08:00Z'
+  const left = { ...field, kind: 'observation' }
+  const right = { ...left, kind: 'forecast', issuedAt, leadHours: 6 }
+  const obs = 'station,valid_time,value,unit\n001,' + field.end + ',10,m/s\n002,' + field.end + ',4,m/s'
+  const table = (rows: string[]) => ['station,value,unit,valid_time,init_time,decision_time,available_at',
+    ...rows.map(row => [row, 'm/s', '2024-03-02T20:00+08:00', issuedAt, cutoff, '2024-03-02T07:30Z'].join(','))].join('\n')
+  const model = table(['002,6', '001,10'])
+  const base = table(['001,12', '002,2'])
+  const read = (name: keyof typeof update, data: string) => s.readTable(name, update[name]?.(data) ?? data)
+  const source = read('obs', obs)
+  const forecastSources = { estimate: read('model', model), baseline: read('base', base) }
+  const columns = { reference: 'value', estimate: 'value', baseline: 'value', keys: ['station'] }
+  return { obs, model, base, input: { action: 'analyze', objective: 'a', source, columns, forecastSources, comparison: { left, right } } }
+}
+
+test('separate forecasts align by station and UTC with traceable rows, never by input order', () => {
+  const s = session()
+  s.run(plan)
+  const { input, obs } = separateForecasts(s)
+  const score = s.run(input)
+  expect(score).toMatchObject({ status: 'computed', joined: {
+    reference: { source: input.source, column: 'value' },
+    estimate: { source: input.forecastSources.estimate, rows: [2, 1] },
+    baseline: { source: input.forecastSources.baseline, rows: [1, 2] },
+  }, statistics: { valid: 2, paired: { mae: 1 }, baseline: { mae: 2 }, mseSkill: 0.5,
+    baselineReview: { verified: true, independent: false } } })
+  const reopened = s.run({ action: 'inspect', source: score.id, detail: 'full' })
+  expect(score.statistics).toMatchObject({ column: 'value', paired: { compare: 'value' }, baseline: { compare: 'value' } })
+  expect(reopened).toMatchObject({ calculation: { id: score.id, original: input.source, joined: score.joined,
+    support: { timing: 'source-cutoff', decisionLeadHours: 4 }, statistics: JSON.parse(JSON.stringify(score.statistics)) } })
+  expect(JSON.stringify(reopened)).not.toMatch(/\/data\/|\.csv|002,6|001,12/)
+  const second = s.run({ ...input, source: s.readTable('obs2', obs.replace(',10,', ',11,')) })
+  expect(second.status).toBe('computed')
+  expect(s.run(review({ basis: { id: score.id, metric: 'paired.mae' }, check: { id: second.id, metric: 'paired.mae' } })))
+    .toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'dependent' })]) })
+  for (const id of Object.values(input.forecastSources)) {
+    const check = { id, quote: id === input.forecastSources.estimate ? '002,6,m/s' : '001,12,m/s' }
+    const basis = { id: score.id, metric: 'paired.mae' }
+    expect(s.run(review({ basis, check }))).toMatchObject({ status: 'revise',
+      issues: expect.arrayContaining([expect.objectContaining({ code: 'dependent' })]) })
+  }
+})
+
+test('separate forecasts refuse a duplicate or incomplete key, unverified target, wrong unit and late forecast', () => {
+  for (const update of [
+    { obs: (v: string) => v.replace('002,', '001,') },
+    { model: (v: string) => v.replace('001,', '1,') },
+    { model: (v: string) => v.replace('001,', 'NA,') },
+    { base: (v: string) => v.replace('002,', '001,') },
+    { base: (v: string) => v.split('\n').slice(0, 2).join('\n') },
+    { base: (v: string) => v.replace('002,2,', '002,NA,') },
+    { model: (v: string) => v.replace('m/s', 'km/h') },
+    { obs: (v: string) => v.replace('m/s', 'K') },
+    { obs: (v: string) => v.replace('T12:00Z', 'T11:00Z') },
+    { base: (v: string) => v.replace('20:00+08:00', '20:00+07:00') },
+    { base: (v: string) => v.replace('T06:00Z', 'T03:00Z') },
+    { base: (v: string) => v.replace('T08:00Z', 'T08:01Z') },
+    { model: (v: string) => v.replace('T07:30Z', 'T08:01Z') },
+    { model: (v: string) => v.replace('available_at', 'unknown') },
+    { model: (v: string) => v.replace('available_at', 'revised_at,available_at').replaceAll('T07:30Z', 'T09:30Z,2024-03-02T07:30Z') },
+    { model: (v: string) => v.replace('available_at', 'inputs_available_at,available_at').replaceAll('T07:30Z', 'T07:45Z,2024-03-02T07:30Z') },
+  ]) {
+    const s = session()
+    s.run(plan)
+    const { input } = separateForecasts(s, update)
+    const result = s.run(input)
+    expect(result.status).toBe('revise')
+    expect(result).not.toHaveProperty('id')
+    expect(result).not.toHaveProperty('statistics')
+    expect(s.inspect().receipts).not.toContainEqual(expect.objectContaining({ kind: 'calculation' }))
+  }
+})
+
+test('separate forecasts retire only dependent results when any one of the three originals changes', () => {
+  for (const name of ['obs', 'model', 'base'] as const) {
+    const s = session()
+    s.run({ ...plan, objectives: ['a', 'b'].map(id => ({ ...plan.objectives[0], id })) })
+    const sample = separateForecasts(s)
+    const first = s.run(sample.input)
+    const other = s.run({ action: 'analyze', objective: 'b', source: s.readTable('other', text),
+      columns: { reference: 'ref', estimate: 'model' } })
+    const audit = (id = first.id) => s.run({ action: 'review', assessments: [id, other.id].map((value, i) => ({
+      id: i ? 'b' : 'a', basis: { id: value, metric: 'paired.mae' },
+      verdict: 'inconclusive', claim: 'One comparison.', limitation: 'Need another case.',
+    })) })
+    expect(audit().status).toBe('partial')
+    const corrected = s.readTable(name, sample[name].replace(name === 'base' ? ',12,' : ',10,', ',13,'))
+    const beforeInspect = s.rows.slice(0, -2) as Message[]
+    const reminder = withStudyReminder(beforeInspect, [{ name: 'ResearchStudy' }], undefined, 5)
+    expect(JSON.stringify(reminder.at(-1))).toContain('Reviewed evidence changed for plan positions 1.')
+    expect(s.inspect()).toMatchObject({ recheck: { objectives: ['a'] } })
+    expect(s.run({ action: 'inspect', source: first.id }).status).toBe('unavailable')
+    expect(s.run({ action: 'inspect', source: other.id }).status).toBe('working')
+    expect(audit().status).toBe('revise')
+    expect(s.run(sample.input).status).toBe('revise')
+    const replacement = name === 'obs' ? { source: corrected } : { forecastSources: {
+      ...sample.input.forecastSources, [name === 'model' ? 'estimate' : 'baseline']: corrected,
+    } }
+    const next = s.run({ ...sample.input, ...replacement })
+    expect(next.status).toBe('computed')
+    expect(next.id).not.toBe(first.id)
+    expect(audit(next.id).status).toBe('partial')
+    expect(s.inspect()).not.toHaveProperty('recheck')
+  }
+})
+
+test('separate forecasts require all original reads and reject altered provenance or an observation-only reproduction', () => {
+  const s = session()
+  s.run(plan)
+  const { input, base } = separateForecasts(s)
+  const original = input.forecastSources
+  const generated = s.tool('Write', { file_path: '/data/copy.csv', content: base }, 'Saved')
+  const copy = s.readTable('copy', base)
+  for (const estimate of [input.source, original.baseline, generated.id, copy, 'e'.repeat(24)]) {
+    expect(s.run({ ...input, forecastSources: { ...original, estimate } }).status).toBe('revise')
+  }
+  const score = s.run(input)
+  expect(score.status).toBe('computed')
+  const output = JSON.stringify({ sourceHash: score.sourceHash, metric: 'paired.mae', value: 1 })
+  const cmd = s.compute(input.source, output)
+  expect(s.run({ action: 'trial', objective: 'a', step: 'control', source: cmd.id,
+    reproduce: { id: score.id, metric: 'paired.mae' } }).status).toBe('revise')
+  s.readScript('/analysis/complete.py', 'from repro import check')
+  const all = s.command('python3 /analysis/complete.py /data/obs.csv /data/model.csv /data/base.csv', output)
+  expect(s.run({ action: 'trial', objective: 'a', step: 'control', source: all.id,
+    reproduce: { id: score.id, metric: 'paired.mae' } })).toMatchObject({ status: 'recorded', trial: { verification: 'matched' } })
+  const forged = session()
+  forged.run(plan)
+  const clone = separateForecasts(forged)
+  expect(clone.input).toEqual(input)
+  const result = runStudyAction(studyInput.parse(clone.input), forged.rows as Message[])
+  forged.record('ResearchStudy', clone.input, JSON.stringify({ ...result, joined: { estimate: { rows: [1, 2] } } }))
+  expect(forged.run({ action: 'inspect', source: result.id }).status).toBe('unavailable')
+})
+
+test('separate forecasts verify each interval before scoring a declared event, even with the same value header', () => {
+  const start = '2024-03-02T09:00Z'
+  const interval = (v: string) => v.split('\n').map((line, i) => line + ',' + (i ? start : 'window_start')).join('\n')
+  for (const which of ['obs', 'base', 'model', 'none']) {
+    const s = session()
+    s.run(weather({ variable: field.variable, unit: field.unit, statistic: 'mean',
+      durationHours: 3, threshold: 5, validTime: 'valid_time' }))
+    const transform = (key: string) => (v: string) => which === key
+      ? interval(v).replace(start, '2024-03-02T08:30Z') : interval(v)
+    const { input } = separateForecasts(s, { obs: transform('obs'), base: transform('base'), model: transform('model') })
+    const { left, right } = input.comparison
+    const result = s.run({ ...input, comparison: { left: { ...left, statistic: 'mean', start },
+      right: { ...right, statistic: 'mean', start } } })
+    if (which !== 'none') expect(result).toMatchObject({ status: 'revise', issues: [{ code: 'coverage' }] })
+    else {
+      expect(result).toMatchObject({ status: 'computed', statistics: { event: { observed: 1, total: 2 } } })
+      expect(s.run({ action: 'inspect', source: result.id })).toMatchObject({
+        calculation: { joined: result.joined, support: { start, timing: 'source-cutoff' } },
+      })
+    }
+  }
+})
+
+test('separate forecasts carry each observed cell area and refuse duplicate coordinates after numeric normalization', () => {
+  const left = { ...field, kind: 'analysis',
+    space: { support: 'grid', id: 'domain', resolution: '1 degree', crs: 'EPSG:4326', longitude: '0..360' } }
+  const right = { ...left, kind: 'forecast', issuedAt: '2024-03-02T06:00Z', leadHours: 6 }
+  for (const duplicate of [false, true]) {
+    const s = session()
+    s.run(plan)
+    const grid = (v: string) => v.replace('station,', 'lat,lon,').replace('\n001,', '\n10,5,')
+      .replace('\n002,', duplicate ? '\n10.0,5.0,' : '\n11,5,')
+    const obs = (v: string) => grid(v).split('\n').map((line, i) => line + ',' + ['area', '3', '1'][i]).join('\n')
+    const { input } = separateForecasts(s, { obs, base: grid, model: grid })
+    const result = s.run({ ...input, comparison: { left, right },
+      columns: { ...input.columns, keys: ['lat', 'lon'], cellArea: 'area' } })
+    if (duplicate) expect(result.status).toBe('revise')
+    else expect(result).toMatchObject({ status: 'computed', statistics: {
+      mseSkill: 0.5, byArea: { mseSkill: 0.75, coverage: 1 },
+    } })
   }
 })
 

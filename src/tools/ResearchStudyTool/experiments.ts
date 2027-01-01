@@ -4,7 +4,7 @@ import { measurementConflict, type MeasuredTable } from './measurements.js'
 import type { SeriesSpec } from './series.js'
 import { compareSeries } from './seriesReplication.js'
 import { knownInstant } from './timeAxis.js'
-import { auditLink, evidenceLink, receiptId, studySources, type StudySources } from './sources.js'
+import { auditLink, evidenceLink, originalTables, receiptId, shareTable, studySources, type StudySources } from './sources.js'
 import type { StudyReceipt } from './receipts.js'
 import { eventBranch, type EventCase } from './weather.js'
 import { note, objective } from './review.js'
@@ -163,8 +163,7 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
           measurementConflict(prior.measurement, next.measurement, target.metric, reproduce.metric)
         if (issue) return reject(issue, 'alignment')
       }
-      const shared = comparison.shared || (first?.parentDigest && first.parentDigest === second?.parentDigest) ||
-        (first?.fileKey && first.fileKey === second?.fileKey) || sharedTableSample(prior, next)
+      const shared = comparison.shared || (first && second && shareTable(first, second)) || sharedTableSample(prior, next)
       if (step === 'replication' && shared && !separateWindows(prior.series, next.series, target.metric)) {
         return reject('The calculations reuse observations. Use sensitivity for changed columns or a subset. Replicate on a separate case or disjoint measured windows.', 'dependent')
       }
@@ -187,9 +186,10 @@ export function recordTrial({ plan, index, trials, sources, samples }: Context, 
     // A printed identifier or matching number alone cannot establish which
     // file was passed. Retain the failure branch for a genuine repair.
     if (receipt.state === 'ok') {
-      if (!receipt.programRead || !receipt.programOutput || !calc.fileKey || !calc.parentDigest ||
-          !receipt.argumentFiles?.includes(calc.fileKey) || !receipt.argumentDigests?.includes(calc.parentDigest)) {
-        return reject('Read the exact program and original local table first. Invoke the program directly with that input path and inspect its completed output.')
+      if (!receipt.programRead || !receipt.programOutput || !calc.parentDigest ||
+          !originalTables(calc).every(row => row.fileKey && receipt.argumentFiles?.includes(row.fileKey) &&
+            receipt.argumentDigests?.includes(row.digest))) {
+        return reject('Read the exact program and all original local tables first. Invoke the program directly with every input path and inspect its completed output.')
       }
       reason = mismatch(receipt.text, calc.sourceHash, reproduce.metric, proof.value)
     }

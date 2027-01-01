@@ -7,7 +7,7 @@ import { libraryPapers } from './libraryPublications.js'
 import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
 import { rowReferenceIssues, type RowAnchor } from './rowReferences.js'
 import { paperConflicts, paperFacts } from './paperScope.js'
-import { auditLink, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
+import { auditLink, calculationReads, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
 // complete action schema once we have a research checkpoint to inspect.
 const getStudy = () => require('./study.js') as typeof import('./study.js')
@@ -783,8 +783,11 @@ export function studyPublicationFilter(rows: readonly Message[], agentId?: strin
       const result = entry.result as { action?: string; status?: string; id?: string }
       if ((input.action !== 'analyze' && input.action !== 'series') || input.objective !== objective ||
           result.action !== input.action || result.status !== 'computed' || result.id !== id || !input.source) return false
-      const source = sources.get(input.source)
-      return source?.kind === 'read' && source.complete && source.index < entry.started && usable(source)
+      const reads = calculationReads(input)
+      return reads.length > 0 && reads.every(read => {
+        const source = sources.get(read)
+        return source?.kind === 'read' && source.complete && source.index < entry.started && usable(source)
+      })
     })))
   // A reviewed plan can outlive its reminder. Share this verified result with
   // tool advertisement without a second scan or any cross-turn state.

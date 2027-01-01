@@ -7,6 +7,17 @@ import { type StudyReceipt, verifiedReadBack } from './receipts.js'
 import { knownInstant } from './timeAxis.js'
 
 export const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
+export const forecastSources = z.strictObject({ estimate: receiptId, baseline: receiptId })
+  .describe('For three separate original tables, supply the two forecast read IDs. source is the observation read. Use spatial keys, one valid window and explicit units and clocks.')
+
+// Used by review projection before the calculation has been reconstructed.
+export function calculationReads(input: { source?: string, forecastSources?: unknown }) {
+  if (!input.source) return []
+  if (input.forecastSources === undefined) return [input.source]
+  const result = forecastSources.safeParse(input.forecastSources)
+  return result.success ? [input.source, result.data.estimate, result.data.baseline] : []
+}
+
 const paper = z.strictObject({
   title: z.string().trim().min(4).max(512),
   doi: z.string().trim().min(1).max(512).optional(),
@@ -48,6 +59,8 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   /** Replay only. Index of the first receipt that retired this read. */
   supersededAt?: number
   parentDigest?: string
+  /** Extra originals used in a replayed comparison. Never command-line arguments or paths. */
+  forecasts?: Pick<StudyReceipt, 'digest' | 'fileKey' | 'artifact'>[]
   observedColumn?: string
   scope?: 'diagnostic'
   programRead?: string
@@ -56,6 +69,16 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   sourceHash?: string
 }
 export type StudySources = Map<string, StudySource>
+
+export function originalTables(row: StudySource) {
+  const first = { digest: row.parentDigest ?? row.digest, fileKey: row.fileKey, artifact: row.artifact }
+  return [first, ...row.forecasts ?? []]
+}
+
+export function shareTable(a: StudySource, b: StudySource) {
+  return originalTables(a).some(x => originalTables(b).some(y =>
+    x.digest === y.digest || (x.fileKey && x.fileKey === y.fileKey) || (x.artifact && x.artifact === y.artifact)))
+}
 
 // Any connector can supply an intact document. A matching checksum only
 // binds the response bytes. It is NOT independent publisher authentication.

@@ -100,7 +100,7 @@ function skill(model: ReturnType<typeof errors>, control: ReturnType<typeof erro
   return finite(1 - a.mse / b.mse * ratio * ratio)
 }
 
-function missing(value: string) {
+export function missing(value: string) {
   return !value || /^(?:NA|N\/A|null|NaN)$/i.test(value)
 }
 

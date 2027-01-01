@@ -7,7 +7,7 @@ import type { AssistantMessage, Message } from '../../types/message.js'
 import { currentStudyReview, verifiedStudyPlan } from './publications.js'
 import { createUserMessage } from '../../utils/messages.js'
 import { affectedGoals, collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
-import { studySources, usableForCheck, type StudySource } from './sources.js'
+import { calculationReads, studySources, usableForCheck, type StudySource } from './sources.js'
 import { fileStep } from './fileStep.js'
 import { inspectTable, table } from './columns.js'
 import { seriesDimension } from './seriesDimension.js'
@@ -357,7 +357,9 @@ export function studyExecutionCheck(rows: Message[], remaining?: number, spare?:
       return 'current'
     },
     allows(input: Record<string, unknown>) {
-      return (input.action === 'analyze' || input.action === 'series') &&
+      // This recovery grants one listed table only. Separate forecast
+      // inputs must be selected in normal execution, before this fallback.
+      return input.forecastSources === undefined && (input.action === 'analyze' || input.action === 'series') &&
         typeof input.objective === 'string' && ids.includes(input.objective) &&
         typeof input.source === 'string' && sources.includes(input.source)
     },
@@ -472,7 +474,7 @@ function changedReviewPositions(
     const input = entry.input as { action?: string, source?: string }
     const output = entry.result as { action?: string, status?: string, id?: string }
     if ((input.action === 'analyze' || input.action === 'series') && input.action === output.action &&
-        output.status === 'computed' && output.id && input.source && retired.has(input.source)) retired.add(output.id)
+        output.status === 'computed' && output.id && calculationReads(input).some(id => retired.has(id))) retired.add(output.id)
   }
   const changes = affectedGoals(result.review.claims, id => retired.has(id))
   return result.ids.flatMap((id, index) => changes.includes(id) ? [index + 1] : [])

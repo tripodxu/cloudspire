@@ -73,7 +73,10 @@ export function measurementKeyIssue(text: string, keys: string[] | undefined, pa
 // table. Arrival of the verifying observation is not an input to a forecast.
 function forecastRole(field: string, product: string) {
   if (!field.startsWith(product + '_')) return
-  const suffix = field.slice(product.length + 1)
+  return forecastClockRole(field.slice(product.length + 1))
+}
+
+export function forecastClockRole(suffix: string) {
   switch (clockName(suffix)) {
     case 'leadhours': return 'lead'
     case 'windowstart': return 'start'
@@ -85,7 +88,7 @@ function forecastRole(field: string, product: string) {
   }
 }
 
-function decisionKey(field: string) {
+export function decisionKey(field: string) {
   return ['decisiontime', 'forecastcutoff', '业务截止时间'].includes(clockName(field))
 }
 

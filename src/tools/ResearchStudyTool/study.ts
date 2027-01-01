@@ -6,6 +6,7 @@ import { fingerprint } from '../../services/research/context/history.js'
 import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
 import { checkRawScores, mixedErrorMeasures, pairReviewRelativeTolerance } from './pairReview.js'
 import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
+import { joinForecasts } from './forecastJoin.js'
 import { compareMeasurements, measurementConflict, measurementSpec, type MeasuredTable } from './measurements.js'
 import { forecastTableTiming, gridWindow, measurementKeyIssue } from './measurementKeys.js'
 import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
@@ -25,7 +26,8 @@ import { programTrialSteps, recordTrial, trial, trialCase, unresolvedMismatch, t
 import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
 import { bindReportScope, fullReview, note, objective, outdatedReports, review, reviewFiles, reviewInvocation, reviewRepair,
   type ReviewHistory, type ReviewLink } from './review.js'
-import { auditLink, evidenceLink, paperFinding, receiptId, studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
+import { auditLink, calculationReads, evidenceLink, forecastSources, originalTables, paperFinding, receiptId, shareTable,
+  studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
 
 const criterion = z.strictObject({
   metric: evidenceLink.shape.metric.unwrap().describe('Same outcome path in both results, e.g. change.delta or paired.mae.'),
@@ -53,6 +55,7 @@ const compare = z.strictObject({
 const analyze = z.strictObject({
   action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec,
   time: timeAxisSpec.optional(), comparison: measurementSpec.optional(),
+  forecastSources: forecastSources.optional(),
 })
 const opening = [
   plan, z.strictObject({
@@ -161,11 +164,20 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
   try {
     const pair = state.comparisons.get(input.objective)?.input.comparison
     const event = state.plan.objectives.find(item => item.id === input.objective)?.event
-    const columns = event ? eventColumns(input.columns, event) : input.columns
+    if (input.forecastSources && (!pair || !bound || input.time || (event && event.validTime !== 'valid_time'))) {
+      return revise('alignment', 'Bind the comparison to the observation source. Use one common valid_time and no calendar aggregation for separate forecasts.', input.objective)
+    }
+    const selection = event ? eventColumns(input.columns, event) : input.columns
+    const linked = input.forecastSources && pair && joinForecasts(source, input.forecastSources, state.sources, selection, pair, started)
+    if (input.forecastSources && !linked) {
+      return revise('source', 'Use three distinct complete original read IDs from before this calculation. Reread a replaced source.', input.objective)
+    }
+    const columns = linked?.columns ?? selection
+    const text = linked?.text ?? source.text
     if (columns.cellArea && (event || input.time || !bound || !pair)) {
       return revise('alignment', 'Bind a grid comparison to this source. Keep spatial weighting separate from events and calendar aggregation.', input.objective)
     }
-    const grid = columns.cellArea && pair ? gridWindow(source.text, columns, pair) : undefined
+    const grid = columns.cellArea && pair ? gridWindow(text, columns, pair) : undefined
     if (grid && 'issue' in grid) return revise('alignment', grid.issue, input.objective)
     if (event) {
       const error = eventAlignment(event, pair, columns)
@@ -180,27 +192,34 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
       return revise('alignment', 'Sum only documented non-overlapping amounts. Convert rates or use means as appropriate.')
     }
     if (pair) {
-      const problem = measurementKeyIssue(source.text, columns.keys, pair, input.time?.column)
+      const problem = measurementKeyIssue(text, columns.keys, pair, input.time?.column)
       if (problem) return revise('coverage', problem, input.objective)
     }
-    const forecast = pair && forecastTableTiming(source.text, columns, pair, event?.validTime ?? grid?.validTime, input.time)
+    const forecast = pair && forecastTableTiming(text, columns, pair, event?.validTime ?? grid?.validTime, input.time)
     if (forecast && 'issue' in forecast) return revise('coverage', forecast.issue, input.objective)
     const timing = !forecast ? '' : forecast.timing === 'source-cutoff'
       ? 'Source cutoff checked against recorded availability only. This does not verify provenance or complete input history. '
       : 'Retrospective only. Without source decision and availability times, do not claim operational skill. '
     // Alignment already requires both fields to cover the same UTC range.
-    const statistics: Statistics = event && pair ? scoreEventTable(source.text, columns, event, pair.left.end)
-      : scoreTable(source.text, columns, input.time, pair?.left)
+    const statistics: Statistics = event && pair ? scoreEventTable(text, columns, event, pair.left.end)
+      : scoreTable(text, columns, input.time, pair?.left)
     if (pair && (pair.left.coverage?.expected !== statistics.rows || pair.right.coverage?.expected !== statistics.rows ||
         pair.left.coverage?.valid !== statistics.valid || pair.right.coverage?.valid !== statistics.valid)) {
       return revise('coverage', 'Measured row counts disagree with declared coverage. Reconcile gaps on a common sample. Check the requested source hash and scope, then compare again.')
     }
     // Keep the recheck inside this calculation. It inherits the same source,
     // comparison validity and receipt ID, including during history replay.
-    const { raw, opposite, note: errorCheck } = checkRawScores(source.text, columns, { ...statistics, aggregate: undefined })
+    const { raw, opposite, note: errorCheck } = checkRawScores(text, columns, { ...statistics, aggregate: undefined })
     if (!raw?.verified) {
       const reason = raw ? 'Disagreement on ' + raw.discrepancies.join(', ') + '.' : 'Could not reproduce the raw pairs.'
       return revise('table', reason + ' Check the common rows and numerical precision before using these scores.', input.objective)
+    }
+    // The aligned view uses distinct internal aliases, even when all three
+    // files call their measured column "value". Report the original names.
+    if (linked) {
+      statistics.column = selection.reference
+      if (statistics.paired) statistics.paired.compare = selection.estimate
+      if (statistics.baseline) statistics.baseline.compare = selection.baseline!
     }
     // The arithmetic tolerance is metadata, not a citable measured value.
     const check = { ...raw, scope: 'raw', independent: false,
@@ -213,20 +232,25 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
         (partial ? 'Incomplete coverage. Use inconclusive with the byArea coverage and limitations of the shared cells. ' : '')
       : ''
     // Include separately supplied forecast metadata in the calculation identity.
-    const identity = event ? [{ ...input, columns, comparison: pair }, source.digest, event] : [input, source.digest]
+    const identity = linked ? [input, source.digest, linked.forecasts.map(row => row.digest), pair, event] :
+      event ? [{ ...input, columns, comparison: pair }, source.digest, event] : [input, source.digest]
     return { status: 'computed' as const, id: fingerprint(identity).slice(0, 24), sourceHash: source.sourceHash,
+      ...(linked && { joined: linked.joined }),
+      ...(started !== undefined && linked && { linked }),
       ...(partial && { scope: 'diagnostic' as const }),
       // Replay-only guards. Neither a sensitivity nor a forecast horizon
       // creates a new citable metric on an existing calculation.
       ...(started !== undefined && opposite && { oppositeErrorRanks: true }),
       ...(started !== undefined && forecast?.timing === 'source-cutoff' && { decisionLeadHours: forecast.decisionLeadHours }),
       statistics: input.columns.baseline ? { ...statistics, baselineReview: check } : { ...statistics, pairReview: check },
-      next: timing + weighting + (statistics.event
+      next: timing + weighting + (linked
+        ? 'Follow observation rows in order. joined.estimate.rows and joined.baseline.rows locate the corresponding one-based forecast rows. '
+        : '') + (statistics.event
         ? eventAdvice(statistics.event) + ' The raw arithmetic check is on the same inputs. It does not verify event skill independently.'
         : 'Differences are estimate minus reference. Row 1 is the first data row or first chronological bucket. Inspect support and exclusions.' +
         ' Same-sample recheck covers raw counts, means, bias, MAE and RMSE.' +
         (errorCheck ?? ' Halves follow valid input order. signRobustness tests deleting one pair at a time.') +
-        (pair && !grid && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
+        (pair && !linked && !grid && !input.time ? ' Row counts alone do not verify the declared time coverage. Check the source timestamps.' : '') +
         ' Challenge with a distinct check and cite a numeric metric path in review.') }
   } catch (error) {
     if (error instanceof TimeCoverageError) return revise('coverage', error.message, input.objective)
@@ -371,14 +395,19 @@ function restore(history: History, sources: StudySources, focus?: string) {
     const original = sources.get(input.source)
     if (!original || original.index >= entry.started || state.index >= entry.started) continue
     if (input.action === 'analyze' && !input.comparison && (state.comparisons.get(input.objective)?.index ?? state.index) >= entry.started) continue
-    if (original.supersededAt !== undefined && original.supersededAt > entry.index) {
-      state.previous.corrections.push({ objective: input.objective, computed: entry.index, corrected: original.supersededAt })
+    for (const id of calculationReads(input)) {
+      const corrected = sources.get(id)?.supersededAt
+      if (corrected !== undefined && corrected > entry.index) {
+        state.previous.corrections.push({ objective: input.objective, computed: entry.index, corrected })
+      }
     }
     const result = input.action === 'series' ? calculateSeries(input, state, entry.started) : calculate(input, state, entry.started)
     if ('settings' in result && fingerprint(result.settings) !== fingerprint(output.settings ?? null)) continue
     const scope = 'scope' in result ? result.scope : undefined
     if (scope !== output.scope) continue
     if (result.status !== 'computed' || result.id !== output.id || !output.statistics || typeof output.statistics !== 'object') continue
+    const linked = 'linked' in result ? result.linked : undefined
+    if (linked && (output.sourceHash !== original.sourceHash || fingerprint(linked.joined) !== fingerprint(output.joined ?? null))) continue
     // Older three-column receipts have no baseline recheck. Recompute all
     // scores and match their original payload before accepting any metric.
     // Never make a new sensitivity field citable on an old receipt.
@@ -399,7 +428,8 @@ function restore(history: History, sources: StudySources, focus?: string) {
     // Reordering equivalent predicates cannot create a new experiment.
     const requestDigest = input.action === 'series' ? fingerprint([input.objective, original.digest,
       { ...input.series, at: undefined, combine: undefined, where: sourceRows }])
-      : fingerprint([input.objective, original.digest, spec ? eventColumns(input.columns, spec) : input.columns, input.time])
+      : fingerprint([input.objective, original.digest, spec ? eventColumns(input.columns, spec) : input.columns, input.time,
+        ...linked?.forecasts.map(row => row.digest) ?? []])
     const prior = [...sources.values()].find(row => row.kind === 'calculation' && row.requestDigest === requestDigest)
     if (input.action === 'series') {
       state.samples.set(result.id, bindSeries(input, state, original, entry.started, sourceRows))
@@ -408,7 +438,7 @@ function restore(history: History, sources: StudySources, focus?: string) {
       const comparison = state.comparisons.get(input.objective)?.input
       const decisionLeadHours = 'decisionLeadHours' in result ? result.decisionLeadHours : undefined
       const event = 'event' in result.statistics ? result.statistics.event : undefined
-      state.samples.set(result.id, { text: original.text, columns, time: input.time?.column,
+      state.samples.set(result.id, { text: linked?.text ?? original.text, columns: linked?.columns ?? columns, time: input.time?.column,
         bound: comparison?.source === input.source,
         ...('oppositeErrorRanks' in result && result.oppositeErrorRanks && { oppositeErrorRanks: true }),
         ...(!event && comparison && { measurement: { comparison: comparison.comparison, time: input.time, decisionLeadHours } }),
@@ -421,6 +451,7 @@ function restore(history: History, sources: StudySources, focus?: string) {
     // A later comparison may refer to a different table or window.
     if (focus === result.id) {
       state.reopened = { method: input.action, original: input.source,
+        ...(linked && { joined: linked.joined }),
         support: input.action === 'series'
           ? seriesSupport(input, 'settings' in result ? result.settings : undefined)
           : tableSupport(input.time, state.comparisons.get(input.objective)?.input.comparison,
@@ -431,6 +462,7 @@ function restore(history: History, sources: StudySources, focus?: string) {
       index: entry.index, started: prior?.started ?? entry.started, text, digest: fingerprint(text), requestDigest,
       ...(scope && { scope }),
       ...(input.action === 'series' && input.series.at && { observedColumn: input.series.value }),
+      ...(linked && { forecasts: linked.forecasts }),
       parentDigest: original.digest, sourceHash: original.sourceHash, artifact: original.artifact,
       fileKey: original.fileKey, objective: input.objective })
   }
@@ -455,8 +487,8 @@ function sharesInput(a: StudySource, b: StudySource) {
       !!a.argumentFiles?.some(key => b.argumentFiles?.includes(key)) ||
       a.argumentDigests.some(digest => b.argumentDigests?.includes(digest))
   }
-  return (b.fileKey && a.argumentFiles?.includes(b.fileKey)) ||
-    a.argumentDigests?.includes(b.parentDigest ?? b.digest)
+  return originalTables(b).some(row => (row.fileKey && a.argumentFiles?.includes(row.fileKey)) ||
+    a.argumentDigests?.includes(row.digest))
 }
 
 function compareEvidence(a: StudySource, b: StudySource, state: State, basis?: string, check?: string) {
@@ -477,8 +509,7 @@ function compareEvidence(a: StudySource, b: StudySource, state: State, basis?: s
 
 function distinct(a: StudySource, b: StudySource, state: State, differentSites = false) {
   if (sharesInput(a, b) || sharesInput(b, a)) return false
-  if (a.requestDigest === b.requestDigest || (!differentSites && a.digest === b.digest) || (a.artifact && a.artifact === b.artifact) ||
-      (a.parentDigest ?? a.digest) === (b.parentDigest ?? b.digest)) return false
+  if (a.requestDigest === b.requestDigest || (!differentSites && a.digest === b.digest) || shareTable(a, b)) return false
   const dependsOn = (item: StudySource, other: StudySource) => state.samples.get(item.id)?.anchors?.some(
     key => key === other.digest || key === other.artifact || key === other.parentDigest)
   if (dependsOn(a, b) || dependsOn(b, a)) return false

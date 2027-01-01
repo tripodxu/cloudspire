@@ -43,6 +43,7 @@ export function tableSupport(time?: TimeAxis, pair?: MeasurementSpec, decisionLe
 
 export type Reopened = {
   original: string
+  joined?: NonNullable<ReturnType<typeof import('./forecastJoin.js').joinForecasts>>['joined']
   method: 'analyze' | 'series'
   support: ReturnType<typeof tableSupport> | ReturnType<typeof seriesSupport>
 }
