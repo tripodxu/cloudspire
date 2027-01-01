@@ -12,7 +12,7 @@ import {
 } from '../../../electron/ipc/channels'
 import { validateElectronIpcPayload } from '../../../electron/ipc/capabilities'
 import type { ResearchDatasetMetadata } from './researchDataset'
-import { researchPreviewBytes, type ResearchResourceListing, type ResearchResourcePreview } from './researchResources'
+import { researchPreviewBytes, researchTableBytes, type ResearchResourceListing, type ResearchResourcePreview } from './researchResources'
 
 export type ElectronHostBridge = {
   invoke<T>(channel: ElectronIpcChannel, payload?: unknown): Promise<T>
@@ -42,6 +42,19 @@ function safeInvoke<T>(
 export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
   const invoke = <T>(channel: ElectronIpcChannel, payload?: unknown) =>
     safeInvoke<T>(bridge, channel, payload)
+  async function readResource(directory: string, name: string, version: string, table = false) {
+    try {
+      const item = await invoke<ResearchResourcePreview | null>(ELECTRON_IPC_CHANNELS.filesReadResearchResource,
+        { directory, name, version, ...(table && { table: true }) })
+      const limit = table ? researchTableBytes : researchPreviewBytes
+      if (!item || item.version !== version || typeof item.truncated !== 'boolean' || (table && item.truncated) ||
+        typeof item.text !== 'string' || !item.text || item.text.length > limit ||
+        new TextEncoder().encode(item.text).length > limit) return null
+      return { version, text: item.text, truncated: item.truncated }
+    } catch {
+      return null
+    }
+  }
   const subscribe = <T>(channel: ElectronEventChannel, handler: (payload: T) => void) =>
     bridge.subscribe(channel, handler)
   const createUpdate = (metadata: ElectronUpdateMetadata): DesktopUpdate => ({
@@ -172,18 +185,8 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
           return null
         }
       },
-      async readResearchResource(directory, name, version) {
-        try {
-          const item = await invoke<ResearchResourcePreview | null>(ELECTRON_IPC_CHANNELS.filesReadResearchResource,
-            { directory, name, version })
-          if (!item || item.version !== version || typeof item.truncated !== 'boolean' ||
-            typeof item.text !== 'string' || !item.text || item.text.length > researchPreviewBytes ||
-            new TextEncoder().encode(item.text).length > researchPreviewBytes) return null
-          return { version, text: item.text, truncated: item.truncated }
-        } catch {
-          return null
-        }
-      },
+      readResearchResource: (directory, name, version) => readResource(directory, name, version),
+      readResearchTableResource: (directory, name, version) => readResource(directory, name, version, true),
       async readResearchPaper(directory, name, version) {
         try {
           const item = await invoke<{ name: string; data: string } | null>(ELECTRON_IPC_CHANNELS.filesReadResearchPaper,

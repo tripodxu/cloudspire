@@ -21,8 +21,10 @@ export type LocalResearchResource = {
 }
 export type ResearchResourceListing = { resources: LocalResearchResource[]; coverage: ResourceCoverage }
 export type ResearchResourcePreview = { version: string; text: string; truncated: boolean }
-export type ResearchResourceSelection = { directory: string; name: string; version: string }
+export type ResearchResourceSelection = { directory: string; name: string; version: string; table?: true }
+export type ResearchResourceScope = 'data' | 'citations'
 export const researchPreviewBytes = 32 * 1024
+export const researchTableBytes = 12 * 1024
 
 export const resourceLimits = { depth: 4, directories: 80, scanned: 2000, candidates: 256 } as const
 
@@ -44,10 +46,14 @@ export function isResearchResourceDirectory(value: unknown): value is string {
     .every(part => visible(part, windows) && !generated.test(part))
 }
 
-export function isResourceRequest(value: unknown): value is string | { directory: string; scope: 'data' } {
+export function isResourceRequest(value: unknown): value is string | { directory: string; scope: ResearchResourceScope } {
   return isResearchResourceDirectory(value) || !!value && typeof value === 'object' && !Array.isArray(value) &&
-    Object.keys(value).length === 2 && 'scope' in value && value.scope === 'data' &&
+    Object.keys(value).length === 2 && 'scope' in value && (value.scope === 'data' || value.scope === 'citations') &&
     'directory' in value && isResearchResourceDirectory(value.directory)
+}
+
+export function isCitationIndex(name: string) {
+  return /(?:^|\/)(?:references|bibliography|papers|index|citations|[参參]考文[献獻]|文[献獻]索引|[书書]目)\.(?:json|md|markdown|txt)$/iu.test(name)
 }
 
 export function resourceKind(name: string): ResourceKind | undefined {
@@ -56,6 +62,7 @@ export function resourceKind(name: string): ResourceKind | undefined {
   if (/\.pdf$/i.test(file)) return 'paper'
   if (/\.[ct]sv$/i.test(file)) return 'table'
   if (hasDatasetName(file)) return 'dataset'
+  if (isCitationIndex(file)) return 'note'
   if (/\.(?:ipynb|rmd|qmd)$/i.test(file)) return 'analysis'
   if (/\.(?:py|r|jl|m|ncl|f(?:or|77|90|95)?|c|cpp|sh|ts|js)$/i.test(file) && !/\.(?:min|generated)\.[jt]s$/i.test(file)) return 'code'
   if (/\.(?:md|markdown|txt|rst)$/i.test(file)) {
@@ -79,15 +86,21 @@ export function resourcePath(root: string, name: string) {
 
 const sensitivePart = /(?:^|[ ._-])(?:api[ _-]?keys?|credentials?|passwords?|passwd|private[ _-]?keys?|secrets?|tokens?|id_(?:rsa|dsa|ecdsa|ed25519)|密钥|密码|令牌)(?:[ ._-]|$)/i
 
+export function readableResourceName(directory: string, name: string) {
+  return !!resourcePath(directory, name) && !name.split('/').some(part => sensitivePart.test(part)) &&
+    !directory.split(/[\\/]/).some(part => sensitivePart.test(part))
+}
+
 /** Only relative names from a bounded listing. No generic absolute text reader. */
 export function isResourceSelection(value: unknown, paper: boolean): value is ResearchResourceSelection {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 3 ||
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
     !Object.hasOwn(value, 'directory') || !Object.hasOwn(value, 'name') || !Object.hasOwn(value, 'version')) return false
-  const { directory, name, version } = value as Partial<ResearchResourceSelection>
+  const { directory, name, version, table } = value as Partial<ResearchResourceSelection>
   if (typeof directory !== 'string' || typeof name !== 'string' || typeof version !== 'string' ||
-    !/^[0-9a-f]{64}$/.test(version) || !resourcePath(directory, name) ||
-    name.split('/').some(part => sensitivePart.test(part)) || directory.split(/[\\/]/).some(part => sensitivePart.test(part))) return false
+    !/^[0-9a-f]{64}$/.test(version) || !readableResourceName(directory, name)) return false
   const kind = resourceKind(name)
+  if (kind === 'table') return !paper && table === true && Object.hasOwn(value, 'table') && Object.keys(value).length === 4
+  if (Object.keys(value).length !== 3) return false
   return paper ? kind === 'paper' : (kind === 'analysis' || kind === 'code' || kind === 'note') && !/\.ipynb$/i.test(name)
 }
 

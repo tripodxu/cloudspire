@@ -1,6 +1,6 @@
 import type { IdlePowerSettings, IdlePowerState } from '../idlePower'
 import type { ResearchDatasetMetadata } from './researchDataset'
-import type { ResearchResourceListing, ResearchResourcePreview } from './researchResources'
+import type { ResearchResourceListing, ResearchResourcePreview, ResearchResourceScope } from './researchResources'
 import type {
   AppMode as SettingsAppMode,
   AppModeConfig as SettingsAppModeConfig,
@@ -847,9 +847,10 @@ export type DesktopHost = {
     /** Local top-level candidate paths only. The fifth signals overflow, no file contents are read. */
     listResearchData(absoluteDirectory: string): Promise<string[] | null>
     /** Local bounded discovery, unavailable in a browser or on an older desktop host. */
-    listResearchResources?(absoluteDirectory: string, scope?: 'data'): Promise<ResearchResourceListing | null>
+    listResearchResources?(absoluteDirectory: string, scope?: ResearchResourceScope): Promise<ResearchResourceListing | null>
     /** Version-bound reads from a local listing. No fallback to a direct path. */
     readResearchResource?(directory: string, name: string, version: string): Promise<ResearchResourcePreview | null>
+    readResearchTableResource?(directory: string, name: string, version: string): Promise<ResearchResourcePreview | null>
     readResearchPaper?(directory: string, name: string, version: string): Promise<{ name: string; data: string } | null>
   }
   events: {

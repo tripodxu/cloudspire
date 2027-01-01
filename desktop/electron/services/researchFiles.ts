@@ -6,14 +6,15 @@ import type { ResearchDatasetMetadata } from '../../src/lib/desktopHost/research
 import { isResearchDatasetPath, isResearchDirectoryPath, isResearchFilePath, isResearchTablePath } from '../ipc/researchPaths'
 import { inspectResearchDatasetHeader } from './researchDataset'
 import { resourceHints } from './researchHints'
+import { parseBibliography } from '../../src/lib/desktopHost/researchBibliography'
 import {
-  isResearchResourceDirectory, isResourceRequest, isResourceSelection, researchPreviewBytes,
+  isResearchResourceDirectory, isResourceRequest, isResourceSelection, readableResourceName, researchPreviewBytes,
+  researchTableBytes as MAX_TABLE_BYTES, type ResearchResourceScope,
   resourceKind, resourceLimits, resourcePath, type LocalResearchResource, type ResearchResourceListing,
   type ResearchResourcePreview,
 } from '../../src/lib/desktopHost/researchResources'
 
 const MAX_PDF_BYTES = 32 * 1024 * 1024
-const MAX_TABLE_BYTES = 12 * 1024
 const LIST_LIMIT = 65 // 64 accepted sources and one overflow signal
 const DATA_LIST_LIMIT = 5 // four accepted data files and one overflow signal
 
@@ -107,19 +108,33 @@ async function readChecked(file: string, headerOnly = false, matches?: (stat: Bi
   }, matches)
 }
 
-async function resourceFile(file: string, name: string, kind: LocalResearchResource['kind'], scope: SelectionScope) {
+async function resourceFile(file: string, name: string, kind: LocalResearchResource['kind'], scope: SelectionScope, namesOnly: boolean) {
   const before = await fs.lstat(file, { bigint: true })
   if (!before.isFile() || before.nlink !== 1n || before.size <= 0n || before.size > Number.MAX_SAFE_INTEGER ||
     path.relative(file, await fs.realpath(file)) !== '') return null
   const item = { name, kind, size: Number(before.size), version: resourceVersion(scope, name, before) }
-  if (kind === 'dataset' || kind === 'table') return item
+  if (namesOnly || kind === 'dataset' || kind === 'table') return item
   return withCheckedFile(file, kind === 'paper' ? MAX_PDF_BYTES : Number.MAX_SAFE_INTEGER, async source => {
     const hints = await resourceHints(source, item)
     return hints && { ...item, ...hints }
   }, stat => sameFile(stat, before))
 }
 
-async function discoverLocal(root: string, local: () => boolean, dataOnly: boolean, key: Buffer): Promise<ResearchResourceListing | null> {
+function listedKind(root: string, name: string, scope?: ResearchResourceScope) {
+  const kind = resourceKind(name)
+  if (!kind) return
+  const data = kind === 'table' || kind === 'dataset'
+  if (scope === 'citations') {
+    // Include the entire data inventory in a joint check. Never silently
+    // narrow a mixed group to tables, or open scripts to collect hints.
+    if (!data && !/\.(?:txt|md|markdown|json)$/i.test(name)) return
+    return readableResourceName(root, name) ? kind : undefined
+  }
+  if ((scope === 'data' && !data) || /\.json$/i.test(name)) return
+  return resourcePath(root, name) ? kind : undefined
+}
+
+async function discoverLocal(root: string, local: () => boolean, scope: ResearchResourceScope | undefined, key: Buffer): Promise<ResearchResourceListing | null> {
   const resources: LocalResearchResource[] = []
   const coverage = { directories: 0, scanned: 0, candidates: 0, skipped: 0, truncated: false }
   const queue = [{ directory: root, prefix: '', depth: 0 }]
@@ -164,8 +179,8 @@ async function discoverLocal(root: string, local: () => boolean, dataOnly: boole
         }
         continue
       }
-      const kind = entry.isFile() && !entry.isSymbolicLink() && resourceKind(name)
-      if (!kind || dataOnly && kind !== 'dataset' && kind !== 'table' || !resourcePath(root, name)) {
+      const kind = entry.isFile() && !entry.isSymbolicLink() && listedKind(root, name, scope)
+      if (!kind) {
         coverage.skipped++
         continue
       }
@@ -173,7 +188,7 @@ async function discoverLocal(root: string, local: () => boolean, dataOnly: boole
         coverage.truncated = true
         break directories
       }
-      const item = await resourceFile(file, name, kind, { key, root, directory: inspected.get(root)! }).catch(() => null)
+      const item = await resourceFile(file, name, kind, { key, root, directory: inspected.get(root)! }, scope === 'citations').catch(() => null)
       if (item) resources.push(item)
       else coverage.skipped++
     }
@@ -241,8 +256,21 @@ export function createResearchFiles(local: () => boolean) {
   }
   return {
     readResearchResource(input: unknown) {
-      return selected(input, false, (file, matches, version) => withCheckedFile(file, Number.MAX_SAFE_INTEGER,
-        (source, size) => preview(source, size, version), matches))
+      return selected(input, false, async (file, matches, version) => {
+        if (isResearchTablePath(file)) {
+          const bytes = await readChecked(file, false, matches)
+          return bytes && { version, text: bytes.toString('utf8').replace(/^\ufeff/u, ''), truncated: false }
+        }
+        const index = /\.json$/i.test(file)
+        return withCheckedFile(file, index ? researchPreviewBytes : Number.MAX_SAFE_INTEGER, async (source, size) => {
+          const item = await preview(source, size, version)
+          if (!item || !index) return item
+          const entries = parseBibliography(path.dirname(file), item.text)
+          if (!entries) return null
+          const text = JSON.stringify(entries)
+          return !sensitivePreview(text) && Buffer.byteLength(text) <= researchPreviewBytes ? { ...item, text } : null
+        }, matches)
+      })
     },
     readResearchPaper(input: unknown) {
       return selected(input, true, async (file, matches) => {
@@ -304,7 +332,7 @@ export function createResearchFiles(local: () => boolean) {
       return submit(async () => {
         if (!isResourceRequest(input)) return null
         const directory = typeof input === 'string' ? input : input.directory
-        return discoverLocal(resourceRoot(directory), local, typeof input !== 'string', key)
+        return discoverLocal(resourceRoot(directory), local, typeof input === 'string' ? undefined : input.scope, key)
       })
     },
     listResearchPapers(absoluteDirectory: unknown) {

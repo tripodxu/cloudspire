@@ -413,6 +413,84 @@ describe('local research file bridge', () => {
     await expect(files.listResearchResources({ directory, scope: 'all' })).resolves.toBeNull()
   })
 
+  it('lists citation candidates without reading bodies and admits only bounded, versioned bibliography JSON', async () => {
+    const paper = { title: 'Rainfall estimates', doi: '10.1234/RAIN', file: 'article.md' }
+    await save('references.json', JSON.stringify(paper))
+    await save('article.md', '# Rainfall estimates\n10.1234/RAIN\nMethods\nIndependent observations.')
+    await save('forecast.csv', 'station,rain\n1,1')
+    await save('grid.nc', 'metadata only')
+    await save('settings.json', JSON.stringify(paper))
+    await save('setup.py', '# setup')
+    await save('credentials.txt', 'private')
+    const open = vi.spyOn(fs, 'open')
+    const host = createElectronHost({ subscribe: vi.fn(), invoke: vi.fn().mockImplementation((channel, input) =>
+      channel === ELECTRON_IPC_CHANNELS.filesListResearchResources
+        ? files.listResearchResources(input) : files.readResearchResource(input)) })
+    const result = await host.files.listResearchResources!(directory, 'citations')
+    expect(result?.resources.map(item => item.name).sort()).toEqual(['article.md', 'forecast.csv', 'grid.nc', 'references.json'])
+    expect(result?.resources.every(item => /^[0-9a-f]{64}$/.test(item.version!))).toBe(true)
+    expect(open).not.toHaveBeenCalled()
+    const row = result!.resources.find(item => item.name === 'references.json')!
+    const preview = () => host.files.readResearchResource!(directory, row.name, row.version!)
+    expect(JSON.parse((await preview())!.text)).toEqual([{ ...paper, doi: '10.1234/rain' }])
+    open.mockClear()
+    const ordinary = await files.listResearchResources(directory)
+    expect(ordinary?.resources.some(item => item.name.endsWith('.json'))).toBe(false)
+    const unrelated = ordinary!.resources.find(item => item.name === 'article.md')!
+    await expect(host.files.readResearchResource!(directory, row.name, unrelated.version!)).resolves.toBeNull()
+    await expect(host.files.readResearchResource!(directory, 'settings.json', row.version!)).resolves.toBeNull()
+    expect(open.mock.calls.some(([file]) => String(file).endsWith('.json'))).toBe(false)
+    await save('references.json', JSON.stringify({ ...paper, title: 'Updated version' }))
+    await expect(preview()).resolves.toBeNull()
+    expect(open.mock.calls.some(([file]) => String(file).endsWith('.json'))).toBe(false)
+  })
+
+  it('does not expose unknown JSON fields, escaped secrets, malformed identities or partial catalogues', async () => {
+    const row = { title: 'Rainfall estimates', doi: '10.1234/rain', file: 'paper.txt' }
+    const inputs = [
+      JSON.stringify({ ...row, memo: 'private' }), JSON.stringify({ ...row, file: '../outside.md' }),
+      JSON.stringify({ ...row, file: 'run.py' }), JSON.stringify({ ...row, file: 'notes/api-key.txt' }),
+      JSON.stringify({ ...row, doi: 'not an identifier' }), JSON.stringify([row, { ...row, title: '' }]),
+      JSON.stringify({ ...row, doi: '10.48550/arxiv.invalid' }),
+      '{"title":"Other","title":"Rain","doi":"10.1234/rain"}',
+      '{"title":"pass\\u0077ord: private","doi":"10.1234/rain"}',
+      JSON.stringify(row) + ' '.repeat(32768),
+    ]
+    for (const text of inputs) {
+      await save('index.json', text)
+      const result = await files.listResearchResources({ directory, scope: 'citations' })
+      const item = result!.resources[0]!
+      await expect(files.readResearchResource({ directory, name: item.name, version: item.version })).resolves.toBeNull()
+    }
+  })
+
+  it('requires an explicit bound table read and rejects substitutions and partial tables', async () => {
+    const name = 'wind.csv'
+    const file = await save(name, '\ufeffstation,speed\n001,8')
+    await save('other.csv', 'station,speed\n002,9')
+    await save('large.tsv', 'a\tb\n' + 'x'.repeat(12288))
+    await save('binary.csv', 'a,b\n\0data')
+    const invoke = vi.fn().mockImplementation((channel, input) => {
+      expect(channel).toBe(ELECTRON_IPC_CHANNELS.filesReadResearchResource)
+      return files.readResearchResource(input)
+    })
+    const host = createElectronHost({ invoke, subscribe: vi.fn() })
+    const listing = await files.listResearchResources({ directory, scope: 'data' })
+    const versionOf = (key: string) => listing!.resources.find(item => item.name === key)!.version!
+    const version = versionOf(name)
+    const read = host.files.readResearchTableResource!
+    await expect(read(directory, name, version)).resolves.toEqual({ version, text: 'station,speed\n001,8', truncated: false })
+    await expect(host.files.readResearchResource!(directory, name, version)).resolves.toBeNull()
+    await expect(read(directory, 'other.csv', version)).resolves.toBeNull()
+    await expect(read(directory, 'binary.csv', versionOf('binary.csv'))).resolves.toBeNull()
+    await expect(read(directory, 'large.tsv', versionOf('large.tsv'))).resolves.toBeNull()
+    await fs.writeFile(file, '\ufeffstation,speed\n001,9')
+    await fs.utimes(file, new Date(0), new Date(0))
+    const open = vi.spyOn(fs, 'open')
+    await expect(read(directory, name, version)).resolves.toBeNull()
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('previews only listed resources by exact root, name and version, keeping the inventory body free', async () => {
     const name = 'runs/code.py'
     const text = '# Radar experiment\nraise RuntimeError("must not execute")'
