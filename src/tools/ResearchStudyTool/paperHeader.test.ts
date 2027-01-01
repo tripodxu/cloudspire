@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { expect, test } from 'bun:test'
 import { studyInput } from './study.js'
-import { auditLink, paperHeader, studySources, type EvidenceLink } from './sources.js'
+import { auditLink, excerptIdentity, paperHeader, studySources, type EvidenceLink } from './sources.js'
 
 const title = 'Station-scale runoff in 1996'
 const doi = '10.1234/flow.2020'
@@ -25,6 +25,50 @@ function audit(text: string, paper: NonNullable<EvidenceLink['paper']> = identit
   if (request.action !== 'review') throw new Error('Expected a review')
   return auditLink(request.assessments[0]!.basis!, sources)
 }
+
+const authorList = 'María Soler, Kian Park and Jun M. Vargas'
+const masthead = [
+  authorList + ' (2023). ' + title + '.', '',
+  'Quarterly Review of Plains Hydrology. ' + resolver,
+  'Copyright: © 2023 María Soler et al.', '',
+  'CC BY 4.0. See https://creativecommons.org/licenses/by/4.0/', '',
+  'Results excerpt — supporting text from section 4.', '', quote,
+].join('\n')
+const fullName = { ...identity, author: 'María Soler', year: 2023 }
+
+test('a full byline is tied to the independent rights notice, publication and original passage', () => {
+  expect(audit(masthead, fullName)).toMatchObject({
+    paper: 'located', section: 'body', start: masthead.indexOf(quote), line: 10, endLine: 10,
+  })
+  expect(audit(masthead, { ...fullName, author: 'Vargas' })).toMatchObject({ section: 'body' })
+  expect(excerptIdentity(masthead, masthead.indexOf(quote))).toMatchObject(fullName)
+  const other = masthead.replace(authorList, '王丽、徐林')
+    .replace('María Soler et al.', '王丽、徐林').replace('Quarterly Review of Plains Hydrology. ', '')
+    .replace('Results excerpt — supporting text from section 4.', '## 结果')
+  expect(audit(other, { ...fullName, author: '徐林' })).toMatchObject({ paper: 'located', section: 'body' })
+  const simple = masthead.replace('Copyright: © 2023 María Soler et al.', '© 2023 ' + authorList)
+  expect(audit(simple)).toMatchObject({ section: 'body' })
+})
+
+test('a copyright mismatch or a non-publication DOI prevents the exported header from passing', () => {
+  for (const text of [
+    masthead.replace('María Soler et al.', 'Kian Park et al.'),
+    masthead.replace('Copyright: © 2023', 'Copyright: © 2019'),
+    masthead.replace('Copyright: © 2023 María Soler et al.', ''),
+    masthead.replace('CC BY 4.0. See https://creativecommons.org/licenses/by/4.0/', ''),
+    ...['Supplementary Dataset', 'Associated Code', 'Data Availability', 'Cited Article', 'Another work. A dataset']
+      .map(label => masthead.replace('Quarterly Review of Plains Hydrology', label)),
+    masthead.replace(authorList, 'Surface Research Institute, John Park'),
+    masthead.replace('Copyright:', 'DOI: 10.1234/another\nCopyright:'),
+    masthead.replace('Results excerpt — supporting text from section 4.', 'Results were summarized here.'),
+    masthead.replace(quote, 'An earlier study.\n\nMira Santos, John Miller (2023). Other title\nMethods\n' + quote),
+    masthead.replace('Results excerpt', 'References\nResults excerpt'),
+  ]) expect(audit(text, identity), text).toMatchObject({ code: 'identity' })
+  for (const change of [{ title: title.slice(0, -1) }, { title: title.replace('-', ' ') }, { author: 'Jun Park' },
+    { year: 2000 }, { doi: '10.1234/supplement' }]) {
+    expect(audit(masthead, { ...fullName, ...change })).toMatchObject({ code: 'identity' })
+  }
+})
 
 test('a leading author list and year keep the exact title, printed DOI and raw body offsets together', () => {
   expect(paperHeader(identity, article)).toMatchObject({ title, byline, year: 2023, doi: { own: doi, printed: doi } })

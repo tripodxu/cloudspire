@@ -4,7 +4,7 @@ import { normalizeArxiv, normalizeDoi } from '../../shared/researchIdentifiers.j
 import { mcpInfoFromString } from '../../services/mcp/mcpStringUtils.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { type StudyReceipt, verifiedReadBack } from './receipts.js'
-import { printedAuthors } from './authors.js'
+import { fullAuthorNames, printedAuthors } from './authors.js'
 import { knownInstant } from './timeAxis.js'
 
 export const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
@@ -335,16 +335,48 @@ function initialledNames(byline: string) {
   return names
 }
 
-// Some article exports put the author list, year and title on one line.
-// Only a complete list of initialled names can introduce this layout.
+// A full name can also look like an ordinary phrase. Require a second
+// attribution on the exported work before treating it as a byline.
 function leadingByline(line: string) {
   if (!line.includes('). ')) return
   const match = /^(.{1,512}?) \(([1-9]\d{3})\)\. (.+)$/u.exec(line)
   if (!match) return
   const byline = match[1]!
-  const names = initialledNames(byline)
+  const initials = initialledNames(byline)
+  const names = initials ?? fullAuthorNames(byline)
   if (!names) return
-  return { byline, names, year: Number(match[2]), title: match[3]! }
+  return { byline, names, year: Number(match[2]), title: match[3]!, needsCredit: !initials }
+}
+
+type LeadingByline = NonNullable<ReturnType<typeof leadingByline>>
+
+// A journal export can put the resolver after the journal name. Accept
+// that layout only alongside matching rights, a licence and a real article
+// section. This projection is for metadata only. Quote offsets stay raw.
+function articleMetadata(lead: LeadingByline, raw: string[]) {
+  const rows = raw.filter(Boolean)
+  const [publication, rights, licence] = rows
+  if (!lead.needsCredit && rows.length !== 3) return raw
+  if (!publication || !rights || !licence || rows.length !== 3) return
+  const credit = /^(?:Copyright\s*[:：]?\s*)?©\s*(\d{4})\s+(.+?)\.?$/iu.exec(rights)
+  if (!credit || Number(credit[1]) !== lead.year) return
+  if (credit[2] !== lead.byline &&
+      (lead.names.length < 2 || credit[2] !== lead.names[0] + ' et al')) return
+
+  const [id, other] = publication.matchAll(identifier)
+  if (!id || other || id.index + id[0].length !== publication.length) return
+  const label = publication.slice(0, id.index).trim()
+  if (doiLine.test(label)) return [publication, licence]
+  if (!/^https?:\/\/(?:dx\.|www\.)?doi\.org\//iu.test(id[0]) ||
+      !/^\p{Lu}[\p{L}\p{M} &’'-]{1,180}\.$/u.test(label) ||
+      /\b(?:data(?:sets?)?|software|codes?|supplement\p{L}*|appendix|repo(?:sitory)?|cit(?:ed|ations?)|reference\p{L}*|figures?|tables?|related)\b/iu.test(label)) return
+  return [id[0], licence]
+}
+
+function articleTitle(lead: LeadingByline) {
+  // Terminal sentence punctuation is common in author-first exports.
+  // Do not fold abbreviations, internal punctuation, dashes or case.
+  return lead.needsCredit ? lead.title.replace(/(?<=[\p{Ll}\d])\.$/u, '') : lead.title
 }
 
 function opensSection(afterHeading: string) {
@@ -469,10 +501,13 @@ function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: st
   }
   const lines = throughQuote.slice(0, first.index).trim().split(/\r\n?|\n|\f/u).map(compact)
   const lead = leadingByline(lines[0]!)
-  const range = lead ? lead.title === title && { start: 0, end: 1 } : titleRange(lines, title)
+  const range = lead
+    ? (lead.title === title || articleTitle(lead) === title) && { start: 0, end: 1 }
+    : titleRange(lines, title)
   if (!range) return identityIssue('Copy the exact title from this header, retaining case, punctuation and hyphens.')
-  const metadata = [...lines.slice(0, range.start), ...lines.slice(range.end)]
-  if (lead && !articleOpening(metadata, layout.slice(first.index + first[0].length), lead.year)) {
+  const raw = [...lines.slice(0, range.start), ...lines.slice(range.end)]
+  const metadata = lead ? articleMetadata(lead, raw) : raw
+  if (!metadata || (lead && !articleOpening(metadata, layout.slice(first.index + first[0].length), lead.year))) {
     return identityIssue('Use the original article with its standalone DOI and opening section, not a reference entry.')
   }
   if (otherByline(lead ? metadata : lines, title)) return identityIssue('The header may include another paper. Use a separate original read.')
@@ -534,10 +569,12 @@ export function excerptIdentity(text: string, start: number) {
   const layout = sectionLayout(prefix)
   const first = layout.matchAll(heading).next().value
   if (!first || !opensSection(layout.slice(first.index + first[0].length))) return
-  const [line, ...metadata] = prefix.slice(0, first.index).trim().split(/\r\n?|\n|\f/u).map(compact)
+  const [line, ...raw] = prefix.slice(0, first.index).trim().split(/\r\n?|\n|\f/u).map(compact)
   if (!line) return
   const lead = leadingByline(line)
-  const title = lead?.title ?? line.replace(/^#{1,6}\s+/, '')
+  const metadata = lead ? articleMetadata(lead, raw) : raw
+  if (!metadata || (lead && !articleOpening(metadata, layout.slice(first.index + first[0].length), lead.year))) return
+  const title = lead ? articleTitle(lead) : line.replace(/^#{1,6}\s+/, '')
   const byline = lead?.byline ?? bylineText(metadata)
   const author = lead?.names[0] ?? initialledNames(byline)?.[0] ?? printedAuthors(byline)
   const date = publicationYear(metadata)

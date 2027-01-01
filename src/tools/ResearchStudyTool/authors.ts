@@ -43,12 +43,27 @@ function people(byline: string) {
   })
 }
 
+// In an exported bibliographic header, the author list is separately
+// corroborated by the rights notice. Do not infer a byline from an
+// institution, a surname alone, or an inverted name split at its comma.
+function bylinePeople(byline: string) {
+  if (byline.length > 256 || /\b(?:university|institute|college|department|laboratory|cent(?:er|re)|press|journal)\b|大[学學]|[学學]院|研究院|中心/iu.test(byline)) return
+  const names = people(byline)
+  if (names?.every(name => name.given.length || chinese.test(name.family))) return names
+}
+
+export function fullAuthorNames(byline: string) {
+  const parsed = bylinePeople(byline)
+  if (!parsed) return
+  const exact = byline.split(separator)
+  if (parsed.length === exact.length) return exact
+}
+
 // A reviewed author can be just one name from the byline. Only recover a
 // whole printed list when every member parses and it cannot be an affiliation.
 export function printedAuthors(byline: string, reviewed?: string) {
-  if (byline.length > 256 || /\b(?:university|institute|college|department|laboratory|cent(?:er|re)|press|journal)\b|大[学學]|[学學]院|研究院|中心/iu.test(byline)) return reviewed
-  const names = people(byline)
-  if (!names || !names.every(name => name.given.length || chinese.test(name.family))) return reviewed
+  const names = bylinePeople(byline)
+  if (!names) return reviewed
   if (!reviewed && (names.length < 2 || !/\s(?:and|&)\s|\p{Lu}\.|、/u.test(byline))) return
   return byline
 }
