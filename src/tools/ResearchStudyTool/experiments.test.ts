@@ -238,6 +238,13 @@ test('equal observations at distinct stations and disjoint endpoints are separat
   }
 })
 
+test('point differences on equal elapsed windows remain comparable despite a different reporting cadence', () => {
+  const s = seriesStudy('change.delta')
+  const first = s.series('/data/a.csv', 0, [4, 5, 7], change(0, 2))
+  const second = s.series('/data/b.csv', 3, [8, 9, 11], { ...change(3, 5), stepMinutes: 30 })
+  expect(s.review(first.link, second.link)).toMatchObject({ status: 'reviewed' })
+})
+
 test('equal aggregate counts at explicitly distinct stations do not turn one table into a copy', () => {
   const s = seriesStudy('threshold.matches')
   const criterion = { threshold: { op: 'gt', value: 4 } }
@@ -250,6 +257,8 @@ test.each([
   ['combined.value', { at: [hour(0)], combine: { column: 'y', operation: 'sum' } },
     { at: [hour(4)], combine: { column: 'y', operation: 'difference' } }],
   ['threshold.matches', { threshold: { op: 'gt', value: 2 } }, { threshold: { op: 'gt', value: 5 } }],
+  ['max.value', {}, { stepMinutes: 30 }],
+  ['threshold.matches', { threshold: { op: 'gt', value: 2 } }, { threshold: { op: 'gt', value: 2 }, stepMinutes: 30 }],
   ['change.delta', change(0, 1), change(3, 5)],
 ] as const)('replication keeps the actual definition of %s across separate files', (metric, before, after) => {
   const s = seriesStudy(metric)

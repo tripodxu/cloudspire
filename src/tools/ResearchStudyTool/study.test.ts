@@ -1103,6 +1103,27 @@ test.each([
   if (expected === 'revise') expect(result).toMatchObject({ issues: [expect.objectContaining({ code: 'dependent' })] })
 })
 
+test.each(['max.value', 'min.value', 'points.p0.value'])('different physical windows cannot verify %s', metric => {
+  const s = session()
+  s.run(plan)
+  function measure(label: string, day: string, hours: number) {
+    const start = day + 'T00:00Z', end = day + 'T12:00Z'
+    const source = s.readTable(label, 'station,clock,rain\nS,' + start + ',4\nS,' + end + ',12')
+    const quote = 'rain covers the following ' + hours + ' hours.'
+    const id = s.tool('mcp__docs__get', { name: label }, data(label, quote)).id
+    const result = s.run({ action: 'series', objective: 'a', source, windowProof: { id, quote },
+      series: { time: 'clock', value: 'rain', stamp: 'start', durationMinutes: hours * 60, stepMinutes: 720, at: [start] } })
+    expect(result.status).toBe('computed')
+    return metric === 'points.p0.value' ? { id: result.id, observation: { column: 'rain', utc: start, value: 4 } }
+      : { id: result.id, metric }
+  }
+  const a = measure('alpha', '2024-03-02', 6)
+  const b = measure('beta', '2024-03-03', 12)
+  const c = measure('gamma', '2024-03-04', 6)
+  expect(s.run(review({ basis: a, check: b }))).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.run(review({ basis: a, check: c }))).toMatchObject({ status: 'reviewed' })
+})
+
 test('a distinct series state coexists with a previous measurement, a correction only retires overlapping support', () => {
   const s = session()
   s.run(plan)
@@ -2184,6 +2205,9 @@ test('ordinary scores retain the comparison in force for each calculation, inclu
   expect(compareCases({ unit: 'km/h' })).toMatchObject(mismatch)
   expect(compareCases({ level: { type: 'height', value: 2, unit: 'm' } })).toMatchObject(mismatch)
   expect(compareCases({ kind: 'reanalysis' })).toMatchObject(mismatch)
+  expect(compareCases({ kind: undefined })).toMatchObject(mismatch)
+  expect(compareCases({}, { kind: undefined, issuedAt: undefined })).toMatchObject(mismatch)
+  expect(compareCases({}, { kind: undefined })).toMatchObject({ status: 'reviewed' })
   expect(compareCases({ space: { support: 'area', id: 'region' } })).toMatchObject(mismatch)
   expect(compareCases({ statistic: 'mean', start: '2024-04-12T06:00Z' })).toMatchObject(mismatch)
   expect(compareCases({ statistic: 'mean', start: '2024-04-12T06:00Z' }, {}, 'paired.mae',
@@ -2226,6 +2250,9 @@ test('calendar reductions affect cited aggregate scores only, including replay w
   expect(raw.status).toBe('computed')
   expect(s.run(review({ basis: { id: sum, metric: 'aggregate.paired.mae' }, check: { id: raw.id, metric: 'paired.mae' } })))
     .toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'alignment' })]) })
+  // Here both metrics are raw, but one measures monthly amounts and the other a day.
+  expect(s.run(review({ basis: { id: sum, metric: 'paired.mae' }, check: { id: raw.id, metric: 'paired.mae' } })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
 })
 
 test('independently aligned tables support one objective without stale scores or a false reversal', () => {

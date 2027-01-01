@@ -11,7 +11,16 @@ type Target = {
 
 // A path in the output is not a metric definition. Compare only settings
 // which affect the two cited quantities. Models may use different columns.
-function mismatch(a: SeriesSpec, b: SeriesSpec, metric: string) {
+function mismatch(a: SeriesSpec, b: SeriesSpec, metric?: string, other?: string) {
+  if (!metric || !other) return
+  if (a.durationMinutes !== b.durationMinutes) return 'Align the observation windows on both cases.'
+  // A specific observed point or change depends only on its endpoints.
+  // An extreme or exceedance count also depends on the sampling cadence.
+  const sampled = (key: string) => /^(?:min|max|threshold)\./.test(key)
+  if (sampled(metric) && sampled(other) && a.stepMinutes !== b.stepMinutes) {
+    return 'Align the sampling cadence on both cases.'
+  }
+  if (metric !== other) return
   if (metric === 'combined.value' && a.combine && b.combine) {
     if (a.combine.operation !== b.combine.operation) return 'Align the arithmetic operation on both cases.'
     if (!['sum', 'product', 'magnitude'].includes(a.combine.operation) &&
@@ -24,9 +33,6 @@ function mismatch(a: SeriesSpec, b: SeriesSpec, metric: string) {
   if (metric.startsWith('threshold.') && a.threshold && b.threshold &&
       (a.threshold.value !== b.threshold.value || (metric !== 'threshold.equal' && a.threshold.op !== b.threshold.op))) {
     return 'Align the threshold and comparison operator on both cases.'
-  }
-  if ((metric === 'change.delta' || metric.startsWith('threshold.')) && a.durationMinutes !== b.durationMinutes) {
-    return 'Align the observation windows on both cases.'
   }
 }
 
@@ -83,7 +89,7 @@ function sharesWindow(first: ReturnType<typeof windows>, second: ReturnType<type
 export function compareSeries(left: Target, right: Target): Comparison {
   const a = left.sample?.series, b = right.sample?.series
   if (!a || !b) return {}
-  const alignment = left.metric && left.metric === right.metric ? mismatch(a, b, left.metric) : undefined
+  const alignment = mismatch(a, b, left.metric, right.metric)
   const first = points(left), second = points(right)
   const overlap = a.durationMinutes === b.durationMinutes &&
     first.some(x => second.some(y => (x.start ?? x.utc) === (y.start ?? y.utc)))

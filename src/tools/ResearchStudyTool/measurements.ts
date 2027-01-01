@@ -141,6 +141,9 @@ export function measurementConflict(a?: MeasuredTable, b?: MeasuredTable, basis?
     return 'Compare scores on the same time support. A calendar aggregate is not a raw observation.'
   }
   if (!a || !b) return
+  // A calendar table describes its whole span, whereas a single-window
+  // table describes each row. Equal outer dates do not align raw samples.
+  if (!!a.time !== !!b.time) return 'Align calendar sampling in both cases before comparing with a single-window score.'
   if (a.decisionLeadHours !== b.decisionLeadHours) {
     return 'Match the source decision horizon in both cases. Keep retrospective results separate from cutoff checks.'
   }
@@ -167,7 +170,7 @@ export function measurementConflict(a?: MeasuredTable, b?: MeasuredTable, basis?
       return 'Match the vertical level, spatial support and grid resolution between cases.'
     }
     const roleX = x.kind ?? (x.issuedAt && 'forecast'), roleY = y.kind ?? (y.issuedAt && 'forecast')
-    if (roleX && roleY && roleX !== roleY) return 'Match the reference and estimate roles between cases.'
+    if (roleX !== roleY) return 'Match the reference and estimate roles between cases.'
     if (x.issuedAt && y.issuedAt &&
         knownInstant(x.end)! - knownInstant(x.issuedAt)! !== knownInstant(y.end)! - knownInstant(y.issuedAt)!) {
       return 'Compare forecasts at the same lead in both cases.'
