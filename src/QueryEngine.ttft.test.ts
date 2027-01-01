@@ -157,6 +157,38 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true })
 })
 
+describe('QueryEngine final reply', () => {
+  function fragment(text: string) {
+    const row = assistantMsg(text)
+    return { ...row, message: { ...row.message, stop_reason: null } }
+  }
+
+  test('preserves the exact text of one response in streamed and fallback forms', async () => {
+    const first = fragment('First finding.\n\nLimit')
+    const last = assistantMsg('ation: one sample.')
+    const combined = { ...last, message: {
+      ...last.message, content: [...first.message.content, ...last.message.content],
+    } }
+    const expected = { result: 'First finding.\n\nLimitation: one sample.', is_error: false }
+    expect(await runTurn([messageStart(), first, last])).toMatchObject(expected)
+    expect(await runTurn([messageStart(), fragment('Abandoned.'),
+      { type: 'system', subtype: 'streaming_fallback', cause: 'stream_error', uuid: 'sf-1' }, combined])).toMatchObject(expected)
+  })
+
+  test('does not join replies across a retry, tool, new message or error', async () => {
+    const old = fragment('Not part of the result.')
+    const tool = { ...old, message: { ...old.message,
+      content: [{ type: 'tool_use', name: 'Read', id: 't1', input: {} }] } }
+    const other = { ...old, message: { ...old.message, id: 'another-reply' } }
+    for (const prior of [[old, messageStart()], [old, tool], [other], [assistantMsg('Previous.')]]) {
+      expect(await runTurn([messageStart(), ...prior, fragment('New '), assistantMsg('answer.')]))
+        .toMatchObject({ result: 'New answer.', is_error: false })
+    }
+    expect(await runTurn([messageStart(), old, assistantMsg('API Error: unavailable', true)]))
+      .toMatchObject({ result: 'API Error: unavailable', is_error: true })
+  })
+})
+
 describe('QueryEngine TTFT accounting', () => {
   test('discards a failed stream TTFT when falling back to non-streaming', async () => {
     let midStreamSnap: ReturnType<typeof getSessionUsageSnapshot> | undefined

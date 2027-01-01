@@ -8,6 +8,51 @@ import { startMockLlmServer } from '../mock-llm/server'
 import { parseStudyArgs, runStudy } from './studySession'
 import { expectedStudyTools, studyGateway } from './studySessionProvider'
 
+test('a multi-block study answer keeps the filtered report without its tool preamble', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cs-study-blocks-'))
+  const source = join(root, 'public')
+  const question = join(root, 'question.txt')
+  const out = join(root, 'out')
+  let replies = 0
+  const mock = startMockLlmServer((): MockReply => {
+    if (++replies === 1) return { kind: 'message', stopReason: 'tool_use', content: [
+      { type: 'text', text: 'Preparing the study.' },
+      { type: 'tool_use', name: 'ResearchStudy', id: 'plan', input: {
+        action: 'plan', purpose: 'literature', objectives: [
+          { id: 'a', question: 'Is the result supported?', test: 'Check independent sources', alternative: 'Shared samples' },
+        ],
+      } },
+    ] }
+    return { kind: 'message', stopReason: 'end_turn', content: [
+      { type: 'text', text: 'Notes\n- 10.0000/unknown\n' },
+      { type: 'text', text: '- 10.0000/other (ibid., p. 7)\n' },
+      { type: 'text', text: '- No original available.' },
+    ] }
+  })
+  try {
+    mkdirSync(source)
+    writeFileSync(question, 'Assess the evidence.')
+    writeFileSync(join(source, 'note.txt'), 'The original is unavailable.')
+    const record = await runStudy(parseStudyArgs([
+      '--input', source, '--question', question, '--out', out, '--allow-live', '--max-turns', '2',
+    ]), async () => ({
+      model: 'mock-model', close() {},
+      async send(body, signal) {
+        return fetch(mock.url + '/v1/messages', {
+          method: 'POST', headers: { 'x-api-key': 'fixture-key', 'content-type': 'application/json' }, body, signal,
+        })
+      },
+    }))
+    expect(replies).toBe(2)
+    expect(record).toMatchObject({ resultError: false, streamStopReason: 'end_turn' })
+    expect(readFileSync(join(out, 'answer.md'), 'utf8').trim()).toBe('Notes\n- 〔unverified citations omitted〕\n- No original available.')
+    expect(record.status).toBe('completed')
+  } finally {
+    await mock.stop()
+    removeTestSandbox(root, 'study-blocks')
+  }
+}, 30_000)
+
 for (const [cutoff, capped] of [['text', false], ['thinking', false], ['thinking', true]] as const) test(
   'the final study request ' + (capped ? 'reports failure' : 'can resume') + ' after partial review and truncated ' + cutoff, async () => {
     const root = mkdtempSync(join(tmpdir(), 'cs-study-final-'))

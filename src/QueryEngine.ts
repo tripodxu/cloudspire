@@ -54,7 +54,7 @@ import {
 import type { AgentDefinition } from './tools/AgentTool/loadAgentsDir.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from './tools/AskUserQuestionTool/prompt.js'
 import { SYNTHETIC_OUTPUT_TOOL_NAME } from './tools/SyntheticOutputTool/SyntheticOutputTool.js'
-import type { Message, MessageOrigin } from './types/message.js'
+import type { AssistantMessage, Message, MessageOrigin } from './types/message.js'
 import type { OrphanedPermission } from './types/textInputTypes.js'
 import { createAbortController } from './utils/abortController.js'
 import type { AttributionState } from './utils/commitAttribution.js'
@@ -79,7 +79,7 @@ import {
 import { headlessProfilerCheckpoint } from './utils/headlessProfiler.js'
 import { registerStructuredOutputEnforcement } from './utils/hooks/hookHelpers.js'
 import { getInMemoryErrors, logError } from './utils/log.js'
-import { countToolCalls, SYNTHETIC_MESSAGES } from './utils/messages.js'
+import { countToolCalls, SYNTHETIC_MESSAGES, SYNTHETIC_MODEL } from './utils/messages.js'
 import {
   getMainLoopModel,
   parseUserSpecifiedModel,
@@ -938,6 +938,7 @@ export class QueryEngine {
     let structuredOutputFromTool: unknown
     // Track the last stop_reason from assistant messages
     let lastStopReason: string | null = null
+    let replyStart = messages.length
     // Reference-based watermark so error_during_execution's errors[] is
     // turn-scoped. A length-based index breaks when the 100-entry ring buffer
     // shift()s during the turn — the index slides. If this entry is rotated
@@ -1085,6 +1086,7 @@ export class QueryEngine {
           break
         case 'stream_event':
           if (message.event.type === 'message_start') {
+            replyStart = messages.length
             // Settle any prior stream that ended without message_stop (#1481) while discarding
             // abandoned retry attempts that produced no assistant message.
             settlePendingTtft()
@@ -1282,6 +1284,7 @@ export class QueryEngine {
             if (localBoundaryIdx > 0) {
               messages.splice(0, localBoundaryIdx)
             }
+            replyStart = messages.length
 
             yield {
               type: 'system',
@@ -1309,6 +1312,7 @@ export class QueryEngine {
           }
           if (message.subtype === 'streaming_fallback') {
             // Non-streaming fallback replaces the broken stream; never commit the discarded stream's TTFT.
+            replyStart = messages.length
             discardPendingTtft()
             yield {
               type: 'system',
@@ -1504,13 +1508,7 @@ export class QueryEngine {
     let isApiError = false
 
     if (result.type === 'assistant') {
-      const lastContent = last(result.message.content)
-      if (
-        lastContent?.type === 'text' &&
-        !SYNTHETIC_MESSAGES.has(lastContent.text)
-      ) {
-        textResult = lastContent.text
-      }
+      textResult = finalReplyText(messages, replyStart, result)
       isApiError = Boolean(result.isApiErrorMessage)
     }
 
@@ -1560,6 +1558,31 @@ export class QueryEngine {
   setModel(model: string): void {
     this.config.userSpecifiedModel = model
   }
+}
+
+// The stream commits one assistant row per block. A display filter can
+// replace several blocks with one audited passage and empty trailing text.
+// Join only adjacent, committed text from the final response, never deltas.
+function finalReplyText(messages: readonly Message[], start: number, result: AssistantMessage) {
+  const { id, model, content } = result.message
+  const tail = last(content)
+  if (tail?.type !== 'text' || SYNTHETIC_MESSAGES.has(tail.text)) return ''
+  if (result.isApiErrorMessage || model === SYNTHETIC_MODEL) return tail.text
+
+  const chunks: string[] = []
+  const end = messages.lastIndexOf(result)
+  for (let i = end; i >= start; i--) {
+    const row = messages[i]!
+    if (row.type !== 'assistant' || row.isApiErrorMessage || row.message.model !== model ||
+        row.message.id !== id || (i !== end && (!id || row.message.stop_reason != null))) break
+    const blocks = row.message.content
+    for (let j = blocks.length - 1; j >= 0; j--) {
+      const block = blocks[j]!
+      if (block.type !== 'text' || SYNTHETIC_MESSAGES.has(block.text)) return chunks.reverse().join('')
+      chunks.push(block.text)
+    }
+  }
+  return chunks.reverse().join('')
 }
 
 function* localGoalCommandOutputMessages(
