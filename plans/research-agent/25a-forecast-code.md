@@ -46,14 +46,16 @@
 
 ## 7　Cloudspire 本轮实际改动
 
-[`calculate`](../../src/tools/ResearchStudyTool/study.ts)取得完整原表和对齐描述后，调用 [`forecastTableTiming`](../../src/tools/ResearchStudyTool/measurementKeys.ts#L101)。以下是 Agent 能辨认的原表结构，不要求用户手填，也不允许为取得通过而补造列。
+[`calculate`](../../src/tools/ResearchStudyTool/study.ts)取得完整原表和对齐描述后，调用 [`forecastTableTiming`](../../src/tools/ResearchStudyTool/measurementKeys.ts#L141)。以下是 Agent 能辨认的原表结构，不要求用户手填，也不允许为取得通过而补造列。
 
 | 原表提供的证据 | 判定与处置 |
 | --- | --- |
 | 只有起报声明，没有决策截止 | 仅能回算。若有明确的 `valid_time` 和所选列绑定的起报、有效时刻、时效或窗口边界，仍须相符。多时次逐行核对时效 |
 | 同一窗口含 `decision_time`、`forecast_cutoff` 或“业务截止时间”之一 | 核对统一的决策时刻以及有效时间。所选预报和基线分别需有以实际列名为前缀的 `_init_time`、`_available_at`，非瞬时产品还须有 `_window_start`。时间带明确 UTC 偏移 |
 | 另有 `_inputs_available_at` 或 `_revised_at` | 检查输入能否用于该版本，拒绝晚于截止的预报或修订。实况观测供事后评分时允许迟到。缺少可选记录不能断言整个输入链已验证 |
-| 两个案例进入正式复核 | [普通计算](../../src/tools/ResearchStudyTool/measurements.ts#L134)和[事件检验](../../src/tools/ResearchStudyTool/weather.ts#L186-L231)都比较有效时刻减决策时刻。仅回算和已核对截止的结果不可相互印证。沿用[现有试验分支](../../src/tools/ResearchStudyTool/experiments.ts#L152-L166) |
+| 两个案例进入正式复核 | [普通计算](../../src/tools/ResearchStudyTool/measurements.ts#L136-L151)和[事件检验](../../src/tools/ResearchStudyTool/weather.ts#L186-L231)都比较有效时刻减决策时刻。仅回算和已核对截止的结果不可相互印证。沿用[现有试验分支](../../src/tools/ResearchStudyTool/experiments.ts#L152-L166) |
+
+[参照时次](../../src/tools/ResearchStudyTool/measurementKeys.ts#L131-L139)与[三表合并](../../src/tools/ResearchStudyTool/forecastTables.ts#L74)先检查参照本身。实况可以迟到，但标注为实况的行不能带有预报起报时刻。分析或再分析若标明起报，必须恰好等于有效时刻。参照若给出时效，仅接受明确的零。非零时效或无法解析的时效不能借用“观测”列名参与普通评分和事件评分。
 
 读表阶段遇到冲突返回 `revise` 和 `coverage`，不产出本轮可引用分数。复核阶段遇到不同决策提前量则要求重新对齐。该检查只针对已声明预报口径的配对分析。它不能认证数据供应商、补齐未知修订史、代替用户确认真实业务截止，也不支持把多个决策窗口混成一次实时评测。字段名称不同且无法绑定时，不可把缺失的证据推断为按时到达。
 
@@ -65,7 +67,7 @@
 - 同站相同起报用两种时区书写，旧事件流程可按附加时刻键重复计数。现在[站格键排除产品时刻](../../src/tools/ResearchStudyTool/weather.ts#L23-L25)，站号仍按原文处理。
 - 两轮预报名义时效都是 6 小时，实际决策提前量分别为 4 小时和 3 小时。旧复核返回 `reviewed`，现在返回 `revise`。提前量一致的两个独立样例仍可通过。
 
-本机 Bun 1.5.0 隔离单并发短测，五个文件共 158 项通过，含新增的 9 项预报时刻检查。未调用实网模型、未执行长测。可在仓库根目录复跑。
+首轮本机 Bun 1.5.0 隔离单并发短测，五个文件共 158 项通过，含新增的 9 项预报时刻检查。未调用实网模型、未执行长测。可在仓库根目录复跑。
 
 ```powershell
 bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file test --max-concurrency=1 ./src/tools/ResearchStudyTool/forecastTiming.test.ts ./src/tools/ResearchStudyTool/weather.test.ts ./src/tools/ResearchStudyTool/measurements.test.ts ./src/tools/ResearchStudyTool/experiments.test.ts ./src/tools/ResearchStudyTool/study.test.ts

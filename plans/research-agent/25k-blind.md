@@ -81,6 +81,8 @@ bun --no-env-file $blind score "$review/batch" "$review/audit.json" "$review/rep
 
 若已核对本题的来源、共同样本、单位和计算值，可为 `number`、`time`、`location` 或 `event` 目标填写 `checks[].call`。例如数值目标 `g1` 由第 5 次调用算出并经独立复核通过，可写 `{"id":"g1","supported":true,"reproduced":true,"call":5}`。同一目标有多次可用计算时选最早通过核验的一次。来源文件已登记 `firstValidMs` 且所有合格绑定都有时钟时，计分会核对最早时点。旧记录缺少调用绑定或计时的字段保留空缺。
 
+[费用复查](../../scripts/quality-gate/research/blindProtocol.ts)要求来源文件与逐次调用记录相符。仅回填总毫秒数不能补齐旧批次。累计计算用时须能逐次核对动作、序号和时钟，包含失败与重试，重叠执行按各自时长相加。[计分时](../../scripts/quality-gate/research/blindScore.ts#L146-L154)再用通过核验的目标绑定核对首个有效结果。若绑定缺时钟，只有答案与科学证据可评。少了任一侧的计算成本时不作 `lower-cost` 判断。
+
 ## 4. 读结果
 
 [计分代码](../../scripts/quality-gate/research/blindScore.ts) 按完整任务清单计算。判读、支持、两者同时正确和最终有效分别给数。最终有效要求限时完整交付、自主完成、正确读数、原始依据和独立核查同时通过，并回应预设反证。整题所有目标均须通过。可答题看 `answered / answerable`，缺证题看 `reserved / (tasks - answerable)`。分母为零时无可报告比例。

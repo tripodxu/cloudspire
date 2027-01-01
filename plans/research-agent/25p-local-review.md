@@ -23,11 +23,19 @@
 | 文献索引 | 例如 `references.json`、`bibliography.json`、`文献索引.json`。每份至多 32 个记录，字段限 `title`、`doi`、`arxiv`、`file`。保留真实标识符，`file` 是相对索引所在目录的文本原件位置。缺失原文时宁可留空。普通目录搜索不读任意 JSON |
 | 原文核对 | 入选的 TXT 或 Markdown 原文，保留原题名和 DOI 或 arXiv 版本。单份文本上限 32 KiB。预览截断、版本不明或身份冲突不能通过。PDF 的页、图和正文请用[文献库阅读](25i-figures.md) |
 
+### 追问换了时段或站点
+
+不必改动文件就可以检查时次约束。在同一对话中改问另一天的预报，或点名一个站点。[时段核对](../../desktop/src/pages/research/assistant/forecastPeriod.ts)区分起报、截止、有效、累计起止。只写日历日期按原件印出的日期核对，写具体时刻需提供时区，例如 `2025-07-18 04Z` 起报与 `2025-07-18 16 UTC` 有效。若时间跨日，请带上两端的日期。瞬间相同的时区写法可以匹配。单个有效时刻无法证明整月覆盖。
+
+[空间核对](../../desktop/src/pages/research/assistant/forecastQuestion.ts)检查站点、格点和高度。当前这条快捷路径评分范围是三张表的共同样本。识别到指定站点子集时不会用整网得分代答，也不会自行推断地名与站号的对应关系。[复用记录时](../../desktop/src/pages/research/assistant/folderReview.test.tsx)会重新核对新约束。时段或区域不符只影响本次评分，未变动的文献仍可查看。
+
 ### 有模型的对话与本地会话
 
 这一条本地复核只调用桌面读文件接口和共享的[分表对齐](../../src/tools/ResearchStudyTool/forecastTables.ts)、[误差计算](../../src/tools/ResearchStudyTool/columns.ts)及[复核](../../src/tools/ResearchStudyTool/pairReview.ts)。无需模型代填三份文件的编号。它不会把私有资料发给模型，也不会把本地文件内容写成项目树证据。
 
 一般研究问题仍用当前模型。新提交的计划进入当前项目树后，[同轮监听](../../desktop/src/pages/research/assistant/watchStudy.ts)继续跟踪[实际回执](../../desktop/src/pages/research/assistant/studyBranches.ts)。同一目标下保留反例、修订和重新计算，明确哪些论文共享证据。同一回执重放不增生分支，转到另一会话、关闭功能或版本竞争后停止追加。分支只是待验证的记录。追加节点本身不启动实验，也不会把模型的自述认证为事实。
+
+[本地指令检查](../../src/shared/researchLocal.ts)由主对话、选集提问和公开检索共用。明确写“资料不出本机”“禁止上传”或“不要用外部模型”会留在本机。无获准资料时会说明缺口。切换科研开关不能取消这一轮明确写出的限制。文字识别无法列举所有表达，私有资料建议直接写“仅本机”并核实界面状态。
 
 ### 用公开资料复核
 

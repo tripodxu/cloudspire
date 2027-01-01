@@ -43,4 +43,21 @@ bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file te
 
 [验收脚本](../../scripts/quality-gate/research/studyComponents.ts)直接调用当前版本的组件。计算编号和回读元数据由内存夹具生成，未走完整会话授权和消息回放。页面按 `JSON.stringify` 后的 UTF-8 字节统计，复核包只计 `request.content`，复核提示只计原始 `note` 字符串。三者处在不同环节，不能相加推算整轮成本。实际产品在计算时就会生成这段提示，四档只用于隔离各组件的贡献。
 
-样例和标注均已公开给测试，无法据此判断模型能否自行找到反例、采用建议或给出正确结论。这次没有比较历史二进制、盲评质量、请求节省、真实 token、费用或延迟，不能单独据此改变默认策略。
+样例和标注均已公开给测试，无法据此判断模型能否自行找到反例、采用建议或给出正确结论。这个组件试验未比较历史进程、真实模型质量和费用，不能单独据此改变默认策略。
+
+## 同题运行两个版本的 CLI
+
+为检查局部缩短会不会在完整流程里被抵消，在 Linux 用 Bun 1.4.4 对两份归档的真实 CLI 各运行一次。使用[相同问题](../../scripts/quality-gate/research/desktopCalculation.ts)和[计算夹具](../../scripts/quality-gate/mock-llm/studyFeasibility.ts)。运行前先核对两个提交间的夹具、问题组装、依赖与启动配置共七个文件没有差异。每个进程使用隔离目录和回环应答。录入的两个共同样本都是验收用的合成数据，不放入实机演示。
+
+| 提交 | 主请求 | 工具调用 | 各次请求正文的 UTF-8 字节数 | 总字节 | 单次进程耗时 |
+| --- | ---: | ---: | --- | ---: | ---: |
+| [v1.04 · c77cd7bc](https://github.com/tripodxu/cloudspire/tree/c77cd7bcc775df1f257cac29830aedaf2a8db2be) | 7 | 5 | 27,739 / 27,363 / 55,518 / 56,222 / 53,904 / 55,856 / 25,679 | 302,281 | 1,236 ms |
+| [v1.05 · 0157ce08](https://github.com/tripodxu/cloudspire/tree/0157ce081f82b3d51083d12b7bebde0219383182) | 7 | 5 | 27,353 / 26,977 / 50,993 / 51,697 / 49,379 / 51,519 / 26,119 | 284,037 | 1,173 ms |
+
+两个版本都拦截了一次过早交付，按共同样本算得 MAE 为 2，保留推广到其他站点所需证据不足的判断。逐字检查最终消息与流式文本，均只交付一次。总量少 18,244 字节（6.04%），最后一次请求反而多 440 字节。计数使用每个已解析请求正文的 `JSON.stringify`，不含传输头、输出、压缩或缓存费用。耗时包含隔离进程启动。一次固定顺序回放无法判断时延、在线 token 节约或科研质量是否提高。
+
+[交付目录](25o-delivery.md)供复算的 `verification/compare-revisions.ts` 固定两个提交。需本机有这两个 Git 对象和仓库依赖，建议使用 Linux 在项目根目录运行。报告归档中的 `logs/pair-ax.log` 保留上述原始计数。运行时不读取用户配置，不调用真实模型。
+
+```bash
+bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file artifacts/windows-1.05-0157ce0/verification/compare-revisions.ts
+```
