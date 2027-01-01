@@ -14,11 +14,11 @@
  */
 
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
-import { createQualityGateSandbox } from '../sandbox.ts'
+import { createQualityGateSandbox, removeSandboxDirectory } from '../sandbox.ts'
 import { loadProviderIndex, getProviderIndexPath } from '../providerTargets.ts'
 import { getPort, pipeToFile, runTurn, SessionSocket, waitForHttp } from './execute.ts'
 import { LIVE_AGENT_FLOW_SCENARIOS } from './liveScenarios.ts'
@@ -597,8 +597,7 @@ export async function executeAgentFlowAgainstProvider(
     // not quietly cleaned up.
     const mutations = sandbox.detectUserStateMutations()
     sandbox.cleanup()
-    // Windows can keep a CLI's working directory locked briefly after shutdown.
-    await rm(workRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 })
+    await removeSandboxDirectory(workRoot)
     if (mutations.length > 0) {
       throw new Error(`${options.label} mutated real user state:\n  ${mutations.join('\n  ')}`)
     }
