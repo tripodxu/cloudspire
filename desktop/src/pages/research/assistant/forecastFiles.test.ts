@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest'
+import { compareForecastFiles } from './forecastFiles'
+
+const valid = '2025-07-18T16:00Z'
+const issued = '2025-07-18T04:00Z'
+const arrival = '2025-07-18T08:40Z'
+const cutoff = '2025-07-18T10:00Z'
+const header = 'station_id,wind_speed,unit,valid_time,level,statistic'
+const clock = ',init_time,available_at,decision_time,lead_hours'
+const at = ',' + [issued, arrival, cutoff, 12].join(',')
+function file(name: string, rows: string[], forecast = false) {
+  return { name, digest: 'version-' + name,
+    text: [header + (forecast ? clock : ''), ...rows.map(row =>
+      row + ',m/s,' + (forecast ? '2025-07-19T00:00+08:00' : valid) + ',10 m,instant' + (forecast ? at : ''))].join('\n') }
+}
+const obs = file('stations-observations.csv', ['008,5', '004,8', '015,4'])
+const model = file('candidate.csv', ['015,9', '008,5', '004,8'], true)
+const base = file('baseline.csv', ['004,6', '015,6', '008,3'], true)
+const calibration = { name: 'calibration.csv', text: 'standard,sensor\n3,3\n5,6', digest: 'unrelated' }
+type FileData = typeof obs
+const edit = (input: FileData, from: string, to: string) => ({ ...input, text: input.text.replaceAll(from, to) })
+const add = (input: FileData, name: string, value: string) => ({ ...input,
+  text: input.text.split('\n').map((line, index) => line + ',' + (index ? value : name)).join('\n') })
+const all = [obs, model, base]
+
+describe('local comparison of complete forecast files', () => {
+  it('joins by textual station in any file order, keeps provenance and checks both error rankings', () => {
+    const result = compareForecastFiles([base, calibration, model, obs])
+    expect(result).toMatchObject({
+      status: 'scored', limited: false, support: 'station', variable: 'wind_speed', unit: 'm/s',
+      issuedAt: issued, validTime: valid, decisionTime: cutoff, decisionLeadHours: 6,
+      sources: {
+        reference: { name: obs.name, digest: obs.digest, rows: [1, 2, 3] },
+        estimate: { name: model.name, column: 'wind_speed', rows: [2, 3, 1] },
+        baseline: { name: base.name, rows: [3, 1, 2] },
+      },
+      triple: {
+        reference: obs.name, estimate: model.name, baseline: base.name,
+        statistics: { rows: 3, valid: 3, paired: { mae: 5 / 3, compare: model.name },
+          baseline: { mae: 2, rmse: 2, compare: base.name } },
+        review: { verified: true, improved: 2, worsened: 1, skillSign: 'negative',
+          absolute: { direction: 'positive' }, leaveOneOut: { firstChangedRow: 3 } },
+      },
+    })
+    if (result.status !== 'scored') throw Error('Expected a score')
+    expect(result.triple.statistics.mseSkill).toBeCloseTo(-13 / 12)
+    expect(result.triple.statistics.paired?.rmse).toBeCloseTo(Math.sqrt(25 / 3))
+    expect(compareForecastFiles(all)).toEqual(result)
+    expect(JSON.stringify(result)).not.toContain(calibration.digest)
+  })
+
+  it('uses Chinese role columns with a declared variable and equivalent UTC clocks, retaining original names', () => {
+    const files = all.map((original, i) => {
+      const text = add(original, '变量', '风速').text.replace('wind_speed', ['观测值', '候选值', '基线值'][i]!)
+        .replace('station_id', '站号').replace('unit', '单位').replace('valid_time', '有效时间')
+        .replace('init_time', '起报时间').replace('decision_time', '业务截止时间')
+        .replace('available_at', '到报时间').replace('lead_hours', '时效小时').replaceAll(',', '\t')
+      return { ...original, name: i + '.tsv', text }
+    })
+    expect(compareForecastFiles(files.reverse())).toMatchObject({ status: 'scored', variable: '风速',
+      sources: { estimate: { name: '1.tsv', column: '候选值', rows: [2, 3, 1] } } })
+  })
+
+  it('binds prefixed role labels to their physical quantity and measurement-specific clocks', () => {
+    const files = all.map((source, i) => {
+      const column = ['observed_wind_speed', 'candidate_wind_speed', 'baseline_wind_speed'][i]!
+      const text = source.text.replace('wind_speed', column).replace('init_time', column + '_init_time')
+        .replace('available_at', column + '_available_at')
+      return { ...source, name: 'data-' + i + '.csv', text }
+    })
+    expect(compareForecastFiles(files)).toMatchObject({ status: 'scored', variable: 'wind_speed',
+      sources: { baseline: { column: 'baseline_wind_speed' } } })
+    expect(compareForecastFiles([files[0]!, files[1]!, edit(files[2]!, 'wind_speed', 'wind_gust')]).status).toBe('blocked')
+  })
+
+  it('keeps undeclared instantaneous sampling and levels provisional, rejecting an unspecified quantity', () => {
+    const limited = all.map(f => edit(edit(edit(f, ',level,statistic', ''), ',10 m,instant', ''), 'wind_speed', 'speed'))
+    expect(compareForecastFiles(limited)).toMatchObject({ status: 'scored', limited: true, variable: 'speed' })
+    expect(compareForecastFiles(limited.map(f => edit(f, 'speed', 'value')))).toEqual({ status: 'blocked', reason: 'support' })
+    expect(compareForecastFiles(limited.map(f => add(edit(f, 'speed', 'value'), 'variable', 'wind_speed'))))
+      .toMatchObject({ status: 'scored', limited: true, variable: 'wind_speed' })
+  })
+
+  it('does not infer missing, duplicated, conflicting or ambiguous roles by order or by forecast skill', () => {
+    for (const inputs of [
+      [obs, model, { ...base, name: 'other.csv' }],
+      [obs, model, base, { ...model, name: 'other-candidate.csv', digest: 'other' }],
+      [obs, { ...model, name: '候选-基线.csv' }, base],
+      [obs, edit(model, 'wind_speed', 'baseline'), base],
+      [obs, { ...model, digest: base.digest }, base],
+      [obs, model, { ...base, name: model.name }],
+    ]) expect(compareForecastFiles(inputs)).toEqual({ status: 'blocked', reason: 'roles' })
+  })
+
+  it('validates all forecast clocks including late corrections, actual forecast availability and input vintages', () => {
+    for (const changed of [
+      edit(base, issued, '2025-07-18T03:00Z'), edit(base, arrival, '2025-07-18T10:01Z'),
+      edit(base, cutoff, '2025-07-18T11:00Z'), edit(base, '00:00+08:00', '00:00+09:00'),
+      edit(base, arrival, '2025-07-18T08:40'), edit(base, ',12', ',11'),
+      add(base, 'revised_at', '2025-07-18T11:00Z'), add(base, 'inputs_available_at', '2025-07-18T09:00Z'),
+      edit(edit(base, ',available_at', ''), ',' + arrival, ''),
+    ]) expect(compareForecastFiles([obs, model, changed])).toEqual({ status: 'blocked', reason: 'timing' })
+  })
+
+  it('requires an exact field, common stations, one level and interpretable quality on each original', () => {
+    for (const changed of [
+      edit(base, 'wind_speed', 'eastward_wind'), edit(base, 'm/s', 'km/h'), edit(base, '10 m', '20 m'),
+      edit(base, '008,3', '8,3'), edit(base, '008,3', '015,3'), edit(base, '008,3', 'NA,3'),
+      add(base, 'qc_flag', '0'), add(base, 'quality', 'rejected'), add(base, 'candidate', '2'),
+      { ...base, text: base.text.split('\n').slice(0, -1).join('\n') },
+    ]) expect(compareForecastFiles([obs, model, changed]).status).toBe('blocked')
+    expect(compareForecastFiles(all.map(f => edit(f, 'm/s', 'mm')))).toEqual({ status: 'blocked', reason: 'support' })
+    expect(compareForecastFiles([obs, model, edit(base, '008,3', '008,not-a-number')]))
+      .toEqual({ status: 'blocked', reason: 'values' })
+  })
+
+  it('will not invent a measurement definition, guess a quality field or silently lose a station', () => {
+    for (const group of [
+      all.map(f => edit(f, 'wind_speed', 'data')),
+      all.map(f => edit(f, 'wind_speed', 'qc')),
+      all.map(f => edit(f, '10 m', '-10 m')),
+      all.map(f => edit(edit(f, 'wind_speed', 'speed'), 'm/s', 'K')),
+      [obs, model, edit(base, '008,3', '008,NA')],
+    ]) expect(compareForecastFiles(group).status).toBe('blocked')
+  })
+
+  it('requires matching explicit interval boundaries and never treats accumulated amounts as instant samples', () => {
+    const totals = all.map(f => edit(edit(edit(f, 'wind_speed', 'precipitation_amount'), 'm/s', 'mm'), 'instant', 'accumulation'))
+    const window = totals.map(f => add(f, 'window_start', '2025-07-18T12:00Z'))
+    expect(compareForecastFiles(window)).toMatchObject({ status: 'scored', statistic: 'accumulation', windowStart: '2025-07-18T12:00Z' })
+    for (const group of [totals, window.map((f, i) => i ? f : edit(f, 'T12:00Z', 'T11:00Z')),
+      window.map(f => edit(f, 'accumulation', 'mean')),
+      totals.map(f => edit(f, 'accumulation', 'instant')),
+      totals.map(f => edit(edit(f, ',statistic', ''), ',accumulation', ''))]) {
+      expect(compareForecastFiles(group).status).toBe('blocked')
+    }
+    const rates = all.map(f => edit(edit(f, 'wind_speed', 'precipitation_rate'), 'm/s', 'mm/h'))
+    expect(compareForecastFiles(rates)).toMatchObject({ status: 'scored', statistic: 'instant', unit: 'mm/h' })
+  })
+
+  it('separates equal-cell and weighted scores, retains excluded area and maps only valid triples back to each grid', () => {
+    const grid = all.map(f => edit(f, 'station_id', 'cell_id'))
+    const truth = edit(add(grid[0]!, 'cell_area_km2', '10'), '4,m/s,' + valid + ',10 m,instant,10', '4,m/s,' + valid + ',10 m,instant,1')
+    const result = compareForecastFiles([truth, grid[1]!, grid[2]!])
+    expect(result).toMatchObject({ status: 'scored', support: 'grid',
+      triple: { statistics: { byArea: { orderChanged: true, listed: 21, used: 21 } } } })
+    const partial = compareForecastFiles([truth, edit(grid[1]!, '004,8', '004,NA'), grid[2]!])
+    expect(partial).toMatchObject({ status: 'scored', limited: true,
+      sources: { reference: { rows: [1, 3] }, estimate: { rows: [2, 1] }, baseline: { rows: [3, 2] } },
+      triple: { statistics: { valid: 2, missing: 1, byArea: { listed: 21, used: 11 } } } })
+    expect(compareForecastFiles(grid).status).toBe('blocked')
+    expect(compareForecastFiles([truth, grid[1]!, add(grid[2]!, 'cell_area_km2', '2')]).status).toBe('blocked')
+  })
+})
