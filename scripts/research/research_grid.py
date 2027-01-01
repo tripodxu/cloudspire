@@ -306,17 +306,82 @@ def check_area_source(ds, field, path, sources, spec):
         require(isinstance(external, str) and names[0] in external.split(), "cell-measure")
 
 
+def valid_mask(variable, np):
+    """Compare declared NetCDF limits in storage units, before scale and offset."""
+    attrs = variable.attrs
+    if not any(key in attrs for key in ("valid_range", "valid_min", "valid_max")):
+        return None
+    require("valid_range" not in attrs or not ("valid_min" in attrs or "valid_max" in attrs), "valid-range")
+    dtype = variable.dtype
+    require(dtype.kind in "fiu", "valid-range")
+    if "_Unsigned" in attrs:
+        unsigned = attrs["_Unsigned"]
+        require(dtype.kind in "iu" and isinstance(unsigned, str) and unsigned in ("true", "false"), "valid-range")
+        dtype = np.dtype(("u" if unsigned == "true" else "i") + str(dtype.itemsize))
+
+    def read(key, shape):
+        value = np.asarray(attrs[key])
+        require(value.shape == shape and value.dtype.kind in "fiu" and np.isfinite(value).all(), "valid-range")
+        if dtype.kind in "iu":
+            # Mirror xarray's reinterpretation of signed storage. Wider
+            # integer attributes must already fit the intended domain.
+            if value.dtype.kind == variable.dtype.kind and value.itemsize == dtype.itemsize:
+                value = value.astype(dtype, copy=False)
+            bounds = np.iinfo(dtype)
+            require(all(bounds.min <= x <= bounds.max and int(x) == x for x in value.ravel().tolist()), "valid-range")
+            value = value.astype(dtype, copy=False)
+        return value
+
+    if "valid_range" in attrs:
+        low, high = read("valid_range", (2,))
+    else:
+        low = read("valid_min", ())[()] if "valid_min" in attrs else None
+        high = read("valid_max", ())[()] if "valid_max" in attrs else None
+    require(low is None or high is None or low <= high, "valid-range")
+
+    def within(values):
+        raw = values.astype(dtype, copy=False)
+        if low is None:
+            return raw <= high
+        if high is None:
+            return raw >= low
+        return (low <= raw) & (raw <= high)
+    return within
+
+
+def check_coordinate_limits(packed, selected, select, np, tick):
+    # axes() and clocks() have checked the selected scalar / 1-D support
+    # and its bounds. Never scan unselected lead times, members or layers.
+    names = set(selected.coords)
+    names.update(coord.attrs["bounds"] for coord in selected.coords.values() if "bounds" in coord.attrs)
+    for name in sorted(names):
+        raw = packed.variables[name]
+        within = valid_mask(raw, np)
+        if within is None:
+            continue
+        raw = raw.isel({dim: select[dim] for dim in raw.dims if dim in select})
+        if raw.ndim == 0:
+            require(within(raw.values), "coordinate-valid-range")
+        else:
+            for start in range(0, raw.shape[0], BLOCK_CELLS):
+                tick()
+                require(within(raw[start:start + BLOCK_CELLS].values).all(), "coordinate-valid-range")
+
+
 def select_fields(stack, sources, spec, xr, np, tick):
-    datasets, arrays, levels, origins, support = {}, {}, {}, {}, {}
+    datasets, arrays, levels, origins, support, limits = {}, {}, {}, {}, {}, {}
     for role, path in sources.items():
         if path not in datasets:
             with path.open("rb") as stream:
                 magic = stream.read(8)
             require(magic[:4] in (b"CDF\x01", b"CDF\x02", b"CDF\x05") or magic == b"\x89HDF\r\n\x1a\n", "netcdf")
             engine = "scipy" if magic[:4] in (b"CDF\x01", b"CDF\x02") else "netcdf4"
-            datasets[path] = stack.enter_context(xr.open_dataset(
-                path, engine=engine, cache=False, mask_and_scale=True, decode_times=True, decode_timedelta=True))
-        ds = datasets[path]
+            # One file handle, two lazy views. xarray handles missing_value
+            # and _FillValue, but does not mask valid_range. The decoded
+            # value alone cannot distinguish adjacent packed codes.
+            packed = stack.enter_context(xr.open_dataset(path, engine=engine, cache=False, decode_cf=False))
+            datasets[path] = packed, xr.decode_cf(packed, mask_and_scale=True, decode_times=True, decode_timedelta=True)
+        packed, ds = datasets[path]
         item = spec[role]
         variable = item["variable"]
         require(variable in ds.data_vars, "grid-variable")
@@ -328,7 +393,8 @@ def select_fields(stack, sources, spec, xr, np, tick):
         for key in select:
             require(any(key in c.dims and (key not in MEMBERS or c.attrs.get("standard_name", name) in MEMBERS)
                         for name, c in field.coords.items()), "selection-coordinate")
-        field, support[role] = axes(ds, field.isel(select), select, "area" not in sources, np, tick)
+        selected = field.isel(select)
+        field, support[role] = axes(ds, selected, select, "area" not in sources, np, tick)
         method = field.attrs.get("cell_methods", "").strip()
         require(not method or re.fullmatch(r"time:\s*point", method, re.IGNORECASE), "cell-method")
         require("grid_mapping" not in field.attrs, "projected-grid")
@@ -340,6 +406,11 @@ def select_fields(stack, sources, spec, xr, np, tick):
                     field.attrs.get("standard_name") == spec["standardName"], "variable-unit")
             check_area_source(ds, field, path, sources, spec)
             origins[role], levels[role] = clocks(ds, field, select, spec["validTime"], bool(method), np, tick)
+        check_coordinate_limits(packed, selected, select, np, tick)
+        raw = packed.variables[variable]
+        within = valid_mask(raw, np)
+        if within is not None:
+            limits[role] = raw.isel(select), within
         arrays[role] = field
     require(all(value == support["reference"] for value in support.values()), "grid-bounds")
     require(levels["reference"] == levels["baseline"] == levels["candidate"], "level")
@@ -353,7 +424,7 @@ def select_fields(stack, sources, spec, xr, np, tick):
         xr.align(*arrays.values(), join="exact", copy=False)
     except ValueError as error:
         raise InvalidGrid("coordinates") from error
-    return arrays, origin
+    return arrays, origin, limits
 
 
 def benchmark_weights(field, np, info):
@@ -373,7 +444,7 @@ def benchmark_weights(field, np, info):
     return weights.values
 
 
-def blocks(arrays, tick, np, info):
+def blocks(arrays, limits, tick, np, info):
     field = arrays["reference"]
     ny, nx = field.sizes["latitude"], field.sizes["longitude"]
     area = arrays.get("area")
@@ -385,8 +456,21 @@ def blocks(arrays, tick, np, info):
         for x in range(0, nx, width):
             tick()
             yi, xi = slice(y, y + height), slice(x, x + width)
-            chunks = {key: data.isel(latitude=yi, longitude=xi).transpose("latitude", "longitude").values
-                      for key, data in arrays.items()}
+            chunks = {}
+            for key, data in arrays.items():
+                # Read slices in storage order, including the raw checks.
+                # Transpose only the bounded in-memory block.
+                indices = (yi, xi) if data.dims[0] == "latitude" else (xi, yi)
+                valid = None
+                if key in limits:
+                    raw, within = limits[key]
+                    valid = within(raw[indices].values)
+                    if key == "area":
+                        require(valid.all(), "area-valid-range")
+                values = data.variable[indices].values
+                if valid is not None and key != "area":
+                    values = np.where(valid, values, np.nan)
+                chunks[key] = values if data.dims[0] == "latitude" else values.T
             if area is None:
                 chunks["area"] = np.broadcast_to(weights[yi, None], chunks["reference"].shape)
             require(np.isfinite(chunks["area"]).all() and (chunks["area"] > 0).all(), "cell-area")
@@ -405,13 +489,13 @@ def add(totals, a, b, weight):
     totals[5] += b * b * weight
 
 
-def accumulate(arrays, tick, np, unit, replay, info):
+def accumulate(arrays, limits, tick, np, unit, replay, info):
     area = arrays.get("area")
     factor = 10**15 if area is None else (10**12 if area.attrs["units"].startswith("km") else 10**6)
     total_area = 0
     equal, weighted = [0] * 6, [0] * 6
     quantum = Decimal("0.000001")
-    for block in blocks(arrays, tick, np, info):
+    for block in blocks(arrays, limits, tick, np, info):
         for ref, base, cand, size in block:
             weight = int((Decimal(str(size)) * factor).to_integral_value(ROUND_HALF_EVEN))
             require(0 < weight <= 10**23, "cell-area")
@@ -452,14 +536,14 @@ def evaluate(spec, sources, tick, replay):
         with ExitStack() as stack, localcontext() as ctx:
             ctx.prec = 90
             tick()
-            arrays, origin = select_fields(stack, sources, spec, xr, np, tick)
+            arrays, origin, limits = select_fields(stack, sources, spec, xr, np, tick)
             info = dict(standardName=spec["standardName"], validTime=spec["validTime"],
                         weighting=spec.get("weighting", "cell_area"), xarray=xr.__version__)
             if origin:
                 info["forecastReferenceTime"] = origin
             if "decision" in spec:
                 info["decision"] = spec["decision"]
-            return info, *accumulate(arrays, tick, np, spec["unit"], replay, info)
+            return info, *accumulate(arrays, limits, tick, np, spec["unit"], replay, info)
     except ImportError as error:
         raise InvalidGrid("netcdf-backend-unavailable") from error
     except (IndexError, RuntimeError, AssertionError, AttributeError) as error:

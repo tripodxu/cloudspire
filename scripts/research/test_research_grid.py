@@ -83,6 +83,121 @@ class GridTest(unittest.TestCase):
             ds[key] = (ds[dim].dims + ("vertices",), values, attrs)
         self.edit(role, attach)
 
+    def test_declared_range_masks_common_rows_and_keeps_inclusive_endpoints(self):
+        self.write("candidate", [[290, 291], [999, 289]])
+        self.edit("candidate", lambda ds: ds.field.attrs.update(valid_range=[290., 291.]))
+        receipt = self.run_worker()
+        result = receipt["result"]
+        self.assertEqual(result["status"], "incomplete")
+        self.assertEqual(result["overall"]["count"], 2)
+        self.assertEqual(result["overall"]["candidateMae"], "0.5")
+        self.assertEqual(result["grid"]["byArea"]["missing"], 2)
+        self.assertEqual(result["grid"]["coverage"], "0.1")
+        with patch.object(compute.grid_worker(), "BLOCK_CELLS", 1):
+            self.assertEqual(receipt, self.run_worker(True))
+
+    def test_one_sided_limits_on_different_fields_share_one_mask(self):
+        self.edit("reference", lambda ds: ds.field.attrs.update(valid_min=291.))
+        self.write("baseline", [[292, 292], [293, 294]])
+        self.edit("baseline", lambda ds: ds.field.attrs.update(valid_max=293.))
+        result = self.run_worker()["result"]
+        self.assertEqual(result["grid"]["coverage"], "0.45")
+        self.assertEqual(result["overall"]["count"], 1)
+        self.assertEqual(result["grid"]["byArea"]["baselineMae"], "2")
+        self.assertEqual(result["grid"]["byArea"]["candidateMae"], "3")
+
+    def test_selected_coordinate_limits_do_not_include_other_members(self):
+        def members(ds):
+            ds = ds.expand_dims(member=[1, 2])
+            ds.member.attrs["valid_max"] = 1
+            return ds
+
+        self.edit("candidate", members)
+        self.spec["candidate"]["select"] = {"member": 1}
+        self.save()
+        with self.assertRaisesRegex(compute.Rejected, "coordinate-valid-range"):
+            self.run_worker()
+        self.spec["candidate"]["select"] = {"member": 0}
+        self.save()
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+
+    @unittest.skipUnless(available("netCDF4"), "optional NetCDF4 backend")
+    def test_netcdf4_range_mask_combines_with_existing_fill_value_on_selected_layer(self):
+        # An explicit fill code can lie inside the otherwise valid range.
+        np = self.np
+        path = self.root / "candidate.nc"
+        with self.xr.open_dataset(path, engine="scipy") as source:
+            ds = source.load().expand_dims(member=[1, 2])
+        ds["field"] = (("member", "lat", "lon"), np.array([[[0, 0], [0, 0]], [[0, 1], [2, 3]]], dtype=np.int16),
+                       dict(standard_name="air_temperature", units="K", _FillValue=np.int16(1),
+                            scale_factor=0.5, add_offset=290., valid_range=np.array([0, 2], dtype=np.int16)))
+        ds.to_netcdf(path, engine="netcdf4")
+        self.spec["candidate"]["select"] = {"member": 1}
+        self.save()
+        receipt = self.run_worker()
+        self.assertEqual(receipt["result"]["grid"]["coverage"], "0.5")
+        self.assertEqual(receipt["result"]["overall"]["count"], 2)
+        self.assertEqual(receipt["result"]["overall"]["candidateMae"], "0")
+        self.assertEqual(receipt, self.run_worker(True))
+
+    def test_packed_unsigned_codes_and_range_endpoints_use_the_same_signedness(self):
+        np = self.np
+
+        def pack(ds):
+            ds["field"] = (("lat", "lon"), np.array([[-1, -2], [0, 1]], dtype=np.int16),
+                           dict(standard_name="air_temperature", units="K", _Unsigned="true",
+                                scale_factor=0.0001, add_offset=290., valid_range=np.array([0, -2], dtype=np.int16)))
+        self.edit("candidate", pack)
+        receipt = self.run_worker()
+        self.assertEqual(receipt["result"]["grid"]["coverage"], "0.95")
+        self.assertEqual(receipt["result"]["overall"]["count"], 3)
+        self.assertEqual(receipt, self.run_worker(True))
+
+    def test_packed_ranges_are_checked_before_offset_even_when_decoded_values_round_together(self):
+        np = self.np
+        for packing in (dict(scale_factor=0.5, add_offset=290.), dict(add_offset=np.int16(290)),
+                        dict(scale_factor=-0.5, add_offset=290.), dict(scale_factor=1e-16, add_offset=290.)):
+            with self.subTest(packing=packing):
+                def pack(ds):
+                    # Reverse storage order to distinguish the first latitude
+                    # band from the first longitude in block reads.
+                    ds["field"] = (("lon", "lat"), np.array([[0, -1], [10, 11]], dtype=np.int16),
+                                   dict(standard_name="air_temperature", units="K", **packing,
+                                        valid_min=np.int16(0), valid_max=np.int16(10)))
+                self.write("candidate", [[290, 290], [294, 294]])
+                self.edit("candidate", pack)
+                with patch.object(compute.grid_worker(), "BLOCK_CELLS", 1):
+                    receipt = self.run_worker()
+                grid = receipt["result"]["grid"]
+                self.assertEqual(grid["coverage"], "0.1")
+                self.assertEqual(grid["byArea"]["count"], 2)
+                self.assertEqual(self.run_worker(True), receipt)
+                self.receipt.unlink()
+
+    def test_conflicting_or_malformed_valid_limits_cannot_change_the_sample(self):
+        for attrs in (dict(valid_range=[290., 300.], valid_min=290.), dict(valid_range=[300., 290.]),
+                      dict(valid_min=292., valid_max=291.), dict(valid_max=[291., 300.]),
+                      dict(valid_range=[280., self.np.nan]), dict(valid_range=[280., 290., 300.]),
+                      dict(valid_min="290")):
+            with self.subTest(attrs=attrs):
+                self.write("candidate", [[290, 290], [294, 294]])
+                self.edit("candidate", lambda ds: ds.field.attrs.update(attrs))
+                with self.assertRaisesRegex(compute.Rejected, "valid-range"):
+                    self.run_worker()
+                self.assertFalse(self.receipt.exists())
+
+    def test_area_coordinates_and_bounds_outside_valid_range_block_the_domain(self):
+        for name in ("field", "lat", "lon_bounds"):
+            with self.subTest(name=name):
+                self.write("area", [[1, 1], [9, 9]])
+                if name == "lon_bounds":
+                    for role in ("reference", "baseline", "candidate", "area"):
+                        self.bounds(role, "lon", [[5, 15], [15, 25]])
+                self.edit("area", lambda ds: ds[name].attrs.update(valid_max=8))
+                with self.assertRaisesRegex(compute.Rejected, "valid-range"):
+                    self.run_worker()
+                self.assertFalse(self.receipt.exists())
+
     def test_equal_centers_do_not_imply_equal_cell_support(self):
         lat = [[90, 30], [30, -30]]
         self.bounds("reference", "lat", lat)
