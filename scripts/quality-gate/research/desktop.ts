@@ -41,8 +41,9 @@ No arguments only shows this text. --self-test parses fixture code without start
   The premature answer must stay hidden. No public search is allowed.
 --assistant-selection checks a real CLI station and level filter on a synthetic CSV. Only reviewed
   row counts may appear on the plan. No public search is allowed.
---assistant-folder checks a local directory search and a version-bound script excerpt via the main composer.
-  Uses temporary engineering fixtures, no model replies or public services. Captures planning, inventory and reading.
+--assistant-folder checks a local directory, a version-bound script excerpt and mixed sources via the main composer.
+  It opens a printed cell on the original PDF page and cancels a selection review. Uses temporary fixtures,
+  with no provider traffic or public services. Captures planning, inventory and reading.
 --assistant-memory checks session memory in the sidebar before and after a visit to Scheduled, then disables it and reloads.
   Uses the local CLI with an unsent draft. No model requests, history grants or other research modules.
 --assistant-compute uses the assistant path with an exported plan, Python 3.9+ offline replay and receipt import.
@@ -378,7 +379,13 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
         assert.ok(!existsSync(join(sandbox.home, 'folder-network.log')), 'Unexpected public fetch attempt')
         assert.ok(existsSync(join(out, 'folder-reading.png')))
         assert.ok(existsSync(join(out, 'folder-verified.png')))
-        writeFileSync(join(out, 'folder-checks.json'), JSON.stringify(folder.verify()) + '\n')
+        for (const name of ['folder-table', 'folder-cell-original', 'folder-selection-review']) {
+          assert.ok(existsSync(join(out, name + '.png')), 'Missing ' + name)
+        }
+        const result = folder.verify()
+        // Both imports and each local review re-read the original file.
+        assert.ok(result.paperReads >= 6)
+        writeFileSync(join(out, 'folder-checks.json'), JSON.stringify(result) + '\n')
       } else if (question && upstream) {
         const events = readFileSync(join(sandbox.home, 'question-network.log'), 'utf8').trim().split('\n')
         const result = question.verifyQuestion(upstream.requests.map(row => row.body), events, blocked)

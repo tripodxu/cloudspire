@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createResearchFiles } from '../../../desktop/electron/services/researchFiles'
-import { createSyntheticPdf } from '../../../src/server/services/research/library/pdfFixture'
+import { createSyntheticPdf, createWrappedTablePdf } from '../../../src/server/services/research/library/pdfFixture'
 
 export const folderName = 'Field Notes'
 export const reviewName = 'Surface wind'
@@ -11,7 +11,7 @@ export const otherName = 'scripts/temperature.py'
 export const paperName = 'papers/rainfall.pdf'
 
 // Keep both the file contents and version bindings out of the initial HTML.
-// Only the two explicit host operations can reach the temporary fixture.
+// The host checks the operation, path and expected stage for each read.
 export function folderFiles(route: string) {
   assert.match(route, /^\/research-folder-[a-f0-9-]{36}$/)
   return `(() => {
@@ -27,7 +27,7 @@ export function folderFiles(route: string) {
       readResearchResource: (...args) => call('read', ...args),
       readResearchTableResource: (...args) => call('table', ...args),
       readResearchPaper: () => call('unexpected'),
-      readResearchFile: () => call('unexpected'),
+      readResearchFile: (...args) => call('paper', ...args),
       listResearchPapers: () => call('unexpected'),
       listResearchData: () => call('unexpected')
     }
@@ -79,6 +79,10 @@ export function createFolderProbe(project: string, beforeList: () => Promise<voi
   const opened = new Set<string>()
   const versions = new Map<string, string>()
   let checked = 0
+  const original = join(project, 'alpha.pdf')
+  const paper = Buffer.from(createWrappedTablePdf())
+  writeFileSync(original, paper, { flag: 'wx' })
+  let paperReads = 0
   async function localCheck(args: unknown[]) {
     assert.ok(inventorySeen() && reads === 1)
     const [action, root, name, token] = args
@@ -112,6 +116,14 @@ export function createFolderProbe(project: string, beforeList: () => Promise<voi
         assert.ok(body.length < 4096)
         const args = JSON.parse(body)
         assert.ok(Array.isArray(args))
+        if (args[0] === 'paper') {
+          assert.deepEqual(args, ['paper', original])
+          assert.ok(checked === 2 && opened.size === names.length)
+          const file = await host.readResearchFile(original)
+          assert.ok(file && file.data === paper.toString('base64'))
+          paperReads++
+          return Response.json(file)
+        }
         if (args[1] === verification) return await localCheck(args)
         if (args[0] === 'list') {
           assert.deepEqual(args, ['list', directory])
@@ -139,11 +151,13 @@ export function createFolderProbe(project: string, beforeList: () => Promise<voi
       assert.deepEqual({ lists, reads, rejected }, { lists: 1, reads: 1, rejected: 0 })
       assert.equal(checked, 2)
       assert.deepEqual([...opened].sort(), names)
+      assert.ok(paperReads > 0)
       for (const [name, body] of [[scriptName, line], [otherName, 'temperature = []']] as const) {
         assert.ok(!existsSync(join(directory, name.replace(/\.py$/, '.executed'))), 'A fixture script was executed')
         assert.equal(readFileSync(join(directory, name), 'utf8'), program(body))
       }
-      return { offlineFixture: true, lists, reads, checked, boundFiles: opened.size, rejected, versionMatched: true, excerptLine: 4, executionMarkers: 0 }
+      return { offlineFixture: true, lists, reads, checked, boundFiles: opened.size, paperReads, rejected,
+        versionMatched: true, excerptLine: 4, executionMarkers: 0 }
     },
   }
 }

@@ -603,6 +603,45 @@ async function assistantFolderOnly() {
   await observe('mixed sources verified on device', active, 0, 'offline')
   assert.deepEqual(await promptHistory(), [], 'Calculations and citation identities leaked into ordinary history')
   await shot('folder-verified')
+
+  const { zh } = await import('../../../desktop/src/i18n/locales/zh')
+  const question = '请核对论文表 2 的表头、单位和所有数值。\n"' + pdf + '"'
+  const table = ready + ' figure [role="table"]'
+  const values = ['Depth (m)', 'Probability', '0.1', '85 %', '0.5', '62 %']
+  const discuss = button(zh['research.assistant.paperDiscuss'], ready)
+  const printed = [
+    composer, toggle + '.checked', contains(ready, zh['research.assistant.figureText']),
+    contains(ready + ' figure blockquote', 'probability of freezing.'),
+    all(table) + '.length===1', all(table + ' [role="row"]') + '.length===3',
+    all(table + ' button') + '.map(el=>el.textContent).join("|")===' + quote(values.join('|')),
+    '!' + contains(ready, project!), '!' + one(response + ' [role="alert"]'),
+  ].join(' && ')
+  await submitLocal('仅本机。' + question)
+  await wait(printed + ' && !(' + discuss + ')')
+  await observe('printed values checked without sharing', active, 1, 'offline')
+  await step('eval', one(table) + '.scrollIntoView({block:"center",behavior:"instant"})')
+  await shot('folder-table')
+  await click('62 %', table)
+  await wait(one(library + ' blockquote') + '?.textContent==="62 %" && ' +
+    contains(library, 'Text verified · page 1, paragraph') + ' && !!' + one(library + ' canvas') +
+    ' && !!' + one(library + ' svg[viewBox][preserveAspectRatio="none"] rect'))
+  await shot('folder-cell-original')
+  await step('press', 'Escape')
+  await wait('!' + one(library) + ' && ' + printed + ' && !(' + discuss + ')')
+
+  // A new explicit path starts a fresh research turn. Inspect the proposed
+  // hand-off, then dismiss it without creating a chat or authorizing a model.
+  await submitLocal(question)
+  await wait(printed + ' && !!(' + discuss + ')')
+  await activate(discuss)
+  const consent = named(dialog, zh['research.library.chat'])
+  await wait(contains(consent, zh['research.assistant.paperDraft']) + ' && ' +
+    contains(consent, zh['research.library.newChat']) + ' && !' + contains(consent, project!))
+  await shot('folder-selection-review')
+  await click(zh['common.cancel'], consent)
+  await wait('!' + one(consent) + ' && ' + printed + ' && !!(' + discuss + ')')
+  await observe('selection review cancelled', active, 1, 'offline')
+  assert.deepEqual(await promptHistory(), [], 'A paper or consent turn reached ordinary history')
 }
 
 async function assistantQuestionOnly() {
