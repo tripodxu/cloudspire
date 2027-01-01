@@ -25,6 +25,28 @@ function attempts(receipts: StudyReceipt[], after: number) {
   return runs
 }
 
+// A launch that cannot be matched to one absolute script cannot be checked
+// against the last Read, charged, or reconciled with an existing job. Keep
+// the existing shell inventory rules, without authorizing any new command.
+async function inspection(tool: string, command: unknown) {
+  if (typeof command !== 'string') return false
+  if (tool === 'Bash') {
+    const shell = require('../BashTool/readOnlyValidation.js') as typeof import('../BashTool/readOnlyValidation.js')
+    return shell.recordedCommandIsReadOnly(command)
+  }
+  if (tool === 'PowerShell') {
+    const shell = require('../PowerShellTool/readOnlyValidation.js') as typeof import('../PowerShellTool/readOnlyValidation.js')
+    if (shell.hasSyncSecurityConcerns(command)) return false
+    const { parsePowerShellCommand } = await import('../../utils/powershell/parser.js')
+    // A property projection on one argument-free cmdlet only narrows its
+    // output. No selectors, calls, interpolation or second statement.
+    const property = /^\(\s*([a-z]+-[a-z][a-z0-9-]*)\s*\)(?:\.[a-z_]\w*){1,3}$/iu.exec(command.trim())
+    const query = property?.[1] ?? command
+    return shell.isReadOnlyCommand(query, await parsePowerShellCommand(query))
+  }
+  return false
+}
+
 // Scope to the current native study. This gate only *narrows* the normal
 // tool permissions after hooks and permission edits. It cannot grant a run.
 export function studyLaunchGate(rows: Message[], remaining: number) {
@@ -35,10 +57,14 @@ export function studyLaunchGate(rows: Message[], remaining: number) {
   const limit = (plan.result as { objectives: string[] }).objectives.length * maxTrials
   const reserved = new Set<string>()
   const unmatched = 'Study execution paused. '
-  return (tool: string, input: unknown) => {
+  return async (tool: string, input: unknown) => {
     if (!input || typeof input !== 'object' || !('command' in input)) return
     const program = invokedProgram(tool, input.command)
-    if (!program) return
+    if (!program) {
+      if (await inspection(tool, input.command)) return
+      return unmatched + 'Use read-only inventory, built-in calculations, or one traceable command with an absolute script path. ' +
+        'Generated code needs a complete Read and an isolated runner. Do not substitute inline code.'
+    }
     if (history.truncated || !history.available) return unmatched + 'Recover complete planning and execution records before running more programs.'
     if (remaining < 3) return unmatched + 'Use the remaining requests to review existing evidence and answer.'
     const key = dependencyKey(program.script)

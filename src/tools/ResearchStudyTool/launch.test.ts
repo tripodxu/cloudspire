@@ -21,7 +21,7 @@ function study(purpose = 'analysis') {
 
 const command = 'python3 /study/compare.py /data/a.csv'
 
-test('a poll must identify the launch and prove completion, polling does not consume program slots', () => {
+test('a poll must identify the launch and prove completion, polling does not consume program slots', async () => {
   const { add, gate } = study()
   add('Bash', { command }, 'moved to background', { backgroundTaskId: 'job' })
   const poll = (id: string, ready: boolean) => add('TaskOutput', { task_id: id }, '<output>\nresult\n</output>', {
@@ -30,31 +30,55 @@ test('a poll must identify the launch and prove completion, polling does not con
   })
   poll('other', true)
   for (let i = 0; i < 9; i++) poll('job', false)
-  expect(gate()!('Bash', { command: 'python -B /study/compare.py /data/a.csv' })).toContain('TaskOutput')
-  expect(gate()!('Bash', { command: command.replace('a.csv', 'b.csv') })).toBeUndefined()
+  expect(await gate()!('Bash', { command: 'python -B /study/compare.py /data/a.csv' })).toContain('TaskOutput')
+  expect(await gate()!('Bash', { command: command.replace('a.csv', 'b.csv') })).toBeUndefined()
   poll('job', true)
-  expect(gate()!('Bash', { command })).toBeUndefined()
+  expect(await gate()!('Bash', { command })).toBeUndefined()
 })
 
-test('charge unregistered launches, but not ordinary shell inspection, and share the remaining slot', () => {
+test('charge unregistered launches, but not ordinary shell inspection, and share the remaining slot', async () => {
   const { add, gate } = study()
   for (let i = 0; i < 7; i++) add('Bash', { command: command + ' ' + i }, 'completed', { interrupted: false, stdout: 'completed' })
   const take = gate()!
-  expect(take('Bash', { command: 'pwd' })).toBeUndefined()
-  expect(take('Bash', { command })).toBeUndefined()
-  expect(take('Bash', { command: 'Rscript /study/other.R /data/held.csv' })).toContain('run limit')
+  expect(await take('Bash', { command: 'pwd' })).toBeUndefined()
+  expect(await take('Bash', { command })).toBeUndefined()
+  expect(await take('Bash', { command: 'Rscript /study/other.R /data/held.csv' })).toContain('run limit')
   expect(study('design').gate()).toBeUndefined()
 })
 
-test('a generated program requires a current read and actual isolation even after permission edits', () => {
+test('unattributable execution cannot bypass the research ledger or a missing isolation boundary', async () => {
+  const { gate } = study()
+  const decide = gate()!
+  expect(await decide('Bash', { command: 'pwd' })).toBeUndefined()
+  if (process.platform === 'win32') {
+    expect(await decide('PowerShell', { command: 'Get-Location' })).toBeUndefined()
+    expect(await decide('PowerShell', { command: '(Get-Location).Path' })).toBeUndefined()
+  }
+  for (const [tool, text] of [
+    ['Bash', 'python3 -c "print(1)"'],
+    ['Bash', 'python3 run.py observations.csv'],
+    ['Bash', 'cd /study && python3 /study/check.py'],
+    ['PowerShell', 'python -c "print(1)"'],
+    ['PowerShell', './untested.ps1'],
+    ['PowerShell', '(Get-Location).ToString()'],
+    ['PowerShell', '(Get-Location; Get-Date).Day'],
+    ['PowerShell', '(Start-Process).Name'],
+  ] as const) {
+    expect(await decide(tool, { command: text })).toContain('absolute script path')
+  }
+  // Refusals and read-only inventory consume no program slot.
+  expect(await decide('Bash', { command })).toBeUndefined()
+})
+
+test('a generated program requires a current read and actual isolation even after permission edits', async () => {
   const { add, gate } = study()
   const filePath = 'C:\\study\\check.py'
   const request = { command: 'python C:/study/check.py C:/data.csv' }
   add('Write', { file_path: filePath, content: 'print(1)' }, 'done')
-  expect(gate()!('PowerShell', request)).toContain('Read')
+  expect(await gate()!('PowerShell', request)).toContain('Read')
   add('Read', { file_path: filePath }, '1\tprint(1)', { type: 'text',
     file: { filePath, startLine: 1, numLines: 1, totalLines: 1, content: 'print(1)' } })
-  expect(gate()!('PowerShell', request)).toContain('isolated')
+  expect(await gate()!('PowerShell', request)).toContain('isolated')
   add('Edit', { file_path: filePath, old_string: '1', new_string: '2' }, 'changed')
-  expect(gate()!('PowerShell', request)).toContain('Read')
+  expect(await gate()!('PowerShell', request)).toContain('Read')
 })

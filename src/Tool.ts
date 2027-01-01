@@ -165,7 +165,7 @@ export type ToolUseContext = {
   /** One main SDK attempt only. Never added to the inherited tool pool. */
   researchContextTool?: Tool
   /** Main-turn research programs only. Checked on the final permitted input before dispatch. */
-  studyLaunchGate?: (name: string, input: unknown) => string | undefined
+  studyLaunchGate?: (name: string, input: unknown) => Promise<string | undefined>
   options: {
     commands: Command[]
     debug: boolean

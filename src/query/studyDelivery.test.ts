@@ -255,7 +255,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     // The model may still request a command after a reminder. Count actual
     // entries into the tool, including concurrent calls from a single reply.
     const command = 'python3 /project/check.py /project/data.csv'
-    async function launches(mode: 'pending' | 'failed' | 'parallel' | 'late' | 'new' | 'ordinary') {
+    async function launches(mode: 'pending' | 'failed' | 'parallel' | 'late' | 'new' | 'ordinary' | 'edited' | 'inventory') {
       const history = mode === 'ordinary' ? [user] : [...initial]
       const previous = mode === 'failed' ? 3 : mode === 'pending' ? 1 : 0
       for (let i = 0; i < previous; i++) {
@@ -278,7 +278,9 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       const run = query({
         messages: history, systemPrompt: asSystemPrompt([]), userContext: {}, systemContext: {},
         querySource: 'sdk', maxTurns: mode === 'late' || mode === 'ordinary' ? 2 : 6, toolUseContext: context,
-        canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
+        canUseTool: async (_tool, input) => ({ behavior: 'allow',
+          updatedInput: mode === 'edited' ? { command: 'python3 -c "print(1)"' } :
+            mode === 'inventory' ? { command: 'pwd' } : input }),
         deps: {
           async *callModel() {
             if (prompts++ === 0) yield createAssistantMessage({ content: Array.from(
@@ -301,6 +303,8 @@ test('study delivery preserves a final tool-free answer, user settings and scope
     expect(await launches('failed')).toEqual({ started: 0, stopped: true })
     expect(await launches('parallel')).toEqual({ started: 1, stopped: true })
     expect(await launches('late')).toEqual({ started: 0, stopped: true })
+    expect(await launches('edited')).toEqual({ started: 0, stopped: true })
+    expect(await launches('inventory')).toEqual({ started: 1, stopped: false })
     const { createAttachmentMessage } = await import('../utils/attachments.js')
     const stop = 'Stop the previous task.'
     const queued = createAttachmentMessage({ type: 'queued_command', commandMode: 'prompt', prompt: stop })

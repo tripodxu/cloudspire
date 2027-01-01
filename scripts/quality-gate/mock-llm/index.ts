@@ -37,6 +37,7 @@ import { runStudyFeasibilityScenario } from './studyFeasibility'
 import { runStudyScopeScenario } from './studyScope'
 import { runStudyGridScenario } from './studyGrid'
 import { runStudyMixedScenario } from './studyMixed'
+import { runStudyLaunchScenario } from './studyLaunch'
 import { runBackgroundNotificationScenario } from './backgroundNotifications'
 import { runShellJobScenario } from './shellJobs'
 import { runPlanModeModelSwitchScenario } from './planModeModelSwitch'
@@ -64,6 +65,7 @@ const STUDY_FEASIBILITY_SCENARIO = 'mock-study-feasibility'
 const STUDY_SCOPE_SCENARIO = 'mock-study-scope'
 const STUDY_GRID_SCENARIO = 'mock-study-grid'
 const STUDY_MIXED_SCENARIO = 'mock-study-mixed'
+const STUDY_LAUNCH_SCENARIO = 'mock-study-launch'
 const BACKGROUND_NOTIFICATIONS_SCENARIO = 'mock-background-notifications'
 const SHELL_JOBS_SCENARIO = 'mock-shell-jobs'
 const PLAN_MODE_MODEL_SWITCH_SCENARIO = 'mock-plan-mode-model-switch'
@@ -91,6 +93,7 @@ async function main() {
     console.log(`  ${STUDY_SCOPE_SCENARIO.padEnd(32)} Mixed station and level readings require an explicit selection and a qualified review`)
     console.log(`  ${STUDY_GRID_SCENARIO.padEnd(32)} Reject a late forecast, replay area weighting and retain a qualified conclusion`)
     console.log(`  ${STUDY_MIXED_SCENARIO.padEnd(32)} Isolate a wrong citation, join forecast originals and refresh only the corrected finding`)
+    console.log(`  ${STUDY_LAUNCH_SCENARIO.padEnd(32)} Inspect the workspace, reject an untracked launch and retain the blocked review`)
     console.log(`  ${RESEARCH_CONTEXT_SCENARIO.padEnd(32)} Opt-in memory, reversible compaction, scoped history tool and immediate exit`)
     console.log(`  ${CONTEXT_SUMMARY_SCENARIO.padEnd(32)} Resumed Qwen/DeepSeek context summary, full details and fast repeat controls without model requests`)
     console.log(`  ${CONNECTOR_PROXY_SCENARIO.padEnd(32)} Proxied connector save, persisted plugin reload and real old/new CLI tool calls`)
@@ -129,12 +132,13 @@ async function main() {
   const runStudyScope = only.length === 0 || only.includes(STUDY_SCOPE_SCENARIO)
   const runStudyGrid = only.length === 0 || only.includes(STUDY_GRID_SCENARIO)
   const runStudyMixed = only.length === 0 || only.includes(STUDY_MIXED_SCENARIO)
+  const runStudyLaunch = only.length === 0 || only.includes(STUDY_LAUNCH_SCENARIO)
   const runBackgroundNotifications = only.length === 0 || only.includes(BACKGROUND_NOTIFICATIONS_SCENARIO)
   const runShellJobs = only.length === 0 || only.includes(SHELL_JOBS_SCENARIO)
   const runPlanModeModelSwitch = only.length === 0 || only.includes(PLAN_MODE_MODEL_SWITCH_SCENARIO)
   const runPaperLibrary = only.length === 0 || only.includes(PAPER_LIBRARY_SCENARIO)
   const runGitHub = only.length === 0 || only.includes(GITHUB_SCENARIO)
-  if (scenarios.length === 0 && !runResearchContext && !runPaperLibrary && !runGitHub && !runLean && !runModelRouting && !runProviderRouting && !runProviderMedia && !runComputerUse && !runBrowserUse && !runAgentDesktop && !runConnectorProxy && !runTeamReview && !runTeamRuntime && !runContextSummary && !runOutputTokens && !runStudyCutoff && !runStudyFeasibility && !runStudyScope && !runStudyGrid && !runStudyMixed && !runBackgroundNotifications && !runShellJobs && !runPlanModeModelSwitch) {
+  if (scenarios.length === 0 && !runResearchContext && !runPaperLibrary && !runGitHub && !runLean && !runModelRouting && !runProviderRouting && !runProviderMedia && !runComputerUse && !runBrowserUse && !runAgentDesktop && !runConnectorProxy && !runTeamReview && !runTeamRuntime && !runContextSummary && !runOutputTokens && !runStudyCutoff && !runStudyFeasibility && !runStudyScope && !runStudyGrid && !runStudyMixed && !runStudyLaunch && !runBackgroundNotifications && !runShellJobs && !runPlanModeModelSwitch) {
     throw new Error(`--only ${only.join(',')} matches no scenario. Use --list.`)
   }
 
@@ -184,6 +188,10 @@ async function main() {
   if (runStudyMixed) {
     await runStudyMixedScenario(rootDir, join(artifactDir, 'study-mixed'))
     console.log(`[agent-e2e] PASS ${STUDY_MIXED_SCENARIO}`)
+  }
+  if (runStudyLaunch) {
+    await runStudyLaunchScenario(rootDir, join(artifactDir, 'study-launch'))
+    console.log(`[agent-e2e] PASS ${STUDY_LAUNCH_SCENARIO}`)
   }
   if (runStudyScope) {
     await runStudyScopeScenario(rootDir, join(artifactDir, 'study-scope'))
