@@ -67,6 +67,216 @@ class GridTest(unittest.TestCase):
     def run_worker(self, replay=False):
         return compute.execute(self.plan, str(self.recipe), str(self.receipt), replay=replay, job="52")
 
+    def edit(self, role, change):
+        """Edit the declared NetCDF metadata, before xarray decodes clocks or applies bounds."""
+        path = self.root / (role + ".nc")
+        with self.xr.open_dataset(path, engine="scipy", decode_times=False, decode_timedelta=False) as source:
+            original = source.load()
+        edited = change(original)
+        (original if edited is None else edited).to_netcdf(path, engine="scipy")
+
+    def bounds(self, role, dim, values, *, linked=True, **attrs):
+        def attach(ds):
+            key = dim + "_bounds"
+            if linked:
+                ds[dim].attrs["bounds"] = key
+            ds[key] = (ds[dim].dims + ("vertices",), values, attrs)
+        self.edit(role, attach)
+
+    def test_equal_centers_do_not_imply_equal_cell_support(self):
+        lat = [[90, 30], [30, -30]]
+        self.bounds("reference", "lat", lat)
+        with self.assertRaisesRegex(compute.Rejected, "grid-bounds"):
+            self.run_worker()
+        for role in ("candidate", "baseline", "area"):
+            self.bounds(role, "lat", lat)
+        self.bounds("area", "lat", [[90, 30], [30, -20]])
+        with self.assertRaisesRegex(compute.Rejected, "grid-bounds"):
+            self.run_worker()
+        self.bounds("area", "lat", lat)
+        self.bounds("candidate", "lat", [[90, 20], [20, -30]])
+        with self.assertRaisesRegex(compute.Rejected, "grid-bounds"):
+            self.run_worker()
+        self.assertFalse(self.receipt.exists())
+        self.bounds("candidate", "lat", lat)
+        for role in ("reference", "baseline", "candidate", "area"):
+            self.bounds(role, "lon", [[5, 15], [15, 25]])
+        with patch.object(compute.grid_worker(), "BLOCK_CELLS", 1):
+            result = self.run_worker()
+        self.assertEqual(result["result"]["grid"]["coverage"], "1")
+        self.assertEqual(result, self.run_worker(True))
+
+    def test_equal_but_malformed_bounds_are_not_accepted(self):
+        for lat, attrs in (([[90, 70], [30, -30]], {}), ([[90, 10], [30, -30]], {}),
+                           ([[91, 30], [30, -30]], {}), ([[90, 30], [30, self.np.nan]], {}),
+                           ([[90, 30], [30, -30]], {"units": "radians"})):
+            with self.subTest(lat=lat, attrs=attrs):
+                for role in ("reference", "baseline", "candidate", "area"):
+                    self.bounds(role, "lat", lat, **attrs)
+                with patch.object(compute.grid_worker(), "BLOCK_CELLS", 1):
+                    with self.assertRaisesRegex(compute.Rejected, "grid-bounds"):
+                        self.run_worker()
+                self.assertFalse(self.receipt.exists())
+
+    def test_time_bounds_cannot_silently_turn_an_interval_into_an_instant(self):
+        for role in ("reference", "baseline", "candidate"):
+            with self.subTest(role=role):
+                self.bounds(role, "time", [-1, 0])
+                with self.assertRaisesRegex(compute.Rejected, "time-bounds"):
+                    self.run_worker()
+                self.assertFalse(self.receipt.exists())
+                self.bounds(role, "time", [0, 0])
+        self.edit("candidate", lambda ds: ds.field.attrs.update(cell_methods="time: point"))
+        self.bounds("candidate", "time", [1, 2])
+        with self.assertRaisesRegex(compute.Rejected, "time-bounds"):
+            self.run_worker()
+        self.bounds("candidate", "time", [-1, 0])
+        self.assertEqual(self.run_worker()["result"]["grid"]["validTime"], self.spec["validTime"])
+
+    def test_orphaned_or_unreadable_time_support_is_rejected(self):
+        self.bounds("candidate", "time", [-1, 0], linked=False)
+        with self.assertRaisesRegex(compute.Rejected, "time-bounds"):
+            self.run_worker()
+        self.edit("candidate", lambda ds: ds.time.attrs.update(bounds="missing"))
+        with self.assertRaisesRegex(compute.Rejected, "time-bounds"):
+            self.run_worker()
+        self.write("candidate", [[290, 290], [294, 294]], lead=True)
+        self.bounds("candidate", "lead_time", [6, 12], units="hours")
+        with self.assertRaisesRegex(compute.Rejected, "time-bounds"):
+            self.run_worker()
+        self.assertFalse(self.receipt.exists())
+
+    def test_a_selected_dimension_needs_a_real_unambiguous_coordinate(self):
+        self.spec["candidate"]["select"] = {"member": 0}
+        self.save()
+        for transform in (lambda ds: ds.drop_vars("member"),
+                          lambda ds: self.xr.concat([ds, ds], dim="member", data_vars="minimal"),
+                          lambda ds: ds.assign_coords(member=[self.np.nan])):
+            with self.subTest(transform=transform):
+                self.write("candidate", [[290, 290], [294, 294]], series=True)
+                self.edit("candidate", transform)
+                with self.assertRaisesRegex(compute.Rejected, "selection-coordinate|ensemble-member"):
+                    self.run_worker()
+                self.assertFalse(self.receipt.exists())
+
+    def test_missing_clock_or_level_units_have_no_implicit_default(self):
+        self.edit("reference", lambda ds: ds.drop_vars("time"))
+        with self.assertRaisesRegex(compute.Rejected, "valid-time"):
+            self.run_worker()
+        self.write("reference", [[290, 290], [291, 291]])
+        self.edit("reference", lambda ds: ds.time.attrs.clear())
+        with self.assertRaisesRegex(compute.Rejected, "grid-time"):
+            self.run_worker()
+        for i, role in enumerate(("reference", "baseline", "candidate")):
+            self.write(role, [[290 + i, 290], [291, 291]], level=2)
+            self.edit(role, lambda ds: ds.height.attrs.update(units=" "))
+        with self.assertRaisesRegex(compute.Rejected, "level"):
+            self.run_worker()
+        self.assertFalse(self.receipt.exists())
+        for i, role in enumerate(("reference", "baseline", "candidate")):
+            self.write(role, [[290 + i, 290], [291, 291]], level=2.0 if i else 2)
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+
+    @unittest.skipUnless(available("weatherbenchX"), "optional WeatherBench-X")
+    def test_explicit_domain_edges_must_match_weatherbenchx_midpoints(self):
+        self.spec.pop("area")
+        self.spec["weighting"] = "weatherbenchX"
+        self.save()
+        for role in ("reference", "baseline", "candidate"):
+            self.bounds(role, "lat", [[90, 30], [30, -25]])
+        with self.assertRaisesRegex(compute.Rejected, "weighting-bounds"):
+            self.run_worker()
+        for role in ("reference", "baseline", "candidate"):
+            self.bounds(role, "lat", [[90, 30], [30, -30]])
+        self.assertEqual(self.run_worker()["result"]["grid"]["byArea"]["candidateMae"], "2")
+
+    @unittest.skipUnless(available("weatherbenchX"), "optional WeatherBench-X")
+    def test_inferred_longitude_widths_must_not_overlap_across_the_seam(self):
+        self.spec.pop("area")
+        self.spec["weighting"] = "weatherbenchX"
+        self.save()
+        for i, role in enumerate(("reference", "baseline", "candidate")):
+            self.write(role, [[290 + i, 290], [291, 291]], lon=(0, 300))
+        with self.assertRaisesRegex(compute.Rejected, "weighting-grid"):
+            self.run_worker()
+        self.assertFalse(self.receipt.exists())
+
+    def test_only_the_selected_time_cell_is_verified(self):
+        def history(ds):
+            result = ds.drop_vars("time").expand_dims(time=[-1, 0])
+            result.time.attrs.update(ds.time.attrs, bounds="time_bounds")
+            result["time_bounds"] = (("time", "nv"), [[-2, -1], [0, 0]])
+            return result
+        self.edit("reference", history)
+        self.spec["reference"]["select"] = {"time": 1}
+        self.save()
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+
+    def test_equal_level_labels_cannot_hide_different_layer_support(self):
+        for i, role in enumerate(("reference", "baseline", "candidate")):
+            self.write(role, [[290 + i, 290], [291, 291]], level=2)
+            self.bounds(role, "height", [0, 4] if role == "candidate" else [1, 3])
+        with self.assertRaisesRegex(compute.Rejected, "level"):
+            self.run_worker()
+        self.bounds("candidate", "height", [1, 3])
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+
+    def test_equivalent_longitude_seam_labels_keep_the_same_cells(self):
+        for i, role in enumerate(("reference", "baseline", "candidate", "area")):
+            self.write(role, [[290 + i, 290], [291, 291]], lon=(0, 10))
+            self.bounds(role, "lon", [[355 if i else -5, 5], [5, 15]])
+        self.assertEqual(self.run_worker()["result"]["grid"]["coverage"], "1")
+
+    def test_vertices_must_not_use_the_other_spatial_dimension(self):
+        def malformed(ds):
+            ds.lat.attrs["bounds"] = "lat_bounds"
+            ds["lat_bounds"] = (("lat", "lon"), [[90, 30], [30, -30]])
+        for role in ("reference", "baseline", "candidate", "area"):
+            self.edit(role, malformed)
+        with self.assertRaisesRegex(compute.Rejected, "grid-bounds"):
+            self.run_worker()
+
+    def test_declared_cell_area_requires_the_matching_named_source(self):
+        def external(ds):
+            ds.field.attrs["cell_measures"] = "area: measured_area"
+            ds.attrs["external_variables"] = "measured_area"
+        self.edit("candidate", external)
+        with self.assertRaisesRegex(compute.Rejected, "cell-measure"):
+            self.run_worker()
+        area = self.spec.pop("area")
+        self.spec["weighting"] = "weatherbenchX"
+        self.save()
+        with self.assertRaisesRegex(compute.Rejected, "cell-measure"):
+            self.run_worker()
+        self.assertFalse(self.receipt.exists())
+        self.spec.pop("weighting")
+        self.edit("area", lambda ds: ds.rename(field="measured_area"))
+        self.spec["area"] = {**area, "variable": "measured_area"}
+        self.save()
+        self.assertEqual(self.run_worker()["result"]["status"], "complete")
+
+    def test_an_embedded_area_cannot_be_replaced_by_an_unrelated_namesake(self):
+        def embedded(ds):
+            # Keep the area static. The two forecast clocks only describe
+            # the data variable and are indexed by the time dimension.
+            ds = ds.expand_dims("time")
+            origin = ds.forecast_reference_time
+            ds = ds.assign_coords(forecast_reference_time=("time", [origin.item()], origin.attrs))
+            ds.field.attrs["cell_measures"] = "area: measured_area"
+            ds["measured_area"] = (("lat", "lon"), [[1, 1], [2, 2]],
+                                   {"standard_name": "cell_area", "units": "m2"})
+            return ds
+        self.spec["candidate"]["select"] = {"time": 0}
+        self.edit("candidate", embedded)
+        self.edit("area", lambda ds: ds.rename(field="measured_area"))
+        self.spec["area"]["variable"] = "measured_area"
+        self.save()
+        with self.assertRaisesRegex(compute.Rejected, "cell-measure"):
+            self.run_worker()
+        self.spec["area"]["path"] = "candidate.nc"
+        self.save()
+        self.assertEqual(self.run_worker()["result"]["grid"]["byArea"]["candidateMae"], "2")
+
     def test_area_changes_order_and_replay_is_independent_of_chunk_size(self):
         result = self.run_worker()
         field = result["result"]

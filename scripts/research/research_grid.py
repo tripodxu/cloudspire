@@ -99,9 +99,83 @@ def fingerprint(spec, sources, source, digest, tick):
     require(len(identities) == len(MEASURED), "same-grid-field")
 
 
-def axes(field, np):
+def declared_bounds(ds, name, select, field_dims, reason):
+    """Keep the original coordinate dimensions until its CF bounds have been indexed."""
+    coord = ds[name]
+    key = coord.attrs.get("bounds")
+    if key is None:
+        # A common but unlinked companion leaves the support uncertain. Do
+        # not infer its association just because its variable name matches.
+        for suffix in ("_bnds", "_bounds"):
+            orphan = ds.variables.get(name + suffix)
+            require(orphan is None or orphan.dims[:-1] != coord.dims or orphan.shape[-1:] != (2,), reason)
+        return None
+    require(isinstance(key, str) and key in ds.variables, reason)
+    bounds = ds[key]
+    require(bounds.ndim == coord.ndim + 1 and bounds.dims[:-1] == coord.dims and
+            bounds.dims[-1] not in field_dims and bounds.shape[-1] == 2, reason)
+    for attr in ("units", "calendar", "standard_name", "positive"):
+        if attr in bounds.attrs:
+            require(bounds.attrs[attr] == coord.attrs.get(attr), reason)
+    return bounds.isel({dim: select[dim] for dim in coord.dims if dim in select})
+
+
+def spatial_support(centers, bounds, kind, inferred, np, tick):
+    """Compare actual one-dimensional cells, not just their index labels."""
+    require(bounds.dtype.kind in "fiu", "grid-bounds")
+    north = kind == "latitude"
+    growing = centers[-1] >= centers[0]
+    first, previous = None, -math.inf
+    signature = hashlib.sha256()
+    for start in range(0, centers.size, BLOCK_CELLS):
+        tick()
+        end = min(centers.size, start + BLOCK_CELLS)
+        points = centers[start:end]
+        values = bounds.isel({bounds.dims[0]: slice(start, end)}).values.astype("float64")
+        require(np.isfinite(values).all(), "grid-bounds")
+        if north:
+            require(np.all(np.abs(values) <= 90), "grid-bounds")
+        else:
+            # Unwrap endpoints around each corresponding center, never roll
+            # or reorder the grid. Treat 355..5 and -5..5 around 0 alike.
+            offsets = values - points[:, None]
+            require(np.all(np.abs(offsets) <= 360), "grid-bounds")
+            values[offsets > 180] -= 360
+            values[offsets < -180] += 360
+        low, high = np.minimum(values[:, 0], values[:, 1]), np.maximum(values[:, 0], values[:, 1])
+        require(np.all((low <= points) & (points <= high) & (low < high)), "grid-bounds")
+        # Gaps are possible for a subset. Overlaps double-count area, even
+        # between successive chunks or across the longitude seam.
+        left, right = (low, high) if growing else (-high, -low)
+        require(previous <= left[0] and np.all(right[:-1] <= left[1:]), "grid-bounds")
+        if first is None:
+            first = left[0]
+        previous = right[-1]
+        if not north:
+            require(previous - first <= 360, "grid-bounds")
+        if inferred:
+            # The benchmark derives latitude edges from midpoints and clips
+            # the poles. Its longitude weights assume a regular equal width.
+            require(centers.size >= 2, "weighting-grid")
+            a = centers[start - 1] if start else 2 * points[0] - centers[1]
+            b = centers[end] if end < centers.size else 2 * points[-1] - centers[-2]
+            edges = np.r_[a, points, b]
+            edges = (edges[:-1] + edges[1:]) / 2
+            if north:
+                edges = np.clip(edges, -90, 90)
+            if not growing:
+                edges = -edges
+            require(np.allclose(left, edges[:-1], rtol=0, atol=1e-10) and
+                    np.allclose(right, edges[1:], rtol=0, atol=1e-10), "weighting-bounds")
+        normalized = np.column_stack((low, high))
+        normalized[normalized == 0] = 0  # collapse signed zero for byte-wise comparison
+        signature.update(normalized.tobytes())
+    return signature.digest()
+
+
+def axes(ds, field, select, inferred, np, tick):
     require(len(field.dims) == 2 and field.dtype.kind in "fiu", "grid-dimension")
-    names = {}
+    names, support = {}, {}
     for dim in field.dims:
         require(dim in field.coords and field[dim].dims == (dim,), "coordinates")
         axis = field[dim]
@@ -119,7 +193,10 @@ def axes(field, np):
         else:
             require(values.min() >= -180 and values.max() <= 360 and
                     (values.min() >= 0 or values.max() <= 180) and np.ptp(values) < 360, "longitude")
-    return field.rename({v: k for k, v in names.items() if k != v})
+        bounds = declared_bounds(ds, dim, select, ds[field.name].dims, "grid-bounds")
+        if bounds is not None:
+            support[kind] = spatial_support(values, bounds, kind, inferred, np, tick)
+    return field.rename({v: k for k, v in names.items() if k != v}), support
 
 
 def scalar_time(coord, np):
@@ -129,9 +206,46 @@ def scalar_time(coord, np):
     return timestamp(np.datetime_as_string(stamp, unit="s") + "Z")
 
 
-def clocks(field, expected, np):
+MEMBERS = ("realization", "member", "ensemble", "number")
+
+
+def scalar_support(ds, name, coord, select, field_dims, np, *, point=False):
+    temporal = coord.dtype.kind in "Mm"
+    reason = "time-bounds" if temporal else "level-bounds"
+    require("climatology" not in coord.attrs, reason)
+    bounds = declared_bounds(ds, name, select, field_dims, reason)
+    if bounds is None:
+        return None
+    require(bounds.shape == (2,), reason)
+    lo, hi = bounds.values
+    value = coord.values[()]
+    if temporal:
+        require(bounds.dtype.kind == coord.dtype.kind and lo <= value <= hi and (point or lo == hi), reason)
+    else:
+        require(bounds.dtype.kind in "fiu" and np.isfinite([lo, hi]).all() and
+                min(lo, hi) <= value <= max(lo, hi) and lo != hi, reason)
+        return min(lo, hi), max(lo, hi)
+
+
+def selected_member(original, coord, np, tick):
+    require(coord.ndim == 0 and original.ndim <= 1 and "bounds" not in coord.attrs, "ensemble-member")
+    label = coord.values.item()
+    require((coord.dtype.kind in "iuf" and np.isfinite(label)) or
+            (isinstance(label, (str, bytes)) and label.strip()), "ensemble-member")
+    if original.ndim:
+        count = 0
+        for start in range(0, original.size, BLOCK_CELLS):
+            tick()
+            chunk = original.isel({original.dims[0]: slice(start, start + BLOCK_CELLS)})
+            count += np.count_nonzero(chunk.values == label)
+        require(count == 1, "ensemble-member")
+
+
+def clocks(ds, field, select, expected, point, np, tick):
     """Handle CF valid time or an explicit initial time plus a decoded forecast period."""
+    field_dims = ds[field.name].dims
     clocks_found = {}
+    has_member = False
     level = {}
     for name, coord in field.coords.items():
         if name in ("latitude", "longitude"):
@@ -144,15 +258,25 @@ def clocks(field, expected, np):
             lead = coord.values[()]
             require(lead >= np.timedelta64(0, "s") and lead == lead.astype("timedelta64[s]") and
                     "lead" not in clocks_found, "forecast-lead")
+            scalar_support(ds, name, coord, select, field_dims, np)
             clocks_found["lead"] = lead
         elif kind in ("forecast_reference_time", "init_time", "time", "valid_time"):
             key = "init" if kind in ("forecast_reference_time", "init_time") else kind
             require(key not in clocks_found, "grid-time")
             clocks_found[key] = scalar_time(coord, np)
-        elif kind not in ("realization", "member", "ensemble", "number"):
+            scalar_support(ds, name, coord, select, field_dims, np,
+                           point=point and key != "init" and clocks_found[key] == expected)
+        elif kind in MEMBERS:
+            require(not has_member, "ensemble-member")
+            selected_member(ds[name], coord, np, tick)
+            has_member = True
+        else:
+            unit = coord.attrs.get("units")
             require(coord.ndim == 0 and coord.dtype.kind in "iuf" and np.isfinite(coord.values) and
-                    kind not in level and coord.attrs.get("units"), "level")
-            level[kind] = (str(coord.values.item()), coord.attrs["units"], coord.attrs.get("positive"))
+                    kind not in level and isinstance(unit, str) and unit.strip() and
+                    "formula_terms" not in coord.attrs, "level")
+            level[kind] = (coord.values.item(), unit, coord.attrs.get("positive"),
+                           scalar_support(ds, name, coord, select, field_dims, np))
     valid, init = clocks_found.get("valid_time"), clocks_found.get("init")
     time, lead = clocks_found.get("time"), clocks_found.get("lead")
     if lead is not None:
@@ -165,8 +289,25 @@ def clocks(field, expected, np):
     return init, level
 
 
-def select_fields(stack, sources, spec, xr, np):
-    datasets, arrays, levels, origins = {}, {}, {}, {}
+def check_area_source(ds, field, path, sources, spec):
+    """An explicit CF area cannot be superseded by a recipe or inferred weights."""
+    measures = field.attrs.get("cell_measures", "")
+    require(isinstance(measures, str), "cell-measure")
+    names = re.findall(r"(?:^|\s)area\s*:\s*(\S*)", measures)
+    if not names:
+        return
+    require(len(names) == 1 and "area" in sources and spec["area"]["variable"] == names[0], "cell-measure")
+    if names[0] in ds.variables:
+        require(sources["area"] == path, "cell-measure")
+    else:
+        # Only a declared external variable can be resolved in another
+        # already-authorized input. Never look for files named by metadata.
+        external = ds.attrs.get("external_variables", "")
+        require(isinstance(external, str) and names[0] in external.split(), "cell-measure")
+
+
+def select_fields(stack, sources, spec, xr, np, tick):
+    datasets, arrays, levels, origins, support = {}, {}, {}, {}, {}
     for role, path in sources.items():
         if path not in datasets:
             with path.open("rb") as stream:
@@ -182,8 +323,14 @@ def select_fields(stack, sources, spec, xr, np):
         field = ds[variable]
         select = item.get("select", {})
         require(all(k in field.dims and i < field.sizes[k] for k, i in select.items()), "selection")
-        field = axes(field.isel(select), np)
-        require(field.attrs.get("cell_methods", "").strip() in ("", "time: point"), "cell-method")
+        # isel drops anonymous dimensions. Never let an index erase an
+        # unidentified time, vertical layer or ensemble dimension.
+        for key in select:
+            require(any(key in c.dims and (key not in MEMBERS or c.attrs.get("standard_name", name) in MEMBERS)
+                        for name, c in field.coords.items()), "selection-coordinate")
+        field, support[role] = axes(ds, field.isel(select), select, "area" not in sources, np, tick)
+        method = field.attrs.get("cell_methods", "").strip()
+        require(not method or re.fullmatch(r"time:\s*point", method, re.IGNORECASE), "cell-method")
         require("grid_mapping" not in field.attrs, "projected-grid")
         if role == "area":
             require(field.attrs.get("standard_name") == "cell_area" and field.attrs.get("units") in
@@ -191,8 +338,10 @@ def select_fields(stack, sources, spec, xr, np):
         else:
             require(field.attrs.get("units") == spec["unit"] and
                     field.attrs.get("standard_name") == spec["standardName"], "variable-unit")
-            origins[role], levels[role] = clocks(field, spec["validTime"], np)
+            check_area_source(ds, field, path, sources, spec)
+            origins[role], levels[role] = clocks(ds, field, select, spec["validTime"], bool(method), np, tick)
         arrays[role] = field
+    require(all(value == support["reference"] for value in support.values()), "grid-bounds")
     require(levels["reference"] == levels["baseline"] == levels["candidate"], "level")
     origin = origins["baseline"]
     require(origin == origins["candidate"], "forecast-origin")
@@ -215,6 +364,7 @@ def benchmark_weights(field, np, info):
     lat = field.latitude.values.astype("float64")
     lon = field.longitude.values.astype("float64")
     require(len(lat) >= 2 and len(lon) >= 2 and
+            np.ptp(lon) + abs(lon[1] - lon[0]) <= 360 + 1e-8 and
             np.allclose(np.diff(lon), lon[1] - lon[0], rtol=1e-8, atol=1e-10), "weighting-grid")
     info["weightingSource"] = hashlib.sha256(Path(weighting.__file__).read_bytes()).hexdigest()
     weights = weighting.GridAreaWeighting().weights(field.assign_coords(latitude=lat))
@@ -302,7 +452,7 @@ def evaluate(spec, sources, tick, replay):
         with ExitStack() as stack, localcontext() as ctx:
             ctx.prec = 90
             tick()
-            arrays, origin = select_fields(stack, sources, spec, xr, np)
+            arrays, origin = select_fields(stack, sources, spec, xr, np, tick)
             info = dict(standardName=spec["standardName"], validTime=spec["validTime"],
                         weighting=spec.get("weighting", "cell_area"), xarray=xr.__version__)
             if origin:
