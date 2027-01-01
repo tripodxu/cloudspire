@@ -2,7 +2,7 @@ import { z } from 'zod/v4'
 import { needsChineseTranslation, type ResearchLanguage } from '../../../../../src/shared/researchLanguage'
 import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { currentResearchRequest, readResearchIndex, stripResearchGuidance } from '../../../../../src/shared/researchRequest'
-import { qualifiedMeasurement, retainableMeasurement, reviewCounts, reviewMethodsFor } from '../../../../../src/shared/researchReview'
+import { qualifiedMeasurement, retainableExcerpt, retainableMeasurement, reviewCounts, reviewMethodsFor } from '../../../../../src/shared/researchReview'
 import type { ResearchIndex } from '../../../../../src/shared/researchIndex'
 import { launchPauseReason, type LaunchPause } from '../../../../../src/shared/researchLaunch'
 import type { UIMessage } from '@/types/chat'
@@ -220,18 +220,19 @@ function sameIds(values: string[], expected: string[]) {
   return values.length === expected.length && new Set(values).size === values.length && values.every(id => expected.includes(id))
 }
 
-function offeredRepair(rows: Rows, ids: string[], data: Record<string, unknown>): Repair | undefined {
+function offeredRepair(rows: Rows, ids: string[], purpose: string, data: Record<string, unknown>): Repair | undefined {
   const parsed = correction.safeParse(data)
   if (!parsed.success) return
   const { repair, issues } = parsed.data
   if (!sameIds([...repair.keep, ...repair.replace], ids) ||
       !sameIds(repair.replace, [...new Set(issues.map(issue => issue.objective))])) return
-  // The native tool can retain an unaffected paper link or a measurement
-  // with only an independence objection. A new review must bind either one.
+  // The native tool can retain a paper link, an exact excerpt, or a measurement
+  // for a new assessment. The original rejection itself is never a finding.
   for (const { id, link } of repair.reuse ?? []) {
     const row = rows.find(row => row.id === id)
     if (!row || !repair.replace.includes(id)) return
     if (link === 'basis' && retainableMeasurement(row, issues)) continue
+    if (link === 'basis' && purpose === 'literature' && retainableExcerpt(row, issues)) continue
     const retained = row[link]
     const bad = new Set(issues.filter(issue => issue.objective === id && issue.link).map(issue => issue.link))
     if (!retained?.paper || !retained.quote || bad.size !== 1 || !bad.has(link === 'basis' ? 'check' : 'basis')) return
@@ -379,6 +380,7 @@ function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: strin
         (links.length && !counts.methods)) return
     const signals = row.papers && paperSignals(row.papers, parsed.data)
     if (row.papers ? !signals : parsed.data.synthesis) return
+    if (row.reuse === 'basis' && row.basis?.quote && !row.basis.paper && links[0]?.via !== 'excerpt') return
     if (verdict === 'supported' || verdict === 'refuted') {
       if (new Set(links.map(link => link.id)).size < 2 ||
           (purpose === 'analysis' && !links.some(link => link.via === 'calculation' || link.via === 'program')) ||
@@ -597,7 +599,7 @@ export function studyPath(messages: readonly UIMessage[], branches?: StudyBranch
         const rows = requestedRows(step.call.input, ids, prior)
         if (data.status === 'revise') {
           path.review = { status: 'revise' }
-          repair = rows && offeredRepair(rows, ids, data)
+          repair = rows && offeredRepair(rows, ids, purpose, data)
           if (branches && rows && (repair || data.repair === undefined)) {
             const issues = revisions.safeParse(data).data?.issues
             if (issues?.every(issue => ids.includes(issue.objective))) {

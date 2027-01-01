@@ -1,8 +1,9 @@
 import { z } from 'zod/v4'
 import { fingerprint } from '../../services/research/context/history.js'
-import { qualifiedMeasurement, retainableMeasurement } from '../../shared/researchReview.js'
+import { qualifiedMeasurement, retainableExcerpt, retainableMeasurement } from '../../shared/researchReview.js'
 import { affectedGoals, verifiedReadBack, type collectStudyReceipts } from './receipts.js'
-import { evidenceLink, paperFinding, receiptId, type StudySources } from './sources.js'
+import { verifiedStudyPlan } from './publications.js'
+import { evidenceLink, locatePaperQuote, paperFinding, receiptId, studySources, type StudySources } from './sources.js'
 
 export const objective = z.string().regex(/^[a-zA-Z0-9_-]{1,24}$/)
 export const note = z.string().trim().min(2).max(600)
@@ -105,10 +106,26 @@ function key(scope: string, input: Review) {
   return fingerprint(['review', scope, input]).slice(0, 24)
 }
 
+// Reconstruct only the originals that were visible when the failed
+// review started. Later edits must be checked by the new assessment,
+// without granting a previously unavailable ticket on replay.
+function excerptLinks(history: History, input: Review, issues: RepairIssue[], before: number) {
+  const candidates = input.assessments.filter(row => retainableExcerpt(row, issues))
+  if (!candidates.length) return []
+  const plan = history.checkpoints.find(entry => entry.index < before && verifiedStudyPlan(entry))
+  if (!plan || (plan.input as { purpose?: string }).purpose !== 'literature') return []
+  const sources = studySources(history.receipts.filter(row => row.index < before))
+  return candidates.flatMap(({ id, basis }) => {
+    const source = basis && sources.get(basis.id)
+    if (!basis || !source || source.started <= plan.index || !locatePaperQuote(basis, sources)) return []
+    return [{ id, link: 'basis' as const }]
+  })
+}
+
 // This is a convenience for preparing a new request, never authorization
 // for a verdict. All assessments and delivery receipts are checked again.
 export function reviewRepair(
-  history: History, input: Review, issues: RepairIssue[], allowReuse = true,
+  history: History, input: Review, issues: RepairIssue[], allowReuse = true, before = Infinity,
 ) {
   if (history.truncated || !history.turnScope || issues.some(issue => !issue.objective)) return
   const flagged = new Set(issues.map(issue => issue.objective))
@@ -123,17 +140,20 @@ export function reviewRepair(
     const link: Side = bad.has('check') ? 'basis' : 'check'
     return row[link]?.paper && row[link]?.quote ? [{ id: row.id, link }] : []
   }) : []
-  // Existing paper tickets (including mixed histories) must replay byte for byte.
-  const reuse = !allowReuse || paperLinks.length ? paperLinks : input.assessments
+  // Preserve the exact shape and instructions of all previously issued tickets.
+  const measurements = !allowReuse || paperLinks.length ? [] : input.assessments
     .filter(row => retainableMeasurement(row, issues))
     .map(row => ({ id: row.id, link: 'basis' as const }))
+  const reuse = paperLinks.length ? paperLinks : measurements.length ? measurements
+    : allowReuse ? excerptLinks(history, input, issues, before) : []
   if (!flagged.size || (!keep.length && !reuse.length)) return
   return {
     id: key(history.turnScope, input), keep, replace: ids.filter(id => flagged.has(id)),
     ...(reuse.length && { reuse }),
     next: 'Send one short review with resume set to this id and complete replacements for the flagged assessments only. Leave deliveries out. Every row will be rechecked.' +
       (paperLinks.length ? ' To retain a listed paper link, set reuse on that replacement to the listed side and omit that side. Correct or remove the bad link.'
-        : reuse.length ? ' For a listed measurement, set reuse to basis with verdict inconclusive and a limitation. Omit basis and check. An observation is not independent confirmation.' : ''),
+        : measurements.length ? ' For a listed measurement, set reuse to basis with verdict inconclusive and a limitation. Omit basis and check. An observation is not independent confirmation.'
+        : reuse.length ? ' For each listed excerpt from one paper, use just id, verdict=inconclusive, claim, limitation and reuse=basis. Omit basis and check. Preserve contrary evidence and identify the missing independent test.' : ''),
   }
 }
 
@@ -152,6 +172,7 @@ function combine(input: Review, prior: Prior | undefined, before: number): Revie
     }
     updates.set(row.id, row)
   }
+  if (updates.size !== prior.replace.length) return
   return { ...prior.input, resume: undefined, assessments: prior.input.assessments.map(row => updates.get(row.id) ?? row) }
 }
 
@@ -175,7 +196,7 @@ export function fullReview(history: History, input: Review, before = Infinity) {
             (typeof issue.link !== 'string' || !/^papers\[[0-7]\]$/.test(issue.link))))) continue
     // Older receipts issued whole-row tickets only. They never authorize
     // link reuse, even if the same review would now offer it.
-    const expected = reviewRepair(history, complete, receipt.issues, Object.hasOwn(receipt.repair, 'reuse'))
+    const expected = reviewRepair(history, complete, receipt.issues, Object.hasOwn(receipt.repair, 'reuse'), entry.started)
     if (!expected || fingerprint(receipt.repair) !== fingerprint(expected)) continue
     prior = { input: complete, ...expected, index: entry.index }
   }

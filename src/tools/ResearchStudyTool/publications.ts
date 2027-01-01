@@ -8,7 +8,7 @@ import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
 import { authorLists, bylineMatch, printedAuthors } from './authors.js'
 import { rowReferenceIssues, type RowAnchor } from './rowReferences.js'
 import { mayIncludeQuantity, paperConflicts, paperFacts } from './paperScope.js'
-import { auditLink, calculationReads, excerptIdentity, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
+import { auditLink, calculationReads, locatePaperQuote, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
 // complete action schema once we have a research checkpoint to inspect.
 const getStudy = () => require('./study.js') as typeof import('./study.js')
@@ -87,13 +87,9 @@ function linkedPapers(
       // Only the accepted excerpt itself can reopen its source. Recheck its
       // receipt first; never promote a blocked objective, a read without a
       // review, or an explicit paper identity that failed verification.
-      const seed = auditLink(link, sources)
-      if ('code' in seed || seed.start === undefined || seed.end === undefined) continue
-      const identity = link.paper ?? excerptIdentity(source.text, seed.start)
-      if (!identity) continue
-      const proof = link.paper ? seed : auditLink({ ...link, paper: identity }, sources)
-      if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body' ||
-          proof.start !== seed.start || proof.end !== seed.end) continue
+      const located = locatePaperQuote(link, sources)
+      if (!located) continue
+      const { identity, proof } = located
       const recorded = item.links.find((p: Record<string, unknown>) => {
         const scope = p?.scope as Record<string, unknown> | undefined
         return p?.id === link.id && (link.paper ? p.paper === 'located' && p.section === 'body'

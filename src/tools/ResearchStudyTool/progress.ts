@@ -492,7 +492,7 @@ export function withStudyReminder(
   if (!available || !checkpoints.some(({ result }) => (result as { status?: string }).status === 'planned')) return rows
   const latest = checkpoints.at(-1)!
   const { status, action, repair, restart, issues, readBack } = latest.result as {
-    status?: string, action?: string, repair?: { id?: unknown }, restart?: { reason?: unknown }, issues?: unknown, readBack?: number,
+    status?: string, action?: string, repair?: { id?: unknown, reuse?: unknown }, restart?: { reason?: unknown }, issues?: unknown, readBack?: number,
   }
   const pending = history.reviewPending !== undefined
   const canRepair = !pending && status === 'revise' && action === 'review' && typeof repair?.id === 'string' &&
@@ -610,11 +610,15 @@ export function withStudyReminder(
       ? 'There is too little time for separate write, readback, review and answer turns. Save only if ready and permitted. Disclose missing or unverified work.'
       : file.message),
     checkingOriginals && !recovering && action !== 'review' &&
-      'Before synthesis, copy one short unique continuous body phrase exactly from each original, preserving signs and word breaks. Exclude page labels. Use inconclusive with a limitation for a single source. If no evidence fits, use blocked without links.',
+      'Before synthesis, copy one short unique continuous body phrase exactly from each original, preserving signs and word breaks. Exclude page labels. For one paper per objective use verdict=inconclusive with a limitation and one basis. Omit check. If no evidence fits, use blocked without links.',
     revising && checkingOriginals && issues.some(issue => issue?.code === 'quote') &&
       'A suggested slice is only a locator. Check the original, then copy a shorter exact body phrase or drop the link and report the gap.',
     revising && issues.some(issue => issue?.code === 'dependent') &&
-      'Distinguish arithmetic checks from independent replication. For one sample retain a verified basis, use inconclusive with the limitation and omit the dependent check.',
+      (checkingOriginals
+        ? canRepair && Array.isArray(repair?.reuse) && issues.some(issue => issue?.code === 'identity' && !issue.link)
+          ? 'For each listed single-source excerpt, use only id, verdict=inconclusive, claim, limitation and reuse=basis. Do not supply basis or check. Preserve disagreements within the paper.'
+          : 'Two passages from one paper are not independent. For a single original use only id, verdict=inconclusive, claim, limitation and one verified basis. Omit check.'
+        : 'Distinguish arithmetic checks from independent replication. For one sample retain a verified basis, use inconclusive with the limitation and omit the dependent check.'),
     review && repeated && (improving
       ? 'Fewer issues remain. Check the flagged evidence against the original source or calculation. Reuse a paper link only if listed in repair.reuse. If still unverified, omit it and state the gap.'
       : 'Do not repeat the same review. Remove every invalid link even when lowering a verdict. Retain the other objectives. Use inconclusive with a verified basis and a limitation, or blocked with only a limitation when no evidence fits. Then deliver. If a check still fails, disclose the failure.'),

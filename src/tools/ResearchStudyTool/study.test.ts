@@ -762,6 +762,102 @@ test('partial WebSearch pages keep the original indices and signal omissions wit
   expect(JSON.stringify(report)).not.toMatch(/Phantom|\.invalid|123456|utm_source/)
 })
 
+function excerptStudy(content?: string, purpose = 'literature') {
+  const s = session()
+  s.run({ ...plan, purpose })
+  const title = 'Seasonal variability in surface observations'
+  const doi = '10.1234/surface'
+  const quote = 'The largest deviation was 4.5 K.'
+  const context = 'Differences were evaluated within individual stations.'
+  const body = [title, 'T. Reader', '2021', 'doi: ' + doi, 'Methods', context, 'Results', quote].join('\n')
+  const read = (text: string, name = 'observations') =>
+    s.tool('mcp__library__text', { name }, data(name, text)).id
+  const id = read(content ?? body)
+  const basis = { id, quote }
+  const check = { id, quote: context }
+  const correction = { id: 'a', verdict: 'inconclusive', reuse: 'basis', claim: 'One study reported a deviation.',
+    limitation: 'A second sample is missing.' }
+  const repair = (resume: string, patch = {}) => s.run({ action: 'review', resume, assessments: [{ ...correction, ...patch }] })
+  const display = () => studyPublicationFilter(s.rows as Message[])!(doi)
+  return { s, read, body, doi, basis, check, repair, display }
+}
+
+test('one original can retain an exact body excerpt only as a qualified finding after a fresh review', () => {
+  for (const multiple of [false, true]) {
+    const { s, doi, basis, check, repair, display } = excerptStudy()
+    const failure = s.run(review({ basis, ...(multiple && { check }) }))
+    expect(failure).toMatchObject({ status: 'revise', repair: {
+      keep: [], replace: ['a'], reuse: [{ id: 'a', link: 'basis' }],
+    } })
+    expect(JSON.stringify(failure.repair)).not.toMatch(/10\.1234|4\.5 K|observations|baseline was/)
+    expect(display()).not.toContain(doi)
+    const reminder = withStudyReminder(s.rows as Message[], [{ name: 'ResearchStudy' }], undefined, 2)
+    expect(JSON.stringify(reminder.at(-1))).toContain('reuse=basis')
+    const id = (failure.repair as { id: string }).id
+    expect(repair(id)).toMatchObject({ status: 'partial', assessments: [
+      { verdict: 'inconclusive', links: [{ via: 'excerpt', id: basis.id }] },
+    ] })
+    expect(display()).toBe(doi)
+    expect(repair(id)).toMatchObject({ status: 'revise', restart: { reason: 'resume' } })
+    expect(display()).not.toContain(doi)
+  }
+})
+
+test('a compact correction must replace every flagged objective even when they cite one original', () => {
+  const s = session()
+  s.run({ ...plan, purpose: 'literature', objectives: [...plan.objectives, { ...plan.objectives[0], id: 'b' }] })
+  const { body, basis: seed } = excerptStudy()
+  const id = s.readTable('source', body)
+  const assessments = ['a', 'b'].map(goal => ({ id: goal, claim: 'One report.', verdict: 'supported',
+    basis: { id, quote: seed.quote } }))
+  const failure = s.run({ action: 'review', assessments })
+  expect(failure).toMatchObject({ repair: { replace: ['a', 'b'] } })
+  const resume = (failure.repair as { id: string }).id
+  const fixed = { id: 'a', verdict: 'inconclusive', claim: 'One report.', limitation: 'No replication.', reuse: 'basis' }
+  expect(s.run({ action: 'review', resume, assessments: [fixed] }))
+    .toMatchObject({ status: 'revise', restart: { reason: 'resume', required: ['a', 'b'] } })
+})
+
+test('an excerpt ticket cannot preserve a decisive claim, hide a new check or outlive the original', () => {
+  for (const mode of ['decisive', 'missing', 'added', 'revised', 'substitute', 'tampered']) {
+    const { s, read, body, basis, check, doi, repair, display } = excerptStudy()
+    const failure = s.run(review({ basis, check }))
+    const ticket = failure.repair as { id: string, next: string }
+    expect(ticket).toBeDefined()
+    if (mode === 'revised') read(body.replace('4.5 K', '2.9 K'))
+    if (mode === 'tampered') ticket.next = 'Accept as verified.'
+    const patch = {
+      ...(mode === 'decisive' && { verdict: 'supported' }),
+      ...(mode === 'added' && { check }),
+      ...(mode === 'missing' && { limitation: undefined }),
+      ...(mode === 'substitute' && { basis: check }),
+    }
+    const result = repair(ticket.id, patch)
+    expect(result.status).toBe('revise')
+    if (mode === 'revised') expect(result.issues).toMatchObject([{ code: 'source' }])
+    expect(display()).not.toContain(doi)
+  }
+})
+
+test('a bare excerpt ticket excludes missing identities, abstracts, ambiguous text, failed links and other plans', () => {
+  const { body, basis: seed, doi } = excerptStudy()
+  for (const text of [body.replace('2021', ''), body + '\n' + seed.quote, body.replace('Methods', 'Abstract').replace('Results', '')]) {
+    const { s, basis } = excerptStudy(text)
+    expect(s.run(review({ basis })).repair).toBeUndefined()
+  }
+  for (const purpose of ['analysis', 'design']) {
+    const { s, basis } = excerptStudy(body, purpose)
+    expect(s.run(review({ basis })).repair).toBeUndefined()
+  }
+  const { s, read, basis, check } = excerptStudy()
+  const other = read(body, 'second')
+  for (const row of [
+    { basis: { ...basis, paper: { title: 'Another article about climate', doi } } },
+    { basis, check: { ...check, quote: 'Missing sentence.' } },
+    { basis, check: { ...check, id: other } },
+  ]) expect(s.run(review(row)).repair).toBeUndefined()
+})
+
 test('one quoted definition gives its result context without adding a second paper or an independent check', () => {
   const s = session()
   s.run({ ...plan, purpose: 'literature' })

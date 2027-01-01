@@ -20,6 +20,30 @@ export function retainableMeasurement(
   return flagged.length > 0 && flagged.every(issue => issue.code === 'dependent' && issue.link === undefined)
 }
 
+type QuotedLink = {
+  id: string, quote?: string, paper?: unknown, metric?: string, observation?: unknown, value?: number,
+  definition?: unknown, scopeQuote?: string,
+}
+
+function plainExcerpt(link: QuotedLink) {
+  return !!link.quote && receipt(link.id) && !link.paper && !link.observation && !link.definition &&
+    link.scopeQuote === undefined && link.metric === undefined && link.value === undefined
+}
+
+// Only the shape of the original comparison is shared with the timeline.
+// The native tool must also reopen the complete paper and verify its body.
+export function retainableExcerpt(
+  row: { id: string, verdict: string, papers?: unknown, basis?: QuotedLink, check?: QuotedLink },
+  issues: readonly { objective?: string, code?: string, link?: string }[],
+) {
+  if (row.papers || !row.basis || !plainExcerpt(row.basis) ||
+      (row.check && (row.check.id !== row.basis.id || !plainExcerpt(row.check))) ||
+      (row.verdict !== 'supported' && row.verdict !== 'refuted')) return false
+  const flagged = issues.filter(issue => issue.objective === row.id)
+  return flagged.length === 2 && flagged.every(issue => issue.link === undefined) &&
+    flagged.some(issue => issue.code === 'dependent') && flagged.some(issue => issue.code === 'identity')
+}
+
 export function qualifiedMeasurement(row: { verdict: string, check?: unknown, limitation?: string }) {
   return row.verdict === 'inconclusive' && !!row.limitation && !row.check
 }

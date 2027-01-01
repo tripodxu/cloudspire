@@ -826,6 +826,22 @@ function outputLocation(item: StudySource, sources: StudySources, link: Evidence
   return { ...run, definition: { status: 'located', line: line(program.text, snippet.start), endLine: line(program.text, snippet.end - 1) } }
 }
 
+// A plain excerpt is usable as a paper locator only when its printed header
+// and the original bytes yield the very same body passage. Never substitute
+// a guessed identity for an explicitly supplied one.
+export function locatePaperQuote(link: EvidenceLink, sources: StudySources) {
+  const source = sources.get(link.id)
+  if (!link.quote || !source?.complete || source.kind !== 'read') return
+  const seed = auditLink(link, sources)
+  if ('code' in seed || seed.start === undefined || seed.end === undefined) return
+  const identity = link.paper ?? excerptIdentity(source.text, seed.start)
+  if (!identity) return
+  const proof = link.paper ? seed : auditLink({ ...link, paper: identity }, sources)
+  if ('code' in proof || proof.paper !== 'located' || proof.section !== 'body' ||
+      proof.start !== seed.start || proof.end !== seed.end) return
+  return { identity, proof: { ...proof, start: seed.start, end: seed.end } }
+}
+
 export function auditLink(link: EvidenceLink, sources: StudySources): LinkResult {
   const finding = auditSingle(link, sources)
   if ('code' in finding || link.scopeQuote === undefined) return finding

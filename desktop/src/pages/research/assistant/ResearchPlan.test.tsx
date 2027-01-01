@@ -592,6 +592,30 @@ it('rejects foreign, incomplete, mismatched and unsupported verdicts without cre
   }
 })
 
+it('replays a single verified excerpt correction only as a limited literature finding', () => {
+  const id = 'a'.repeat(24), resume = 'c'.repeat(24)
+  const row = { id: 't', verdict: 'supported', claim: 'One method was described.' }
+  function status(purpose = 'literature', patch: object = {}, via = 'excerpt', other = id, link?: string) {
+    const start = pair('plan', { action: 'plan', purpose, objectives: [goal] },
+      { action: 'plan', status: 'planned', objectives: ['t'] })
+    const ticket = pair('reject', { action: 'review', assessments: [
+      { ...row, basis: { id, quote: 'First passage.' }, check: { id: other, quote: 'Second passage.' } },
+    ] }, { action: 'review', status: 'revise',
+      issues: [{ code: 'dependent', objective: 't' }, { code: 'identity', objective: 't', link }],
+      repair: { id: resume, keep: [], replace: ['t'], reuse: [{ id: 't', link: 'basis' }] } })
+    return studyPath([user, ...start, ...ticket, ...pair('retain', { action: 'review', resume,
+      assessments: [{ ...row, verdict: 'inconclusive', reuse: 'basis', limitation: 'Only one study.', ...patch }] },
+    { action: 'review', status: 'partial', blocked: 0, assessments: [{ id: 't', verdict: 'inconclusive',
+      links: [{ id, via, start: 130, end: 144, ...(via === 'paper' && { paper: 'located', section: 'body', line: 7, endLine: 7 }) }] }] })])?.review?.status
+  }
+  expect(status()).toBe('checked')
+  expect(status('analysis')).toBe('unverified')
+  expect(status('literature', { limitation: undefined })).toBe('unverified')
+  expect(status('literature', {}, 'paper')).toBe('unverified')
+  expect(status('literature', {}, 'excerpt', 'e'.repeat(24))).toBe('unverified')
+  expect(status('literature', {}, 'excerpt', id, 'basis')).toBe('unverified')
+})
+
 it('binds a retained paper to the failed side, current ticket and two located original bodies', () => {
   const first = { id: '1'.repeat(24), quote: 'Private first passage.', paper: { title: 'First study', doi: '10.0000/first' } }
   const second = { id: '2'.repeat(24), quote: 'Private second passage.', paper: { title: 'Second study', doi: '10.0000/second' } }
