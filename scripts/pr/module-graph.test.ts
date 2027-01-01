@@ -136,6 +136,11 @@ describe('this repository', () => {
   const graph = buildModuleGraph(process.cwd())
 
   test('links the cross-package couplings that prefix routing cannot see', () => {
+    // A release version reaches both the runtime and packaged sidecar.
+    const versionReaders = dependentsOf(['package.json'], graph)
+    for (const path of ['preload.ts', 'src/utils/userAgent.ts', 'desktop/sidecars/claude-sidecar.ts']) {
+      expect(versionReaders).toContain(path)
+    }
     // The About page reads the package author and project URL.
     expect(dependentsOf(['desktop/package.json'], graph))
       .toContain('desktop/src/pages/settings/AboutSettings.tsx')
