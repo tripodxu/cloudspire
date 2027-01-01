@@ -10,6 +10,7 @@ import { joinForecasts } from './forecastJoin.js'
 import { compareMeasurements, measurementConflict, measurementSpec, type MeasuredTable } from './measurements.js'
 import { forecastTableTiming, gridWindow, measurementKeyIssue } from './measurementKeys.js'
 import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME } from './receipts.js'
+import { locateReview } from './reviewLocations.js'
 import { programStep, resultCheck } from './fileStep.js'
 import { checkReportCitations } from './publications.js'
 import { sampleRows } from './rowReferences.js'
@@ -471,7 +472,7 @@ function restore(history: History, sources: StudySources, focus?: string) {
       ...(scope && { scope }),
       ...(input.action === 'series' && input.series.at && { observedColumn: input.series.value }),
       ...(linked && { forecasts: linked.forecasts }),
-      parentDigest: original.digest, sourceHash: original.sourceHash, artifact: original.artifact,
+      tableInputs: calculationReads(input), parentDigest: original.digest, sourceHash: original.sourceHash, artifact: original.artifact,
       fileKey: original.fileKey, objective: input.objective })
   }
   return state
@@ -1126,9 +1127,10 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
   if (input.action === 'stage') return stageSection(input, history, state.index)
   if (input.action === 'review') {
     const result = reviewStudy(input, state, history)
-    if (!screening.length) return { action, ...result }
-    return { action, ...result, screening,
-      coverageNote: 'Report which planned directions were searched after the plan and any gaps. Search hits are leads only. An empty result cannot rule out other findings.' }
+    const coverage = screening.length ? { screening,
+      coverageNote: 'Report which planned directions were searched after the plan and any gaps. Search hits are leads only. An empty result cannot rule out other findings.' } : {}
+    if (!('assessments' in result)) return { action, ...result, ...coverage }
+    return locateReview({ action, ...result, ...coverage }, sources)
   }
   const goal = state.plan.objectives.find(row => row.id === input.objective)
   if (!goal) return { action, ...revise('objective', 'Use the objective ID from plan.') }

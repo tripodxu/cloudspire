@@ -2525,6 +2525,31 @@ function separateForecasts(s: ReturnType<typeof session>, update: Partial<Record
   return { obs, model, base, input: { action: 'analyze', objective: 'a', source, columns, forecastSources, comparison: { left, right } } }
 }
 
+test('review locators bind all three reads to this turn without exporting commands, paths or rows', () => {
+  const s = session()
+  s.run(plan)
+  const { input, obs, model, base } = separateForecasts(s)
+  const score = s.run(input)
+  const audit = s.run(review({ verdict: 'inconclusive', limitation: 'Only one window.',
+    basis: { id: score.id, metric: 'paired.mae' } }))
+  expect(audit.status).toBe('partial')
+  const links = (audit.assessments as { links: { locations?: { role: string, anchor: string }[] }[] }[])[0]!.links
+  const roles = ['reference', 'estimate', 'baseline']
+  const calls = (s.rows as { type: string, message: { content: { name?: string, id?: string }[] } }[])
+    .flatMap(r => r.type === 'assistant' ? r.message.content : []).filter(r => r.name === 'Read')
+  expect(calls).toHaveLength(3)
+  const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+  expect(links[0]?.locations).toEqual([obs, model, base].map((source, i) => ({
+    role: roles[i], anchor: hash([hash(['research-anchor-v1', 'Read', calls[i]!.id]), hash(source)]).slice(0, 24),
+  })))
+  expect(JSON.stringify(audit)).not.toMatch(/\/data\/|\.csv|002,6|001,12|originalToolUseId/)
+  s.readTable('obs', obs.replace(',10,', ',13,'))
+  const stale = s.run(review({ verdict: 'inconclusive', limitation: 'Only one window.',
+    basis: { id: score.id, metric: 'paired.mae' } }))
+  expect(stale.status).toBe('revise')
+  expect(JSON.stringify(stale)).not.toContain('"locations"')
+})
+
 test('separate forecasts align by station and UTC with traceable rows, never by input order', () => {
   const s = session()
   s.run(plan)

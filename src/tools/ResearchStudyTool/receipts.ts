@@ -66,6 +66,8 @@ export type StudyReceipt = {
   /** Conservative path aliases for detecting shared inputs. Never authorize a read with these. */
   fileKey?: string
   argumentFiles?: string[]
+  /** Hash of this tool invocation for reopening visible receipts in the same human turn. */
+  displayKey?: string
   /** Local exact-match material only. Never serialize this field into tool output. */
   text: string
 }
@@ -465,6 +467,9 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
     const artifact = artifactKey(call.tool, call.input)
     const id = fingerprint([prompt, call.uuid, call.id, pair.uuid, result.requestDigest, digest, result.state]).slice(0, 24)
     const receipt: StudyReceipt = { id, index, tool: call.tool, ...result, digest, ...(artifact && { artifact }) }
+    if (receipt.state === 'ok' && (receipt.kind === 'read' || receipt.kind === 'command' || call.tool.startsWith('mcp__'))) {
+      receipt.displayKey = fingerprint(['research-anchor-v1', call.tool, call.id])
+    }
     if (artifact && (result.kind === 'read' || result.kind === 'write') && typeof call.input.file_path === 'string') {
       receipt.fileKey = dependencyKey(call.input.file_path)
       const revision = revisionKey(call.input.file_path, receipt.fileKey)
