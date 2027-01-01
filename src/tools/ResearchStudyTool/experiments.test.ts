@@ -298,6 +298,37 @@ test.each(['missing', 'cleared', 'metadata mismatch', 'erased reason'])(
   },
 )
 
+test.each(['live', 'replayed'])('dropping reproduce cannot relabel an unfinished control as a raw run (%s)', mode => {
+  const s = seriesStudy('change.delta')
+  const first = s.series('/data/a.csv', 0, [4, 5, 7], change(0, 1))
+  const bare = { action: 'trial', objective: 'a', source: first.program.id, step: 'control' }
+  // Preserve an otherwise valid native registration for replay from an older client.
+  const native = s.run(bare)
+  expect(native.status).toBe('recorded')
+  s.rows.splice(-2)
+  expect(s.run(first.trial()).status).toBe('recorded')
+  s.rows.pop()
+  if (mode === 'live') {
+    expect(s.run(bare)).toMatchObject({ status: 'revise', issues: [{ code: 'execution' }] })
+  } else {
+    s.record('ResearchStudy', bare, JSON.stringify(native), native)
+  }
+  const next = s.series('/data/b.csv', 3, [3, 8, 11], change(3, 4))
+  expect(s.review(first.program, next.link).status).toBe('revise')
+  expect(s.run(first.trial()).status).toBe('recorded')
+  expect(s.review(first.program, next.link).status).toBe('reviewed')
+})
+
+test('a rejected later target cannot withdraw an already recorded native control', () => {
+  const s = seriesStudy('change.delta')
+  const first = s.series('/data/a.csv', 0, [4, 5, 7], change(0, 1))
+  const bare = { action: 'trial', objective: 'a', source: first.program.id, step: 'control' }
+  expect(s.run(bare).status).toBe('recorded')
+  expect(s.run(first.trial()).status).toBe('revise')
+  const next = s.series('/data/b.csv', 3, [3, 8, 11], change(3, 4))
+  expect(s.review(first.program, next.link).status).toBe('reviewed')
+})
+
 test('a changed threshold on the same sample can be a sensitivity check', () => {
   const s = seriesStudy('threshold.matches')
   const criterion = (value: number) => ({ threshold: { op: 'gt', value } })

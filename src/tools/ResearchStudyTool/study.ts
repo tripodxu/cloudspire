@@ -336,6 +336,17 @@ function bindSeries(input: TimelineInput, state: State, original: StudySource, i
   return { text: original.text, series: input.series, bound: false, clocks, anchors, sourceRows }
 }
 
+function registerTrial(state: State, input: z.infer<typeof trial>, history: History, started = Infinity) {
+  const result = recordTrial(state, input, started, started === Infinity ? undefined : history.receipts)
+  // Check the resolved trial so a repair may still inherit its parent's target.
+  // A later request cannot alter a registration already verified on replay.
+  if (result.status === 'recorded' && !result.trial.reproduce && history.trialRequests?.some(row =>
+    row.hasTarget && row.source === input.source && row.started > state.index && row.started <= started)) {
+    return revise('execution', 'This command was submitted for reproduction. Restore the calculation ID and metric in reproduce or use a new run.', input.objective)
+  }
+  return result
+}
+
 // Reconstruct exclusively from successful tool pairs in the current turn.
 // A user-supplied JSON report or a model-authored string cannot restore state.
 function restore(history: History, sources: StudySources, focus?: string) {
@@ -357,7 +368,7 @@ function restore(history: History, sources: StudySources, focus?: string) {
     if (!state) continue
     if (input.action === 'trial' && output.status === 'recorded' && output.trial && !state.trials.has(input.source) &&
         state.plan.objectives.some(row => row.id === input.objective)) {
-      const result = recordTrial(state, input, entry.started, history.receipts)
+      const result = registerTrial(state, input, history, entry.started)
       if (result.status === 'recorded' && fingerprint(result.trial) === fingerprint(output.trial)) {
         state.trials.set(input.source, { entry: result.trial, index: entry.index })
         state.rejectedReproductions.delete(input.source)
@@ -1135,7 +1146,7 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     }
     return { action, objectives: ids, ...compareMeasurements(input.comparison) }
   }
-  if (input.action === 'trial') return { action, ...recordTrial(state, input) }
+  if (input.action === 'trial') return { action, ...registerTrial(state, input, history) }
   const result = input.action === 'series' ? calculateSeries(input, state) : calculate(input, state)
   if (result.status !== 'computed') return { action, ...result }
   const options = basisOptions(result, goal)

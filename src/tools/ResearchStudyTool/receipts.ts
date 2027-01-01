@@ -88,7 +88,7 @@ type StudyHistory = {
   /** Failed review starts, including gaps before later checkpoints. No request or error text. */
   reviewFailures?: number[]
   /** A registration request can withhold a command from review, never verify it. */
-  trialRequests?: { source: string, started: number }[]
+  trialRequests?: { source: string, started: number, hasTarget: boolean }[]
   /** Only the repair currently in flight may use its own outstanding ticket. */
   pendingRepair?: string
   checkpoints: { input: unknown, result: unknown, started: number, index: number }[]
@@ -390,7 +390,7 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
         } else if (block.input.action === 'trial' && typeof block.input.source === 'string' && block.input.source.length === 24) {
           history.trialRequests ??= []
           if (history.trialRequests.length >= maxCalls) return { ...history, truncated: true }
-          history.trialRequests.push({ source: block.input.source, started: index })
+          history.trialRequests.push({ source: block.input.source, started: index, hasTarget: record(block.input.reproduce) })
         }
       }
       if (typeof id !== 'string' || !id.trim() || id.length > 512) continue
