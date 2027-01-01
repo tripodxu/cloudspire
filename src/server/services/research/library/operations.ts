@@ -6,6 +6,7 @@ import { researchIdSchema as id } from '../../../../shared/research.js'
 import { type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/input.js'
 import { importRecords, importPaper, importSchema, type PdfImport } from './ingest.js'
 import { type PaperAccess, addNote, discoverPapers, paperRun, selected, selectedCatalog, visibleNotes, readSection, resolveWithAnchor } from './reading.js'
+import { figureEvidence } from './figures.js'
 import { fingerprint } from './model.js'
 import { type PaperHost } from './host.js'
 import { comparePapers, paperReferences, relatedPapers } from './relationships.js'
@@ -30,6 +31,8 @@ export async function executePaperTool(op: PaperAccess, input: PaperToolRequest)
     }
     case 'discover':
       return discoverPapers(op, input)
+    case 'figures':
+      return figureEvidence(op, input)
     case 'resolve': {
       const result = await resolveWithAnchor(op, input.ref)
       if (result.status !== 'verified') return result

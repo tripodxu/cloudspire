@@ -31,6 +31,11 @@ const reads = [
     queries: z.array(researchQuerySchema.shape.query).min(1).max(4)
       .describe('Short literal phrases, including synonyms, methods or counterexamples. Results refer to these by 1-based position.'),
   }),
+  z.strictObject({
+    action: z.literal('figures'), sourceIds: sources, cursor: id.optional(), limit,
+    queries: z.array(researchQuerySchema.shape.query).min(1).max(4).optional()
+      .describe('Literal caption, row or referring text phrases, or a label such as Fig. 2a. Omit to browse.'),
+  }),
   z.strictObject({ action: z.literal('resolve'), ref: paperRef }),
   z.strictObject({
     action: z.literal('read'),

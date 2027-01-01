@@ -398,7 +398,7 @@ export async function catalog(op: Operation, f: CatalogFilter) {
 
 // The bridge limits bytes, not characters. Keep complete records and reserve
 // space for the JSON envelope including the continuation and revision.
-function resultPage<T>(bytes = PAPER_TOOL_RESULT_BYTES, allowLargeItem = false) {
+export function resultPage<T>(bytes = PAPER_TOOL_RESULT_BYTES, allowLargeItem = false) {
   const items: T[] = []
   let remaining = bytes - 1024
   return {
@@ -480,7 +480,7 @@ export function details(op: Operation, id: string) {
 
 // Report the weakest OCR word touched by this excerpt only. A Tesseract
 // score is not a calibrated probability or a claim about the whole page.
-function recognitionScore(unit: PaperUnit, ref: EvidenceRef) {
+export function recognitionScore(unit: PaperUnit, ref: EvidenceRef) {
   if (unit.method !== 'ocr') return {}
   let lowest = Infinity
   for (const box of unit.boxes) {

@@ -1,0 +1,254 @@
+import { createEvidenceRef } from '../../../../services/research/evidence.js'
+import { PAPER_TOOL_RESULT_BYTES, type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/input.js'
+import { ApiError } from '../../../middleware/errorHandler.js'
+import { printedRows, printedUnit, textBounds, type Span, type TableRow } from './figureTables.js'
+import { fingerprint } from './model.js'
+import type { PaperUnit } from './pdf.js'
+import { type PaperAccess, recognitionScore, resultPage, selected } from './reading.js'
+import { originalBytes } from './source.js'
+import { fullTextProjection, originalRange, searchableText } from './textMatch.js'
+
+const excerptChars = 1536
+type Request = Extract<PaperToolRequest, { action: 'figures' }>
+type Label = { kind: 'figure' | 'table'; number: string; panel?: string; start: number; end: number }
+type Located = { unit: PaperUnit; label: Label; panelText?: Span; shared?: string }
+type Candidate = Located & {
+  sourceId: string; revision: string; workId: string; mentions: PaperUnit[]
+  queries: number[]; row?: TableRow; reason?: string; truncated: boolean; continuations: Span[]
+}
+
+function labels(text: string) {
+  const pattern = /(\b(?:fig(?:ure)?\.?|table)|图|表)\s{0,12}([a-z]?[0-9０-９]{1,6}(?:\.\d{1,5}){0,3}|[IVXLCDM]{1,10})(?:[（(]([a-z])[)）]|([a-z]))?(?![a-z0-9０-９])/giu
+  const result: Label[] = []
+  for (const match of text.matchAll(pattern)) {
+    const kind = /^(?:表|table)$/iu.test(match[1]!) ? 'table' : 'figure'
+    const number = match[2]!.normalize('NFKC').toUpperCase()
+    const panel = (match[3] ?? match[4])?.toLowerCase()
+    result.push({ kind, number, ...(panel && { panel }), start: match.index, end: match.index + match[0].length })
+    if (result.length > 1) break
+  }
+  return result
+}
+
+// Keep an unbroken caption as the authoritative context. A numbered panel
+// gets its own searchable span only for a clear sequence of marked clauses.
+function panels(unit: PaperUnit, label: Label): Located[] {
+  const full = [{ unit, label }]
+  if (label.kind !== 'figure' || label.panel || unit.text.length > excerptChars) return full
+  const marks = [...unit.text.matchAll(/\(([a-z])\)|（([a-z])）/giu)]
+  if (marks.length < 2 || marks.length > 26) return full
+  const parts: Located[] = []
+  const shared = unit.text.slice(0, marks[0]!.index)
+  for (const [index, mark] of marks.entries()) {
+    const panel = (mark[1] ?? mark[2])!.toLowerCase()
+    const start = mark.index
+    const text = unit.text.slice(start, marks[index + 1]?.index).trimEnd()
+    if (panel !== String.fromCharCode(97 + index) || !/[\p{L}\d]/u.test(text.slice(mark[0].length)) ||
+        !/[\s.。:：;；\p{Script=Han}]/u.test(unit.text[start - 1] ?? '')) return full
+    parts.push({ unit, label: { ...label, panel }, panelText: { unit, start, end: start + text.length }, shared })
+  }
+  return parts
+}
+
+function key(label: Label) {
+  return [label.kind, label.number, label.panel ?? ''].join('.')
+}
+
+function phrase(value: string) {
+  const [label] = labels(value)
+  return label?.start === 0 && label.end === value.length ? label : fullTextProjection(value)
+}
+
+function matches(query: ReturnType<typeof phrase>, label: Label, text: string) {
+  return typeof query === 'string' ? !!query && text.includes(query)
+    : query.kind === label.kind && query.number === label.number && (!query.panel || query.panel === label.panel)
+}
+
+function candidates(
+  units: PaperUnit[], source: Pick<Candidate, 'sourceId' | 'revision' | 'workId'>,
+  phrases: ReturnType<typeof phrase>[], failed: Set<number>,
+) {
+  const captions: Array<Located & { rows: TableRow[]; reason?: string }> = []
+  const counts = new Map<string, number>()
+  const context = new Map<string, PaperUnit[]>()
+  for (const [index, unit] of units.entries()) {
+    if (unit.section === 'references') continue
+    const found = labels(unit.text)
+    const label = found[0]
+    if (!label) continue
+    const id = key(label)
+    const rest = unit.text.slice(label.end).trimStart()
+    // A sentence beginning "Figure 2 shows ..." is still prose.
+    const starts = !unit.text.slice(0, label.start).trim()
+    if (/^(?:[-–—,、]|and\b|和|与)\s*(?:\d|[a-z]\b)/iu.test(rest)) continue
+    const explicit = starts && /^[.:：。|—–-]/u.test(rest)
+    const rows = starts && label.kind === 'table' && !failed.has(unit.page) ? printedRows(units, index) : []
+    if (explicit || rows.length || starts && !/^(?:shows?|illustrates?|presents?|compares?|indicates?|reports?|summari[sz]es?)\b|^(?:中|所示|显示|表明|说明|给出)/iu.test(rest)) {
+      const reason = unit.method !== 'text' ? 'ocr' : failed.has(unit.page) ? 'partial-page'
+        : !explicit && !rows.length ? 'uncertain-label'
+        : label.kind === 'table' && !rows.length ? 'uncertain-layout' : undefined
+      for (const located of panels(unit, label)) {
+        captions.push({ ...located, rows, reason })
+        const target = key(located.label)
+        counts.set(target, (counts.get(target) ?? 0) + 1)
+      }
+    } else if (found.length === 1 && !failed.has(unit.page)) {
+      const refs = context.get(id) ?? []
+      refs.push(unit)
+      context.set(id, refs)
+    }
+  }
+
+  const items: Candidate[] = []
+  for (const { unit, label, panelText, shared, rows, reason } of captions) {
+    const id = key(label)
+    // No positional joins to neighboring prose. Require one explicit
+    // reference and one target in this exact revision, including the panel.
+    const near = counts.get(id) === 1 && reason !== 'uncertain-label'
+      ? (context.get(id) ?? []).filter(other => Math.abs(unit.page - other.page) <= 1) : []
+    const scored = near.map(other => {
+      const view = searchableText(other.text)
+      const terms = phrases.filter(term => typeof term === 'string' && term && view.includes(term))
+      return { other, score: terms.length }
+    }).sort((a, b) => b.score - a.score || Math.abs(unit.page - a.other.page) - Math.abs(unit.page - b.other.page))
+    const mentions = scored.slice(0, 2).map(m => m.other)
+    const long = [unit, ...mentions].filter(u => u.text.length > excerptChars)
+    const truncated = near.length > mentions.length || !!long.length
+    const description = panelText ? shared + '\n' + unit.text.slice(panelText.start, panelText.end) : unit.text
+    const caption = [description, ...mentions.map(m => m.text)].map(searchableText).join('\n')
+    const continuations: Span[] = []
+    // Keep a literal anchor even when a matching clause or the printed
+    // cross-reference falls beyond the bounded excerpt.
+    for (const part of long) {
+      const [ref] = labels(part.text)
+      if (ref && ref.end > excerptChars) continuations.push({ unit: part, start: ref.start, end: ref.end })
+      for (const term of phrases) {
+        if (typeof term !== 'string') continue
+        const range = originalRange(part.text, term, excerptChars)
+        if (range && range[1] > excerptChars) continuations.push({ unit: part, start: range[0], end: range[1] })
+      }
+    }
+    const common = phrases.map(term => matches(term, label, caption))
+    for (const row of rows.length ? rows : [undefined]) {
+      const cells = row && phrases.length ? [...row.headings, ...row.values].map(c => searchableText(c.text)).join('\n') : ''
+      const queries = phrases.flatMap((query, i) => common[i] || matches(query, label, cells) ? [i + 1] : [])
+      if (phrases.length && !queries.length) continue
+      items.push({ ...source, unit, label, panelText, mentions, row, queries, truncated, continuations,
+        reason: reason ?? (counts.get(id)! > 1 ? 'duplicate-label' : undefined) })
+    }
+  }
+  return items
+}
+
+function present(scopeId: string, candidate: Candidate) {
+  const { unit, label, sourceId, revision, workId, mentions, row, queries, truncated } = candidate
+  function anchor({ unit, start, end }: Span) {
+    const { unitId, page, paragraph, pageWidth, pageHeight, method, text } = unit
+    const ref = createEvidenceRef({ kind: 'paper', scopeId, sourceId, revision, unitId, text }, start, end)
+    return { ref, quote: text.slice(start, end), page, paragraph, method, ...recognitionScore(unit, ref),
+      pageWidth, pageHeight, bounds: textBounds({ unit, start, end }) }
+  }
+  function excerpt(unit: PaperUnit) {
+    let end = Math.min(unit.text.length, excerptChars)
+    if (/[\uDC00-\uDFFF]/u.test(unit.text[end] ?? '')) end--
+    return anchor({ unit, start: 0, end })
+  }
+  const columns = row?.headings.map((heading, i) => {
+    const value = row.values[i]!
+    const { unitStatus, unit } = printedUnit(heading, value)
+    return { heading: anchor(heading), value: anchor(value), unitStatus, ...(unit && { unit: anchor(unit) }) }
+  })
+  const reason = candidate.reason ?? (columns?.some(c => c.unitStatus === 'ambiguous') ? 'ambiguous-unit'
+    : mentions.some(m => m.method !== 'text') ? 'ocr-context' : truncated ? 'truncated' : undefined)
+  return {
+    workId, kind: label.kind, number: label.number, panel: label.panel, queries,
+    evidence: reason ? 'review' : columns ? 'printed-row' : 'caption-only', reason,
+    label: anchor({ unit, start: label.start, end: label.end }), caption: excerpt(unit),
+    ...(candidate.panelText && { panelText: anchor(candidate.panelText) }),
+    mentions: mentions.map(excerpt), ...(columns && { columns }), truncated,
+    ...(candidate.continuations.length && { continuations: candidate.continuations.map(anchor) }),
+  }
+}
+
+// Page four attachments at a time. Within a page, alternate independent
+// works before spending the rest of the response on additional rows.
+export async function figureEvidence(op: PaperAccess, input: Request) {
+  const ids = [...new Set(input.sourceIds)]
+  const stamp = op.store.readStamp()
+  const check = () => {
+    op.check()
+    if (stamp !== op.store.readStamp()) throw ApiError.conflict('Library changed')
+  }
+  const records = ids.map(sourceId => ({ ...selected(op, sourceId), sourceId }))
+  const binding = JSON.stringify([op.store.scopeId, op.grantId, input.queries,
+    records.map(r => [r.sourceId, r.paper.revision, r.attachment?.revision])])
+  const token = (index: number, offset: number, availability: string) => {
+    const position = [index, offset, availability].join('.')
+    return position + '.' + fingerprint(binding + ':' + position)
+  }
+  const [start = '0', row = '0', snapshot = ''] = input.cursor?.split('.') ?? []
+  const index = Number(start)
+  const offset = Number(row)
+  if (![index, offset].every(n => Number.isSafeInteger(n) && n >= 0) || index >= ids.length ||
+      index % 4 || input.cursor && input.cursor !== token(index, offset, snapshot)) {
+    throw ApiError.conflict('Figure page changed')
+  }
+  const coverage: { sourceId: string; matched: number; status: string; failedPages?: number[]; failedPageCount?: number }[] = []
+  const phrases = (input.queries ?? []).map(phrase)
+  const works = new Map<string, Candidate[]>()
+  for (const { paper, attachment, sourceId } of records.slice(index, index + 4)) {
+    const report: typeof coverage[number] = { sourceId, matched: 0, status: 'metadata-only' }
+    coverage.push(report)
+    if (!attachment) continue
+    const source = op.store.source(sourceId)
+    const verified = source && !!await originalBytes(op.store, source, op.external, op.signal).catch(() => null)
+    check()
+    selected(op, sourceId)
+    if (!verified) { report.status = 'unavailable'; continue }
+    report.status = attachment.quality === 'text' && !attachment.failedPages.length && attachment.count ? 'text' : 'partial'
+    if (attachment.failedPages.length) {
+      report.failedPageCount = attachment.failedPages.length
+      report.failedPages = attachment.failedPages.slice(0, 16)
+    }
+    // Read only the existing text index. Let cancellation and grant changes
+    // through between batches without holding a SQLite reader or PDF bytes.
+    const units: PaperUnit[] = []
+    for (let start = 0; start < attachment.count; start += 512) {
+      if (start) {
+        await new Promise<void>(resolve => setImmediate(resolve))
+        check()
+      }
+      const batch = op.store.units(sourceId, start, 512)
+      units.push(...batch)
+      if (batch.length < 512) break
+    }
+    if (units.length !== attachment.count) { report.status = 'unavailable'; continue }
+    const { workId } = paper
+    const items = candidates(units, { sourceId, revision: attachment.revision, workId }, phrases, new Set(attachment.failedPages))
+    report.matched = items.length
+    const group = works.get(workId) ?? []
+    for (const item of items) group.push(item)
+    works.set(workId, group)
+  }
+  check()
+  for (const id of ids) selected(op, id)
+  const availability = fingerprint(JSON.stringify(coverage))
+  const ranked = [...works.values()].flatMap(group =>
+    group.sort((a, b) => b.queries.length - a.queries.length).map((item, round) => ({ item, round })))
+    .sort((a, b) => a.round - b.round || b.item.queries.length - a.item.queries.length)
+  if (offset && (offset >= ranked.length || snapshot !== availability)) {
+    throw ApiError.conflict('Figure page changed')
+  }
+  const page = resultPage<ReturnType<typeof present>>(PAPER_TOOL_RESULT_BYTES - 4096)
+  for (const { item } of ranked.slice(offset, offset + (input.limit ?? 6))) {
+    if (!page.append(present(op.store.scopeId, item))) break
+  }
+  const next = offset + page.items.length
+  const nextCursor = next < ranked.length ? token(index, next, availability)
+    : index + 4 < ids.length ? token(index + 4, 0, '') : undefined
+  return {
+    figures: page.items, coverage, imageRead: false, rawDataRead: false,
+    incomplete: !!nextCursor || coverage.some(item => item.status !== 'text') || page.items.some(item => item.evidence === 'review'),
+    ...(nextCursor && { nextCursor }),
+  }
+}

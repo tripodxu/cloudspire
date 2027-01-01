@@ -139,6 +139,7 @@ test('only host inputs accept requestId and no action can select a library, file
   const samples: PaperToolInput[] = [
     { action: 'catalog' }, { action: 'search', query: '证据', sourceIds: ['s'], limit: 5 },
     { action: 'discover', queries: ['证据', 'replication'], sourceIds: ['s', 't'], limit: 2 },
+    { action: 'figures', sourceIds: ['s', 't'], queries: ['panel', '图 2a'], cursor: '0.2.bound' },
     { action: 'resolve', ref }, { action: 'read', sourceId: 's', page: 1 },
     { action: 'compare', sourceIds: ['s', 't'] }, { action: 'references', sourceIds: ['s'], cursor: '0.4.81.abc' },
     { action: 'related', sourceIds: ['s'] }, { action: 'notes', id: 'e' },
@@ -163,6 +164,8 @@ test('only host inputs accept requestId and no action can select a library, file
     { action: 'discover', sourceIds: [], queries: ['one'] },
     { action: 'discover', sourceIds: ['s'], queries: ['one', 'two', 'three', 'four', 'five'] },
     { action: 'discover', sourceIds: ['s'], queries: ['one'], network: true },
+    { action: 'figures', sourceIds: [], queries: ['one'] }, { action: 'figures', sourceIds: ['s'], image: true },
+    { action: 'figures', sourceIds: ['s'], cursor: '../path' }, { action: 'figures', sourceIds: ['s'], queries: [] },
     { action: 'references', sourceIds: ['s'], cursor: '../path' },
     { action: 'resolve', ref: { ...ref, kind: 'github' } }, { ...note, links: [] },
     { action: 'resolve', ref: { ...ref, end: ref.start } },

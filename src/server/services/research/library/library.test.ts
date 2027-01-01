@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { resolveResearchSelection } from '../../../../shared/research.js'
-import { paperToolRequestSchema } from '../../../../tools/ResearchLibraryTool/input.js'
+import { PAPER_TOOL_RESULT_BYTES, paperToolRequestSchema } from '../../../../tools/ResearchLibraryTool/input.js'
 import { backupLibrary, restoreLibrary } from './backup.js'
 import { exportPaperBibliography, parseBibliography } from './bibliography.js'
 import { editPaper, editSchema, enrichPaper, revokeAttachment } from './edits.js'
@@ -235,7 +235,7 @@ test('discovery finds a rare contrary result behind repeated hits, balances work
   const ids = l.pick(a, b, metadata)
   const literal = await paperRun(l.op).search('papers', 'paper', { sourceIds: ids.slice(0, 2), query: 'rainfall', limit: 2 })
   if (literal.status !== 'ok') throw Error('Expected literal matches')
-  expect(literal.page.refs.map(r => r.sourceId)).toEqual([ids[0], ids[0]])
+  expect(literal.page.refs.map(r => r.sourceId)).toEqual([ids[0]!, ids[0]!])
   const input = paperToolRequestSchema.parse({
     action: 'discover', queries: ['rainfall', '冷站', 'nothing similar'], sourceIds: ids, limit: 2,
   })
@@ -301,6 +301,228 @@ test('discovery pages the authorized sources and never inflates coverage from al
   const last = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...input, offset: first.next }))
   expect(last).toMatchObject({ hits: [{ workId: c.workId }] })
   expect(last).not.toHaveProperty('next')
+})
+
+test('figures balance works, resolve signed cells and units in both PDF layouts, and resume without skipping rows', async () => {
+  using l = library()
+  const table = ['Table 2. Daily anomalies', 'Station\tRain [mm/day]', 'North\t−2.3', 'South\t+4.5']
+  const a = await l.add('first', '10.1234/first', createSyntheticPdf([table]))
+  const b = await l.add('second', '10.1234/second', createSyntheticPdf([['摘要'], ['表 2：逐日距平', '站点\tRain (mm/day)', '冷站\t−0.9']]))
+  const reparsed = await reparsePaper(l.op, {
+    requestId: 'layout', sourceId: b.attachments[0]!.sourceId, options: { layout: true, ocr: false }, expectedRevision: b.revision,
+  })
+  const meta = await l.add('meta', '10.1234/metadata')
+  const sourceIds = l.pick(a, l.store.require(b.id, reparsed.revision), meta)
+  const request = { action: 'figures', sourceIds, queries: ['rain'], limit: 2 }
+  const first = await executePaperTool(l.op, paperToolRequestSchema.parse(request))
+  if (!('figures' in first)) throw Error('Expected figure results')
+  expect(first).toMatchObject({
+    imageRead: false, rawDataRead: false, incomplete: true,
+    coverage: [{ matched: 2 }, { matched: 1 }, { status: 'metadata-only', matched: 0 }],
+    figures: [
+      { kind: 'table', number: '2', evidence: 'printed-row', workId: a.workId, columns: [
+        { heading: { quote: 'Station' }, value: { quote: 'North' } },
+        { heading: { quote: 'Rain [mm/day]' }, value: { quote: '−2.3' }, unit: { quote: 'mm/day' } },
+      ] },
+      { workId: b.workId, caption: { quote: '表 2：逐日距平', page: 2 }, columns: [
+        { value: { quote: '冷站' } }, { value: { quote: '−0.9' }, unit: { quote: 'mm/day' } },
+      ] },
+    ],
+  })
+  for (const item of first.figures) {
+    for (const anchor of [item.label, item.caption, ...item.columns!.flatMap(c => [c.heading, c.value, c.unit])]) {
+      if (!anchor) continue
+      const resolved = await resolveWithAnchor(l.op, anchor.ref)
+      expect(resolved).toMatchObject({ status: 'verified', quote: anchor.quote, anchor: { page: anchor.page, paragraph: anchor.paragraph } })
+      if (resolved.status !== 'verified') throw Error('Missing anchor')
+      expect(anchor.bounds?.x).toBe(resolved.anchor.boxes[0]!.x)
+    }
+  }
+  expect(first.nextCursor).toBeTruthy()
+  const follow = { ...request, cursor: first.nextCursor }
+  expect(await executePaperTool(l.op, paperToolRequestSchema.parse(follow))).toMatchObject({
+    figures: [{ columns: [{ value: { quote: 'South' } }, { value: { quote: '+4.5' } }] }],
+  })
+  await expect(executePaperTool(l.op, paperToolRequestSchema.parse({ ...follow, queries: ['north'] }))).rejects.toThrow('changed')
+  l.pick(a)
+  await expect(executePaperTool(l.op, paperToolRequestSchema.parse(follow))).rejects.toThrow('unavailable')
+})
+
+test('figures attach only unambiguous, adjacent references to the correct panel and preserve inverse legends', async () => {
+  using l = library()
+  const a = await l.add('study', '10.1234/study', createSyntheticPdf([
+    ['Distant: see Figure 2a.'],
+    ['As shown in Figure 2a, dark denotes a decrease.', 'Separate effect in Fig. 2b.', 'See Fig. 20a for more.'],
+    ['Fig. 2(a): Dark means reduced flux, light means increased flux.', 'Fig. 2(b): Dark means increased flux.'],
+    ['Confounded results in Fig. 2a and Fig. 2b.', 'References', 'External citation of Fig. 2a.'],
+  ]))
+  const sourceIds = l.pick(a)
+  const lookup = (query: string) => executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds, queries: [query] }))
+  const result = await lookup('decrease')
+  if (!('figures' in result)) throw Error('Expected figure results')
+  expect(result).toMatchObject({
+    imageRead: false, rawDataRead: false, figures: [{
+      evidence: 'caption-only', kind: 'figure', number: '2', panel: 'a', label: { quote: 'Fig. 2(a)' },
+      caption: { page: 3, quote: 'Fig. 2(a): Dark means reduced flux, light means increased flux.' },
+      mentions: [{ quote: 'As shown in Figure 2a, dark denotes a decrease.', page: 2 }],
+    }],
+  })
+  const mention = result.figures[0]!.mentions[0]!
+  expect(await resolveWithAnchor(l.op, mention.ref)).toMatchObject({ status: 'verified', quote: mention.quote })
+  expect(await lookup('图 2a')).toMatchObject({ figures: [{ panel: 'a' }] })
+  for (const query of ['Distant', 'Confounded', 'External citation', 'Fig. 20a']) expect(await lookup(query)).toMatchObject({ figures: [] })
+})
+
+test('figures withhold guessed units, ambiguous rows and unverified originals', async () => {
+  using l = library()
+  const a = await l.add('units', '10.1234/units', createSyntheticPdf([
+    ['Table 1. Two scales', 'Site\tRate [mm]', 'North\t33%'],
+    ['Table 2. Nested header', 'Type\tModel', 'Site\tRate (K)', 'North\t4'],
+    ['Table 3. No cell boundaries', 'Area Rate (hPa)', 'North 18'],
+  ]))
+  const input = paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(a) })
+  const result = await executePaperTool(l.op, input)
+  if (!('figures' in result)) throw Error('Expected table results')
+  expect(result).toMatchObject({
+    incomplete: true, figures: [
+      { evidence: 'review', reason: 'ambiguous-unit', columns: [{}, { unitStatus: 'ambiguous', value: { quote: '33%' } }] },
+      { evidence: 'review', reason: 'uncertain-layout' }, { evidence: 'review', reason: 'uncertain-layout' },
+    ],
+  })
+  expect(result.figures[0]!.columns![1]).not.toHaveProperty('unit')
+  for (const item of result.figures.slice(1)) expect(item).not.toHaveProperty('columns')
+  const missing = spyOn(l.store, 'managed').mockReturnValueOnce(undefined)
+  try {
+    expect(await executePaperTool(l.op, input)).toMatchObject({ incomplete: true, figures: [], coverage: [{ status: 'unavailable' }] })
+  } finally { missing.mockRestore() }
+})
+
+test('figures locate explicit subcaptions within one caption and never join a range or unlabeled neighboring paragraph', async () => {
+  using l = library()
+  const a = await l.add('shared', '10.1234/shared', createSyntheticPdf([
+    ['Contrast in Fig. S3a.', 'Combined effect in Fig. S3a–b.', 'Unrelated local maximum.'],
+    ['Figure S3: Panel comparison. (a) Dark denotes loss. (b) Dark denotes gain.'],
+    ['图 4：两种坐标（a）蓝色代表减少。（b）蓝色代表增加。'],
+  ]))
+  const sourceIds = l.pick(a)
+  const query = (term: string) => executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds, queries: [term] }))
+  const result = await query('Fig S3a')
+  if (!('figures' in result)) throw Error('Expected panel evidence')
+  expect(result).toMatchObject({ figures: [{
+    number: 'S3', panel: 'a', panelText: { quote: '(a) Dark denotes loss.' },
+    mentions: [{ quote: 'Contrast in Fig. S3a.' }],
+  }] })
+  const panel = result.figures[0]!.panelText!
+  expect(await resolveWithAnchor(l.op, panel.ref)).toMatchObject({ status: 'verified', quote: panel.quote, anchor: { page: 2 } })
+  expect(await query('gain')).toMatchObject({ figures: [{ panel: 'b', panelText: { quote: '(b) Dark denotes gain.' } }] })
+  expect(await query('增加')).toMatchObject({ figures: [{ panel: 'b', panelText: { quote: '（b）蓝色代表增加。' } }] })
+  for (const term of ['Combined', 'Unrelated']) expect(await query(term)).toMatchObject({ figures: [] })
+})
+
+test('figures expose OCR uncertainty without cells, report skipped pages and repeat authorization after reading an external file', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([['Table 1. Scan', 'Site\tAnomaly [K]', 'X\t0.34'], []])
+  const parsed = await pdf.parsePaperPdf(bytes, {}, l.op.signal)
+  const ocr = spyOn(pdf, 'parsePaperPdf').mockResolvedValueOnce({
+    ...parsed, units: parsed.units.map(unit => ({ ...unit, method: 'ocr', boxes: unit.boxes.map(b => ({ ...b, confidence: 47 })) })),
+  })
+  l.op.external = async () => bytes
+  try {
+    const result = await importPaper(l.op, importSchema.parse({
+      requestId: 'scan', pdf: { storage: 'external', relative: 'local/hidden.pdf' }, options: { ocr: true },
+    }))
+    const scan = l.store.require(result.items[0]!.id)
+    const input = paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(scan) })
+    const page = await executePaperTool(l.op, input)
+    expect(page).toMatchObject({
+      incomplete: true, coverage: [{ status: 'partial', failedPages: [2] }],
+      figures: [{ reason: 'ocr', evidence: 'review', caption: { method: 'ocr', minOcrConfidence: 47 } }],
+    })
+    expect(JSON.stringify(page)).not.toMatch(/0\.34|hidden\.pdf|columns/u)
+    l.op.external = async () => { l.pick(); return bytes }
+    await expect(executePaperTool(l.op, input)).rejects.toThrow('unavailable')
+    l.pick(scan)
+    l.op.external = async () => { l.controller.abort(); return bytes }
+    await expect(executePaperTool(l.op, input)).rejects.toThrow()
+  } finally { ocr.mockRestore() }
+})
+
+test('figures page through an empty source window and flag ambiguous labels and unsupported scales', async () => {
+  using l = library()
+  const metadata = []
+  for (let i = 0; i < 4; i++) metadata.push(await l.add('meta' + i, '10.1234/z' + i))
+  const paper = await l.add('last', '10.1234/last', createSyntheticPdf([
+    ['See Figure 1 for context.', 'Figure 1. First legend'],
+    ['Figure 1. Second legend'],
+    ['Table 3. Two periods', 'Site\tRate (mm/day) [mm/h]', 'West\t5.4'],
+  ]))
+  const sourceIds = l.pick(...metadata, paper)
+  const input = { action: 'figures', sourceIds }
+  const first = await executePaperTool(l.op, paperToolRequestSchema.parse(input))
+  if (!('figures' in first)) throw Error('Expected figure results')
+  expect(first).toMatchObject({ figures: [], incomplete: true })
+  expect(first.nextCursor).toBeTruthy()
+  const last = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...input, cursor: first.nextCursor }))
+  expect(last).toMatchObject({ figures: [
+    { reason: 'duplicate-label', mentions: [] }, { reason: 'duplicate-label', mentions: [] },
+    { evidence: 'review', reason: 'ambiguous-unit' },
+  ] })
+  expect(last).not.toHaveProperty('nextCursor')
+})
+
+test('figures do not reconstruct numeric cells on incomplete pages or across a page break', async () => {
+  using l = library()
+  const bytes = createSyntheticPdf([
+    ['Table 1. Partial', 'Sample\tSpeed (m/s)', 'A\t12.3'],
+    ['Table 2. Split', 'Sample\tRain (mm)'], ['B\t45.6'],
+  ])
+  const parsed = await pdf.parsePaperPdf(bytes, {}, l.op.signal)
+  const partial = spyOn(pdf, 'parsePaperPdf').mockResolvedValueOnce({ ...parsed, quality: 'partial', failedPages: [1] })
+  try {
+    const paper = await l.add('partial', undefined, bytes)
+    const page = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds: l.pick(paper) }))
+    expect(page).toMatchObject({
+      incomplete: true, figures: [
+        { evidence: 'review', reason: 'partial-page' }, { evidence: 'review', reason: 'uncertain-layout' },
+      ],
+    })
+    expect(JSON.stringify(page)).not.toMatch(/12\.3|45\.6|columns/u)
+  } finally { partial.mockRestore() }
+})
+
+test('figures respect the serialized response budget without dropping a row or changing its sign', async () => {
+  using l = library()
+  const samples = Array.from({ length: 22 }, (_, i) => 'S' + i + '\t−' + i + '.1')
+  const a = await l.add('big', undefined, createSyntheticPdf([[
+    'Discussion of Table 4. ' + '量'.repeat(48), ...Array(23).fill('量'.repeat(70)), 'observed threshold',
+    'Table 4. Anomaly', 'Station\tFlux (W m⁻²)', ...samples,
+  ]], { lineStep: 15 }))
+  const update = await reparsePaper(l.op, {
+    requestId: 'geometry', sourceId: a.attachments[0]!.sourceId, expectedRevision: a.revision, options: { layout: true, ocr: false },
+  })
+  const input = { action: 'figures', sourceIds: l.pick(l.store.require(a.id, update.revision)), limit: 20 }
+  const seen: string[] = []
+  let cursor: string | undefined
+  do {
+    const page = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...input, cursor }))
+    if (!('figures' in page)) throw Error('Expected table results')
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(PAPER_TOOL_RESULT_BYTES)
+    if (!cursor) expect(page.figures.length).toBeLessThan(20)
+    for (const item of page.figures) {
+      expect(item.columns![1]!.unit?.quote).toBe('W m⁻²')
+      seen.push(item.columns!.map(c => c.value.quote).join('\t'))
+    }
+    cursor = page.nextCursor
+  } while (cursor && seen.length <= samples.length)
+  expect(seen).toEqual(samples)
+  const term = 'observed threshold'
+  const located = await executePaperTool(l.op, paperToolRequestSchema.parse({ ...input, queries: [term], limit: 1 }))
+  if (!('figures' in located)) throw Error('Expected a long referring passage')
+  const item = located.figures[0]!
+  expect(item.truncated).toBe(true)
+  expect(item.mentions[0]!.quote).not.toContain(term)
+  const hit = item.continuations![0]!
+  expect(await resolveWithAnchor(l.op, hit.ref)).toMatchObject({ status: 'verified', quote: term })
 })
 
 test('every evidence path distinguishes recognized text from a native text layer', async () => {
