@@ -77,7 +77,8 @@ const supports = {
 const qualified = /\b(?:not|no|never|cannot|without|unclear|unknown|if|would|could|hypothetical|proposed|threshold|approximately|about|around|roughly|more than|less than|at least|up to)\b|n['’]t\b|并非|不是|不应|不能|无法|不足以|尚未|未能|未见|未说明|未报告|不确定|没有|无证据|若|如果|假设|拟用|阈值|约|超过|低于|至少|至多|[?？<>≤≥≈]/iu
 const boundary = /[。；;！!\f|]|\.(?!\d)|\r?\n\s*\r?\n|[,，](?!\d)|\b(?:whereas|while|but|and)\b/giu
 const numeric = String.raw`[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+−-]?\d+)?`
-const symbol = String.raw`(?:mm|cm|km|m)(?:\s*(?:\/\s*(?:h(?:r)?|s|d(?:ay)?)|[hds]\s*(?:⁻¹|\^?[−-]1)))?|毫米|厘米|千米|米|°\s*C|℃|摄氏度|K|hPa|Pa|%|％|(?:minutes?|mins?|hours?|hrs?|h|days?|d|分钟|小时|天|日)`
+const temperature = String.raw`(?:(?:[Δ∆]|delta_?)\s*)?(?:°\s*[CF]|[℃℉]|[摄攝华華]氏度|deg[CF]|(?:degrees?[ _]+)?(?:Celsius|Fahrenheit)|Kelvin|K)`
+const symbol = String.raw`(?:mm|cm|km|m)(?:\s*(?:\/\s*(?:h(?:r)?|s|d(?:ay)?)|[hds]\s*(?:⁻¹|\^?[−-]1)))?|毫米|厘米|千米|米|kts?|kn(?:ots?)?|[节節]|${temperature}|hPa|Pa|%|％|(?:minutes?|mins?|hours?|hrs?|h|days?|d|分钟|小时|天|日)`
 const quantity = new RegExp('(?<![.\\dA-Za-z])(?<!\\d,)(' + numeric + ')(?:(?:\\s*(' + symbol + '))?\\s*(?:[-–—~至到]|\\bto\\b)\\s*(' +
   numeric + '))?\\s*(?:[-‐‑]\\s*)?(' + symbol + ')(?![A-Za-z0-9/⁻^])', 'giu')
 
@@ -128,7 +129,25 @@ function describe(text: string, values = quantities(text)) {
     statistic: statistic ?? (sum.test(text) && !single ? 'sum' as const : undefined) }
 }
 
-const aliases: Record<string, string> = { 毫米: 'mm', 厘米: 'cm', 千米: 'km', 米: 'm', 摄氏度: '°c' }
+const aliases: Record<string, string> = {
+  毫米: 'mm', 厘米: 'cm', 千米: 'km', 米: 'm',
+  kn: 'kt', kts: 'kt', knot: 'kt', knots: 'kt', 节: 'kt', 節: 'kt',
+  摄氏度: '°c', 攝氏度: '°c', degc: '°c', celsius: '°c', kelvin: 'k',
+  华氏度: '°f', 華氏度: '°f', degf: '°f', fahrenheit: '°f',
+}
+const temperatureDifference = /\b(?:temperatures? (?:anomal(?:y|ies)|differences?|changes?(?!\s+(?:to|from|between)\b)|bias(?:es)?)|(?:differences?|changes?) in (?:air |soil |sea surface )?temperatures?)\b|[温溫](?:度)?(?:差|距平|偏差|变化量|變化量)/iu
+
+// Match equivalent printed units without rewriting the original text or
+// treating a temperature difference as an absolute thermometer reading.
+function printedUnit(symbol: string, difference: boolean) {
+  const raw = symbol.normalize('NFKC').replace(/\s/g, '').toLowerCase()
+    .replace(/([hsd])\^?[−-]1$/u, '/$1').replace(/\/hr$/u, '/h').replace(/\/day$/u, '/d')
+  const scale = raw.replace(/^(?:δ|∆|delta_?)/u, '')
+  const label = scale.replace(/^degrees?_?(?=fahrenheit$|celsius$)/u, '')
+  const unit = aliases[label] ?? label
+  return ['°c', '°f', 'k'].includes(unit) && (raw !== scale || difference)
+    ? 'delta:' + unit : unit
+}
 
 // A total does not determine the count in each stratum, even when
 // another variable is balanced across strata. Keep both count dimensions
@@ -183,19 +202,24 @@ function perUnitCounts(text: string) {
 }
 
 function quantities(text: string) {
+  const difference = temperatureDifference.test(text)
   const measurements = [...text.matchAll(quantity)].flatMap(match => {
     // In a calendar label 日 marks a day of month, not a duration.
     if (match[4] === '日' && text[match.index - 1] === '月') return []
-    // Do not reinterpret a mixed-unit interval as two values in the final unit.
-    if (match[2] && match[2] !== match[4]) return []
-    const raw = match[4]!.normalize('NFKC').replace(/\s/g, '').toLowerCase()
-      .replace(/([hsd])\^?[−-]1$/u, '/$1').replace(/\/hr$/u, '/h').replace(/\/day$/u, '/d')
-    const scale = /^(?:min|分钟)/u.test(raw) ? 1 : /^(?:h(?:rs?|ours?)?|小时)$/u.test(raw) ? 60 : /^(?:d|天|日)/u.test(raw) ? 1440 : 0
+    // Chinese section numbers and the SI force symbol are not wind speeds.
+    if (match[4] === 'kN' || match[2] === 'kN') return []
+    if (/[节節]/u.test(match[0]) && (/第\s*$/u.test(text.slice(0, match.index)) ||
+      !/[风風]速|[阵陣][风風]|\b(?:wind|gusts?)\b/iu.test(text))) return []
+    const raw = printedUnit(match[4]!, difference)
+    // An interval can repeat a unit in a different spelling, not a different scale.
+    if (match[2] && printedUnit(match[2], difference) !== raw) return []
+    const scale = /^(?:min(?:ute)?s?|分钟)$/u.test(raw) ? 1 : /^(?:h(?:rs?|ours?)?|小时)$/u.test(raw) ? 60
+      : /^(?:days?|d|天|日)$/u.test(raw) ? 1440 : 0
     const low = Number(match[1]!.replace('−', '-'))
     const high = match[3] ? Number(match[3].replace('−', '-')) : undefined
     const time = scale ? { unit: scale === 1440 ? 'd' : scale === 60 ? 'h' : 'min', low, high } : undefined
     return [{ start: match.index, end: match.index + match[0].length,
-      unit: scale ? 'minutes' : aliases[raw] ?? raw, low: low * (scale || 1), time,
+      unit: scale ? 'minutes' : raw, low: low * (scale || 1), time,
       high: high !== undefined ? high * (scale || 1) : undefined }]
   }).filter(q => Number.isFinite(q.low) && (q.high === undefined || Number.isFinite(q.high)))
   return [...measurements, ...perUnitCounts(text)].sort((a, b) => a.start - b.start)

@@ -441,6 +441,48 @@ test('a range endpoint, rate, or signed measurement cannot be silently redefined
   }
 })
 
+test('knots and Fahrenheit readings require the cited paper, retaining Unicode unit spellings and section numbers', () => {
+  const s = comparison('The wind speed was 12 kt. The air temperature was −4 ℉.',
+    'The wind speed was 14 knots. The air temperature was 6 °F.', '')
+  for (const claim of ['The wind speed was 99 kn.', 'The air temperature was 4 °F.',
+    '风速为 19 节。', '气温为 8 华氏度。']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+  for (const claim of ['The wind speed was 12 knots.', 'The air temperature was −4 degrees Fahrenheit.',
+    '第 2 节报告风速为 12 节。', '第 3 節的風速為 14 節。', '气温为 -4 华氏度。']) {
+    expect(s.review(claim).status, claim).toBe('reviewed')
+  }
+  const show = s.display()
+  for (const wrong of ['Field (2022) reports a wind speed of 14 kt.', 'Reader (2022) reports −4 ℉.']) {
+    expect(show(wrong)).toContain('unverified measurement scope')
+  }
+  for (const good of ['Reader (2022) reports a wind speed of 14 kn.', 'Field (2022) reports −4 °F.',
+    'Field (2022) 第 2 节报告风速为 12 节。']) expect(show(good)).toBe(good)
+})
+
+test('temperature differences and absolute readings cannot trade Fahrenheit values', () => {
+  const s = comparison('The air temperature anomaly was 2 °F. The temperature difference was 3 Δ°C.',
+    'The air temperature was 8 °F. The soil temperature was 7 ℃.', '')
+  for (const claim of ['The air temperature was 2 ℉.', 'The anomaly was 8 Δ°F.', '气温距平为 8 华氏度。',
+    'The air temperature was 3 ℃.', 'The soil temperature difference was 7 delta_degC.',
+    'The temperature difference was 2 Δ°C.', 'The temperature difference was 3 Δ°F.', 'The event lasted 2 days.']) {
+    expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  }
+  for (const claim of ['The temperature difference was 2 delta_degF.', '气温距平为 2 ℉。',
+    '气温为 8 degF。', '温差为 3 ℃。']) expect(s.review(claim).status, claim).toBe('reviewed')
+})
+
+test('wind and temperature intervals can repeat the same scale in different notation', () => {
+  const s = comparison('Wind speed ranged from 8 kt to 11 knots.',
+    'Air temperature ranges from 42 ℉ to 51 °F.', '')
+  for (const claim of ['Wind speed ranged from 8 to 11 kn.', 'Air temperature was 42–51 °F.']) {
+    expect(s.review(claim).status, claim).toBe('reviewed')
+  }
+  for (const claim of ['Wind speed ranged from 8 kt to 13 knots.', 'The temperature difference was 42–51 Δ°F.']) {
+    expect(s.review(claim).status, claim).toBe('revise')
+  }
+})
+
 test('a shared numeric value cannot transfer an attributed statistic from a different paper', () => {
   const s = comparison(result, 'The 4-day rainfall total was 82.4 mm.', '')
   expect(s.review('One study reports a 4-day rainfall total of 82.4 mm.').status).toBe('reviewed')
