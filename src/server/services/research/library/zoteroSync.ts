@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod/v4'
 import {
   BIBLIOGRAPHY_BYTES, CITATION_LIMIT, exportPaperBibliography, normalizeArxiv, normalizeDoi,
@@ -229,6 +230,15 @@ const written = z.object({
   failed: z.record(z.string(), z.unknown()),
 })
 
+// Compare the remote fields themselves. Citation parsing shortens dates to
+// years and may discard creator roles or other publication metadata. The
+// envelope, collection memberships and tags are checked separately.
+const nonBibliographic = new Set(['key', 'version', 'dateModified', 'deleted', 'collections', 'tags'])
+function preservedMetadata(before: Item, after: Item) {
+  return Object.entries(before.data).every(([field, value]) =>
+    nonBibliographic.has(field) || isDeepStrictEqual(value, after.data[field]))
+}
+
 // A lost response is not evidence of failure. Never replay an uncertain
 // create. A fresh preview will match items already present on the next run.
 async function apply(client: ZoteroClient, actions: Action[], input: Selection[], remote: Awaited<ReturnType<typeof catalog>>,
@@ -245,6 +255,10 @@ async function apply(client: ZoteroClient, actions: Action[], input: Selection[]
   const verify = async (a: Action, assigned?: number) => {
     const item = await inspect(a)
     const prior = remote.records.get(a.key!)
+    if (prior && !preservedMetadata(prior, item)) {
+      a.reason = 'metadata-changed'
+      return false
+    }
     return !item.data.deleted && item.version === assigned && item.version > (a.version ?? remote.version) &&
       sameEdition(input[a.row - 1]!, item) && item.data.collections.includes(collection) &&
       tags.every(tag => item.data.tags.some(t => t.tag === tag)) &&

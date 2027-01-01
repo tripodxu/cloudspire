@@ -367,8 +367,10 @@ test('never advance the cursor on missing or changed records during a pull', asy
 
 test('preview is read-only and finds an existing record beyond the first page without following third-party pagination', async () => {
   let patched = false
+  const citation = { publicationTitle: 'Weather', date: '2022-02-15', pages: '41-50' }
   const { access, reads, writes } = fixture((url, req) => {
-    const original = entry(first, 9, { collections: ['OTHER234'] })
+    const original = entry(first, 9, { ...citation, collections: ['OTHER234'], dateModified: '2023-01-01T00:00:00Z',
+      creators: [{ creatorType: 'author', lastName: 'Li' }] })
     if (url.pathname.endsWith('/items/top')) {
       if (url.searchParams.get('start') === '0') {
         const page = reply([entry(second, 8, { title: 'Other', DOI: '10.1234/other', extra: 'cites 10.1234/ABC' })], 10, 2)
@@ -381,7 +383,8 @@ test('preview is read-only and finds an existing record beyond the first page wi
       patched = true
       return new Response(null, { status: 204, headers: version(11) })
     }
-    return patched ? reply(entry(first, 11, { collections: ['OTHER234', collection],
+    return patched ? reply(entry(first, 11, { ...citation, collections: ['OTHER234', collection],
+      creators: [{ lastName: 'Li', creatorType: 'author' }], dateModified: '2023-01-02T00:00:00Z',
       tags: [{ tag: 'original', type: 1 }, { tag: 'lab' }] }), 11) : reply(original, 9)
   })
   const plan = await syncZotero(access, selected, ['lab'])
@@ -395,6 +398,32 @@ test('preview is read-only and finds an existing record beyond the first page wi
   expect(writes).toEqual([{ method: 'PATCH', path: '/' + library + '/items/' + first, match: '9',
     body: { collections: ['OTHER234', collection], tags: [{ tag: 'original', type: 1 }, { tag: 'lab' }] } }])
   expect(reads.at(-1)?.pathname).toBe('/' + library + '/items/' + first)
+})
+
+test('a change to existing remote bibliography during a collection update stops subsequent writes', async () => {
+  const source = selected + '\n@article{b,title={Other},doi={10.1234/b}}'
+  const creators = [{ creatorType: 'author', lastName: 'Li' }, { creatorType: 'author', lastName: 'Gupta' }]
+  const original = { creators, date: '2022-02-15', publicationTitle: 'Weather', abstractNote: 'Remote abstract' }
+  for (const change of [{ creators: undefined }, { creators: [...creators].reverse() }, { date: '2022-02-16' },
+    { publicationTitle: 'Another journal' }, { abstractNote: '' }]) {
+    const { access, writes } = fixture((url, req) => {
+      if (url.pathname.endsWith('/items/top')) return reply([
+        entry(first, 8, { ...original, collections: [] }),
+        entry(second, 9, { title: 'Other', DOI: '10.1234/b', collections: [] }),
+      ], 10, 2)
+      if (req.method === 'PATCH') return new Response(null, { status: 204, headers: version(11) })
+      return reply(entry(first, 11, { ...original, ...change }), 11)
+    })
+    const plan = await syncZotero(access, source, [])
+    const result = await syncZotero(access, source, [], plan.approve!)
+    expect(result).toMatchObject({ status: 'partial', actions: [
+      { kind: 'add', outcome: 'unverified', reason: 'metadata-changed' },
+      { kind: 'add', outcome: 'skipped' },
+    ] })
+    expect(writes).toEqual([{ method: 'PATCH', path: '/' + library + '/items/' + first, match: '8',
+      body: { collections: [collection] } }])
+    expect(JSON.stringify([plan, result])).not.toContain('Remote abstract')
+  }
 })
 
 test('only create after a complete scan and a confirmation bound to the same library and input', async () => {
