@@ -103,6 +103,15 @@ export class ForecastResiduals {
     return quotient(total, this.divisor * BigInt(this.rows.length), this.common)
   }
 
+  // Grouped holdouts use the same decimal scale as the full sample. Divide
+  // after aggregation so cancelling errors and near-ties keep their sign.
+  lossMean(total: bigint, count: number, degree: 1 | 2) {
+    const denominator = (degree === 1 ? this.divisor : this.divisor * this.divisor) * BigInt(count)
+    const result = quotient(total, denominator, degree * this.common)
+    if (!result && total) throw Error('Loss margin is outside numeric range')
+    return result
+  }
+
   // Raw grid cells only. Accumulate weighted error and area independently.
   // Ordinals refer to the original table, including every excluded cell.
   byArea(areas: readonly string[], ordinals: readonly number[]) {
