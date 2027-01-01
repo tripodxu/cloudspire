@@ -15,6 +15,7 @@ test('study delivery preserves a final tool-free answer, user settings and scope
   const original = { ...process.env }
   const env = createSandboxedTestEnvironment(root, {
     CLAUDE_CODE_SIMPLE: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '0',
+    CLAUDE_CODE_MODEL_MAX_OUTPUT_TOKENS: JSON.stringify({ 'fixture-projection': 4096 }),
   })
   for (const key of Object.keys(process.env)) delete process.env[key]
   Object.assign(process.env, env)
@@ -450,13 +451,34 @@ test('study delivery preserves a final tool-free answer, user settings and scope
       { type: 'tool_result', tool_use_id: 'review', content: JSON.stringify(checked) },
     ] })]
 
+    const { ContextTurn, modelBudget } = await import('../services/research/context/turn.js')
+    const { ContextEngine } = await import('../services/research/context/engine.js')
+    const { ContextHistory } = await import('../services/research/context/history.js')
+    const { ContextLedger } = await import('../services/research/context/ledger.js')
+    async function projection(signal: AbortSignal) {
+      const sessionId = randomUUID()
+      const history = new ContextHistory('scope', sessionId)
+      history.append([createUserMessage({ content: 'Earlier question' }), createAssistantMessage({ content: 'Private source.' })])
+      expect(history.hasText).toBe(true)
+      const engine = await ContextEngine.open({
+        scopeId: 'scope', sessionId, signal, history: () => history, valid: async () => true,
+        budget: () => modelBudget('fixture-projection'), ledger: new ContextLedger(root, 'scope', sessionId),
+        toolDirectory: join(root, 'results'), taskDirectory: join(root, 'tasks'),
+      })
+      return new ContextTurn(engine, true, signal)
+    }
+
     for (const end of ['limit', 'empty', 'thinking', 'placeholder', 'blocked', 'failed', 'plainError',
-      'cancel', 'child', 'done', 'recover'] as const) {
+      'cancel', 'child', 'done', 'recover', 'projected-empty', 'projected-thinking', 'projected-done',
+      'projected-revoke', 'projected-ordinary'] as const) {
       let state = getDefaultAppState()
+      const grant = new AbortController()
+      const contextTurn = end.startsWith('projected-') ? await projection(grant.signal) : undefined
       const context = {
+        ...(contextTurn && { apiAttemptBudget: { remaining: 1 } }),
         ...(end === 'child' && { agentId: 'study-worker' }),
         options: {
-          commands: [], debug: false, mainLoopModel: 'fixture-model',
+          commands: [], debug: false, mainLoopModel: contextTurn ? 'fixture-projection' : 'fixture-model',
           tools: [ResearchStudyTool],
           verbose: false, thinkingConfig: thinking,
           mcpClients: [], mcpResources: {}, isNonInteractiveSession: true,
@@ -468,15 +490,21 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         messages: [],
       } as ToolUseContext
       let calls = 0
+      let projected = false
       const failure = createAssistantAPIErrorMessage({ content: 'API Error: unavailable', error: 'unknown' })
       const run = query({
-        messages: verified.slice(), systemPrompt: asSystemPrompt([]),
+        messages: end === 'projected-ordinary' ? [user] : verified.slice(), systemPrompt: asSystemPrompt([]), contextTurn,
         userContext: {}, systemContext: {}, querySource: 'sdk', maxTurns: end === 'recover' ? 4 : 1, toolUseContext: context,
         canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: input }),
         deps: {
-          async *callModel() {
+          async *callModel({ tools, options }) {
             ++calls
-            if (end === 'done' || (end === 'recover' && calls > 1)) {
+            projected = tools.some(tool => tool.name === 'ResearchContext') && options.apiAttemptBudget?.remaining === 1
+            if (end === 'projected-revoke') {
+              grant.abort()
+              return
+            }
+            if (end === 'done' || end === 'projected-done' || (end === 'recover' && calls > 1)) {
               yield createAssistantMessage({ content: 'Complete original response' })
             } else if (end === 'failed' || end === 'child') {
               if (end === 'failed') yield createAssistantMessage({ content: 'Unverified success.' })
@@ -490,11 +518,11 @@ test('study delivery preserves a final tool-free answer, user settings and scope
                 { type: 'text', text: 'Unverified success. File saved.', citations: [] },
                 { type: 'tool_use', name: ResearchStudyTool.name, id: 'late', input: { action: 'inspect' } },
               ] })
-            } else if (end === 'empty') return
+            } else if (end === 'empty' || end === 'projected-empty' || end === 'projected-ordinary') return
             else {
               yield createAssistantMessage({ content: [{ type: 'thinking', thinking: 'internal only', signature: 'opaque' }] })
               if (end === 'cancel') context.abortController.abort('interrupt')
-              if (end !== 'thinking') {
+              if (end !== 'thinking' && end !== 'projected-thinking') {
                 yield createOutputLimitErrorMessage({ stopReason: 'max_tokens', maxOutputTokens: 512, truncatedToolUse: false })
               }
             }
@@ -511,9 +539,16 @@ test('study delivery preserves a final tool-free answer, user settings and scope
         }
       }
       expect(calls).toBe(end === 'recover' ? 2 : 1)
-      if (end === 'done' || end === 'recover') {
+      if (contextTurn) {
+        contextTurn.withdraw()
+        expect(projected).toBe(true)
+        expect(context.apiAttemptBudget?.remaining).toBe(0)
+      }
+      if (end === 'projected-empty' || end === 'projected-thinking') {
+        expect(replies).toMatchObject([{ text: 'The model returned no visible research report.', failure: true, error: 'unknown' }])
+      } else if (end === 'done' || end === 'recover' || end === 'projected-done') {
         expect(replies.map(row => row.text)).toEqual(['Complete original response'])
-      } else if (end === 'cancel') expect(replies).toEqual([])
+      } else if (end === 'cancel' || end === 'projected-revoke' || end === 'projected-ordinary') expect(replies).toEqual([])
       else if (end === 'child') expect(replies.map(row => row.text)).toEqual(['API Error: unavailable'])
       else {
         expect(replies).toHaveLength(2)

@@ -796,7 +796,10 @@ async function* queryLoop(
           const visibleRows = projection?.messages ?? messagesForQuery
           const hasStudy = modelTools.some(tool => tool.name === 'ResearchStudy')
           const studyFilter = hasStudy ? studyPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
-          canShowStudyReport = !!studyFilter?.hasPlan && !projection && !retryStudy && !!nativeStudyTool(modelTools)
+          // A plan in the visible context still needs an answer. Only an
+          // unprojected turn may replay its original receipts for a report.
+          const expectsStudyReport = !!studyFilter?.hasPlan && !retryStudy && !!nativeStudyTool(modelTools)
+          canShowStudyReport = expectsStudyReport && !projection
           const filter = hasStudy ? studyFilter
             : modelTools.some(tool => tool.name === 'ResearchLibrary')
               ? libraryPublicationFilter(visibleRows, toolUseContext.agentId) : undefined
@@ -1189,7 +1192,7 @@ async function* queryLoop(
             attemptWithFallback = true
             continue
           }
-          const noAnswer = (discardedWrite || canShowStudyReport || feasibilityCheck) && !needsFollowUp &&
+          const noAnswer = (discardedWrite || expectsStudyReport || feasibilityCheck) && !needsFollowUp &&
             !assistantMessages.some(row => row.message.content.some(block =>
               block.type === 'text' && !isEmptyMessageText(block.text) &&
               block.text !== INTERRUPT_MESSAGE && block.text !== INTERRUPT_MESSAGE_FOR_TOOL_USE))
@@ -1207,7 +1210,7 @@ async function* queryLoop(
             const failure = noAnswer && discardedWrite && retryStudy ? retryStudy
               : createAssistantAPIErrorMessage({
                 content: guard?.blocked ? studyDeliveryFailure(messagesForQuery, !!discardedWrite)
-                  : emptyStudyResponse(messagesForQuery),
+                  : emptyStudyResponse(visibleRows),
                 error: 'unknown',
               })
             assistantMessages.push(failure)
