@@ -141,7 +141,17 @@ const units = {
   sample: /^(?:samples?|observations?|records?|样本|观测值|记录)$/iu,
   cell: /^(?:grid[ -](?:cells?|points?)|网格|格点)$/iu,
 }
-const counts = /(?<![.\dA-Za-z,+−-])(\d{1,9})\s*(?:(?:个|次|条|场|座|份)\s*)?(stations?\b|sites?\b|gauges?\b|events?\b|storms?\b|cases?\b|models?\b|(?:ensemble )?members?\b|samples?\b|observations?\b|records?\b|grid[ -](?:cells?|points?)\b|观测站|气象站|站点|测站|站|事件|个例|过程|模式|模型|(?:集合)?成员|样本|观测值|记录|网格|格点)/giu
+const cardinal = new Map<string, number>([['两', 2]])
+for (const labels of [
+  'one two three four five six seven eight nine ten eleven twelve',
+  '一 二 三 四 五 六 七 八 九 十 十一 十二',
+]) labels.split(' ').forEach((label, index) => cardinal.set(label, index + 1))
+
+export function mayIncludeQuantity(text: string) {
+  return /\d|每|\b(?:each|per)\b/iu.test(text)
+}
+
+const counts = /(?<![.\dA-Za-z,+−-])(\d{1,9}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b|(?<![零〇一二两三四五六七八九十百千万])(?:十一|十二|[一二两三四五六七八九十]))\s*(?:(?:个|次|条|场|座|份)\s*)?(stations?\b|sites?\b|gauges?\b|events?\b|storms?\b|cases?\b|models?\b|(?:ensemble )?members?\b|samples?\b|observations?\b|records?\b|grid[ -](?:cells?|points?)\b|观测站|气象站|站点|测站|站|事件|个例|过程|模式|模型|(?:集合)?成员|样本|观测值|记录|网格|格点)/giu
 const strata = {
   group: /^(?:groups?|strat(?:um|a)|classes?|class|categories|category|bins?|组|分组|类|层)$/iu,
   region: /^(?:regions?|areas?|区域|地区|区)$/iu,
@@ -153,16 +163,22 @@ const strata = {
 function perUnitCounts(text: string) {
   if (!/(?:每|\b(?:per|each)\b)/iu.test(text) ||
       /\b(?:propose[sd]?|plans?|planning|aim|need|require|assum(?:e|ing)|target)\b|计划|预设|预计|拟定|打算|建议|需(?:要)?采集/iu.test(text)) return []
+  // Neutralize inline Markdown while keeping offsets in the original string.
+  text = text.replace(/[*_`]/gu, ' ')
   return [...text.matchAll(counts)].flatMap(match => {
     const start = match.index, end = start + match[0].length
     const left = text.slice(Math.max(0, start - 60), start)
     const right = text.slice(end, end + 32)
-    const before = /(?:\b(?:each|per)\s+([a-z-]+)\s+(?:(?:contains?|contained|includes?|included|has|had|used|with|yielded|reported|recorded|sampled)\s+)?|每(?:一)?(?:个|一)?([\p{Script=Han}]{1,5}?)(?:中|内)?(?:共有|含有|有|含|为|包括|选取|选用|采用|记录了)?\s*)$/iu.exec(left)
+    // A trailing word in "twenty one" or the end of an interval
+    // cannot establish an exact count. Preserve original text offsets.
+    if (/(?:\b(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|to|or|between)\s+|[–—~至到]\s*|[\d一二两三四五六七八九十]\s*[-–—~和或]\s*)$/iu.test(left)) return []
+    const before = /(?:\b(?:each|per)\s+([a-z-]+)\s+(?:(?:only|also) )?(?:(?:contains?|contained|includes?|included|has|had|used|with|yielded|reported|recorded|selected|considered|sampled)\s+)?|每(?:一)?(?:个|一)?([\p{Script=Han}]{1,5}?)(?:中|内)?(?:均|都|只|仅)?(?:共有|含有|有|含|为|包括|选取|选用|采用|选择|考虑|记录了)?\s*)$/iu.exec(left)
     const after = /^\s+(?:per|(?:in |for )each)\s+([a-z-]+)\b/iu.exec(right)
     const count = unique(units, match[2]!)
     const per = unique(strata, after?.[1] ?? before?.[1] ?? before?.[2] ?? '')
     if (!per || !count) return []
-    return [{ start, end, unit: 'count:' + count + ':' + per, low: Number(match[1]), high: undefined, time: undefined }]
+    const low = cardinal.get(match[1]!.toLowerCase()) ?? Number(match[1])
+    return [{ start, end, unit: 'count:' + count + ':' + per, low, high: undefined, time: undefined }]
   })
 }
 
@@ -203,7 +219,7 @@ function clauses(text: string) {
 function facts(text: string, definition = '') {
   const context = describe(definition)
   return clauses(text).flatMap(({ part, start }) => {
-    if (!/\d/u.test(part) || qualified.test(part)) return []
+    if (!mayIncludeQuantity(part) || qualified.test(part)) return []
     const values = quantities(part)
     const durations = values.filter(q => q.unit === 'minutes')
     const role = unique(roles, part)

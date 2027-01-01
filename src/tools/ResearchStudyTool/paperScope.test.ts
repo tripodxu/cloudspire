@@ -83,6 +83,26 @@ test('allocating a pooled sample to each region requires an explicit denominator
   expect(display('每年有 7 个观测站。')).not.toContain('7 个观测站')
 })
 
+test('checks spelled counts on either side without taking the last digit of a range or composite number', () => {
+  const source = 'We selected one gauge per basin. Each gauge reported three observations.'
+  const other = 'Independent validation used the national monitoring network.'
+  const c = comparison(source, other)
+  expect(c.review('每个流域只选用 1 个测站，每个测站有 3 个观测值。').status).toBe('reviewed')
+  const display = c.display()
+  for (const good of ['每流域 1 个测站。', '每个测站三条记录。', 'Each basin had one station.']) {
+    expect(display(good)).toBe(good)
+  }
+  for (const wrong of ['每个流域均选用 2 个站点。', '每个测站有两条记录。', 'Two stations per basin.',
+    'Each year had three observations.', '每个站点只考虑 **4 条记录**。']) {
+    expect(display(wrong), wrong).not.toBe(wrong)
+  }
+  for (const unproved of ['We observed twenty one events per year.', 'We observed two to three events per year.',
+    '每年有十一场事件。', '每年有二到三场事件。']) {
+    const view = comparison(unproved, other).display()
+    for (const claim of ['每年有 1 次事件。', '每年有 3 次事件。']) expect(view(claim), unproved).not.toBe(claim)
+  }
+})
+
 test('one subgroup count does not establish within-group composition or a count in a different paper', () => {
   const p = 'The sample includes 40 events in 4 strata.'
   const s = comparison(p, 'Independent validation covered 10 events per group.')

@@ -7,7 +7,7 @@ import { libraryPapers } from './libraryPublications.js'
 import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
 import { authorLists, bylineMatch, printedAuthors } from './authors.js'
 import { rowReferenceIssues, type RowAnchor } from './rowReferences.js'
-import { paperConflicts, paperFacts } from './paperScope.js'
+import { mayIncludeQuantity, paperConflicts, paperFacts } from './paperScope.js'
 import { auditLink, calculationReads, excerptIdentity, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
 // Query also loads while the receipt machinery initializes. Only load the
 // complete action schema once we have a research checkpoint to inspect.
@@ -485,11 +485,11 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
   function checkMeasurements(end: number, next?: Span) {
     if (!literature || cursor >= end) return
     const gap = text.slice(cursor, end)
-    if (!/\d/u.test(gap)) return
+    if (!mayIncludeQuantity(gap)) return
     const parts = gap.split(/(?:[。;；\n]|\.(?!\d))/u)
     let start = cursor
     for (const [index, part] of parts.entries()) {
-      if (/\d/u.test(part)) {
+      if (mayIncludeQuantity(part)) {
         // A title, a resolver or a Markdown link can attribute a result
         // just as directly as an author-year label. Never pool measurements
         // from the next sentence or from a differently cited paper.
