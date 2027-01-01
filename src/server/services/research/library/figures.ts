@@ -1,7 +1,7 @@
 import { createEvidenceRef } from '../../../../services/research/evidence.js'
 import { PAPER_TOOL_RESULT_BYTES, printedLabels as labels, type Label, type PaperToolRequest } from '../../../../tools/ResearchLibraryTool/input.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
-import { printedRows, printedUnit, textBounds, type Span, type TableRow } from './figureTables.js'
+import { printedRows, printedUnit, reviewTableLines, textBounds, type Span, type TableRow } from './figureTables.js'
 import { fingerprint } from './model.js'
 import type { PaperUnit } from './pdf.js'
 import { type PaperAccess, recognitionScore, resultPage, selected } from './reading.js'
@@ -15,6 +15,7 @@ type Located = { unit: PaperUnit; label: Label; panelText?: Span; shared?: strin
 type Candidate = Located & {
   sourceId: string; revision: string; workId: string; mentions: PaperUnit[]
   queries: number[]; row?: TableRow; textComparison?: TextComparison; reason?: string; truncated: boolean; continuations: Span[]
+  reviewLines?: Span[][]
 }
 
 // Keep an unbroken caption as the authoritative context. A numbered panel
@@ -65,7 +66,7 @@ function candidates(
   units: PaperUnit[], source: Pick<Candidate, 'sourceId' | 'revision' | 'workId'>,
   phrases: ReturnType<typeof phrase>[], failed: Set<number>,
 ) {
-  const captions: Array<Located & { rows: TableRow[]; reason?: string }> = []
+  const captions: Array<Located & { index: number; rows: TableRow[]; reason?: string }> = []
   const counts = new Map<string, number>()
   const context = new Map<string, number[]>()
   for (const [index, unit] of units.entries()) {
@@ -92,7 +93,7 @@ function candidates(
         : !explicit && !rows.length ? 'uncertain-label'
         : label.kind === 'table' && !rows.length ? 'uncertain-layout' : undefined
       for (const located of panels(unit, label)) {
-        captions.push({ ...located, rows, reason })
+        captions.push({ ...located, index, rows, reason })
         const target = key(located.label)
         counts.set(target, (counts.get(target) ?? 0) + 1)
       }
@@ -104,7 +105,7 @@ function candidates(
   }
 
   const items: Candidate[] = []
-  for (const { unit, label, panelText, shared, rows, reason } of captions) {
+  for (const { unit, label, panelText, shared, index, rows, reason } of captions) {
     const id = key(label)
     // No positional joins to neighboring prose. Require one explicit
     // reference and one target in this exact revision, including the panel.
@@ -137,6 +138,12 @@ function candidates(
       }
     }
     const common = phrases.map(term => matches(term, label, caption))
+    // Unassigned fragments are strictly opt-in by printed table number.
+    // Exclude them from phrase matching, ranking and numeric comparisons.
+    // A cap on the number of referring paragraphs need not hide these lines.
+    const reviewLines = reason === 'uncertain-layout' && counts.get(id) === 1 && !long.length &&
+      phrases.some((term, i) => typeof term !== 'string' && common[i])
+      ? reviewTableLines(units, index) : undefined
     const differences = rows.length && !truncated && !reason && references.length === 1 && near.length === 1
       ? differingTableValues(rows, units, references[0]!) : undefined
     for (const row of rows.length ? rows : [undefined]) {
@@ -147,7 +154,7 @@ function candidates(
       const queries = phrases.flatMap((query, i) => common[i] || matches(query, label, search) ? [i + 1] : [])
       if (phrases.length && !queries.length) continue
       items.push({ ...source, unit, label, panelText, mentions, row, queries, truncated, continuations,
-        textComparison,
+        reviewLines, textComparison,
         reason: reason ?? (counts.get(id)! > 1 ? 'duplicate-label' : textComparison ? 'text-value-difference' : undefined) })
     }
   }
@@ -172,6 +179,9 @@ function present(scopeId: string, candidate: Candidate) {
     const { unitStatus, unit } = printedUnit(heading, value)
     return { heading: anchor(heading), value: anchor(value), unitStatus, ...(unit && { unit: anchor(unit) }) }
   })
+  const reviewLines = candidate.reviewLines?.map(line => line.map(anchor))
+  // Omit the optional excerpt as a whole instead of cutting a printed line.
+  const includeLines = reviewLines && Buffer.byteLength(JSON.stringify(reviewLines)) <= 16 * 1024
   const reason = candidate.reason ?? (columns?.some(c => c.unitStatus === 'ambiguous') ? 'ambiguous-unit'
     : mentions.some(m => m.method !== 'text') ? 'ocr-context' : truncated ? 'truncated' : undefined)
   return {
@@ -183,6 +193,7 @@ function present(scopeId: string, candidate: Candidate) {
     ...(candidate.textComparison && { textComparison: {
       condition: anchor(candidate.textComparison.condition), value: anchor(candidate.textComparison.value),
     } }),
+    ...(includeLines && { reviewLines }),
     ...(candidate.continuations.length && { continuations: candidate.continuations.map(anchor) }),
   }
 }

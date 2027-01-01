@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { printedRows, printedUnit } from './figureTables.js'
+import { printedRows, printedUnit, reviewTableLines } from './figureTables.js'
 import type { PaperUnit } from './pdf.js'
 import { differingTableValues } from './tableComparison.js'
 
@@ -121,6 +121,40 @@ test('three ordered caption spans and tabbed body rows can support three distinc
   units.splice(3, 1, line(66, [[30, 'summer', 35]]), line(78, [[30, 'months.', 40]]))
   for (const unit of units.slice(5)) for (const box of unit.boxes) box.y += 12
   expect(printedRows(units, 0)).toEqual([])
+})
+
+test('complex table excerpts preserve wraps and whole lines without crossing a gap or assigning columns', () => {
+  function nested() {
+    const units = readings()
+    units.splice(3, 0, line(78, [[56, 'Early', 40], [140, 'Late', 40]], '\t'))
+    return units.map(u => ({ ...u, pageWidth: 300, pageHeight: 700 }))
+  }
+  const units = nested()
+  expect(printedRows(units, 0)).toEqual([])
+  const preview = reviewTableLines(units, 0)
+  expect(preview?.map(parts => parts.map(p => p.unit.text.slice(p.start, p.end)))).toEqual([
+    ['freezing conditions at the coastal station.'], ['Minimum (K) Frost frequency'],
+    ['Early', 'Late'], ['271.6', '85 %'], ['270.4', '91 %'],
+  ])
+  for (const [reason, change] of [
+    ['incomplete caption', (u: PaperUnit[]) => { u[1]!.text = u[1]!.text.slice(0, -1) }],
+    ['prose follows a complete caption', (u: PaperUnit[]) => { u[0]!.text += '.' }],
+    ['prose after a gap', (u: PaperUnit[]) => { u[2]!.text = 'A separate finding was 65%.' }],
+    ['mixed columns', (u: PaperUnit[]) => { u[1]!.boxes[0]!.x += 75 }],
+    ['different page', (u: PaperUnit[]) => { u[7]!.page = 2 }],
+    ['OCR', (u: PaperUnit[]) => { u[4]!.method = 'ocr' }],
+    ['other caption', (u: PaperUnit[]) => { u[2]!.text = 'Figure 1. Shared criterion.' }],
+    ['not repeated', (u: PaperUnit[]) => { u[7]!.boxes[0]!.x += 54 }],
+    ['overlapping', (u: PaperUnit[]) => { u[5]!.boxes[0]!.x = 66 }],
+    ['off paper', (u: PaperUnit[]) => { for (const unit of u) unit.pageWidth = 115 }],
+    ['unknown page geometry', (u: PaperUnit[]) => { delete u[3]!.pageHeight }],
+    ['superscript', (u: PaperUnit[]) => { u[3]!.boxes[1]!.y -= 5 }],
+    ['partial line', (u: PaperUnit[]) => { u[7]!.text = '2'.repeat(161) }],
+  ] as const) {
+    const changed = nested()
+    change(changed)
+    expect(reviewTableLines(changed, 0), reason).toBeUndefined()
+  }
 })
 
 test('spaced headers cannot authorize a shifted, missing, overlapping or mixed row', () => {

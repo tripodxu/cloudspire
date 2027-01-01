@@ -90,10 +90,8 @@ function separatedRows(units: PaperUnit[], index: number): TableRow[] {
   return rows.map(values => ({ headings, values }))
 }
 
-// PDF.js can join several header runs with ordinary spaces. Never split
-// a run into columns. Require a definite end to a wrapped caption before
-// admitting a spaced header; preserve each continuation's own offsets.
-function spacedHeader(units: PaperUnit[], index: number) {
+// Require a definite end to a wrapped caption. Preserve each original offset.
+function wrappedCaption(units: PaperUnit[], index: number) {
   const caption = units[index]!
   const [label, extra] = printedLabels(caption.text)
   const area = textBounds({ unit: caption, start: 0, end: caption.text.length })
@@ -117,6 +115,89 @@ function spacedHeader(units: PaperUnit[], index: number) {
     lastY = line.box.y
   }
 
+  return { i, captionParts, area, lastY }
+}
+
+// Keep a small, literal excerpt when a table has a multi-level heading,
+// uneven rows or a mixture of labels and numbers. Alignment only establishes
+// that the lines form a grid. It never binds a value to a heading or unit.
+export function reviewTableLines(units: PaperUnit[], index: number): Span[][] | undefined {
+  const caption = units[index]!
+  const boundary = wrappedCaption(units, index)
+  if (!boundary || uncertainPdfNotation(caption).length) return
+  const { area: { x, height: em, width }, captionParts } = boundary
+  const { pageWidth, pageHeight, page } = caption
+  if (!pageWidth || !pageHeight || x < 0 || x + width > pageWidth) return
+  const lines: Span[][] = captionParts.map(part => [part])
+  let pos = boundary.i
+  let prev = boundary.lastY
+  let count = lines.length
+  let grid = false
+  let sample: Cell[] | undefined
+  const valid = (unit: PaperUnit, y: number) =>
+    unit.pageWidth === pageWidth && unit.pageHeight === pageHeight && unit.page === page &&
+      !/[\u2028\u2029]/u.test(unit.text) &&
+      unit.section !== 'references' && unit.boxes.every(box =>
+        Math.abs(box.height - em) <= 0.2 * em && Math.abs(box.y - y) <= 0.2 * em &&
+        box.y >= 0 && box.y + box.height <= pageHeight &&
+        box.x >= Math.max(0, x - 0.5 * em) && box.x + box.width <= Math.min(pageWidth, x + width + 0.5 * em))
+  if (!valid(caption, boundary.area.y) ||
+      captionParts.some(s => !valid(s.unit, s.unit.boxes[0]!.y))) return
+  for (let n = 0; n < 5; n++) {
+    const y = units[pos]?.boxes[0]?.y
+    if (y === undefined) return
+    const step = (y - prev) / em
+    if (n === 0 ? step < 1.5 || step > 3 : step < 0.8 || step > 2.15) return
+    const line: Cell[] = []
+    while (pos < units.length) {
+      const unit = units[pos]!
+      if (unit.page !== page || (unit.boxes[0]?.y ?? y) > y + 0.35 * em) break
+      if (!valid(unit, y) || printedLabels(unit.text).length || /[.!?。！？]$/u.test(unit.text.trimEnd())) return
+      const parts = cells(unit)
+      if (!parts.length || line.length + parts.length > 8) return
+      for (const part of parts) {
+        const last = line.at(-1)?.box
+        if (last && part.box.x <= last.x + last.width) return
+        line.push(part)
+      }
+      pos++
+    }
+    count += line.length
+    if (!line.length || count > 20) return
+    lines.push(line)
+    prev = y
+    if (line.length < 2 || !line.some(c => /^[<>≤≥≈~(（+−-]?\s*\d/u.test(c.text))) {
+      if (sample || !line.some(c => /\p{L}/u.test(c.text))) return
+      grid ||= line.length > 1
+      continue
+    }
+    if (!grid) return
+    if (sample) {
+      // Two distinct aligned positions in successive lines. Missing leading
+      // or trailing cells remain missing, with no synthetic placeholders.
+      let next = 0
+      let matches = 0
+      for (const cell of line) {
+        const i = sample.findIndex((other, j) => j >= next && aligned(cell, other))
+        if (i < 0) continue
+        next = i + 1
+        if (++matches === 2) return lines
+      }
+      return
+    }
+    sample = line
+  }
+}
+
+// PDF.js can join header runs with ordinary spaces. Only use the original
+// geometry to separate columns after a clear caption boundary.
+function spacedHeader(units: PaperUnit[], index: number) {
+  const boundary = wrappedCaption(units, index)
+  if (!boundary) return
+  const caption = units[index]!
+  const { area, captionParts, lastY } = boundary
+  const { x, width, height: em } = area
+  let i = boundary.i
   const header = units[i++]
   if (!header || header.page !== caption.page || header.method !== 'text' ||
       header.boxes.length < 2 || header.boxes.length > 8 || printedLabels(header.text).length ||

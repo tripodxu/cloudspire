@@ -443,6 +443,55 @@ test('figures attach only unambiguous, adjacent references to the correct panel 
   for (const query of ['Distant', 'Confounded', 'External citation', 'Fig. 20a']) expect(await lookup(query)).toMatchObject({ figures: [] })
 })
 
+test('figures return nearby unassigned text only for an explicit unique table label', async () => {
+  using l = library()
+  const table = [
+    'Table 7. Seasonal differences in measured surface temperature between coastal stations.',
+    'North\tSouth', 'Night\tNight', '3.1\t2.8', '2.5\t2.0',
+    'A separate finding was 65%.',
+  ]
+  const one = await l.add('nested', undefined, createSyntheticPdf([table]))
+  const cited = await l.add('cited', undefined, createSyntheticPdf([table, [
+    'See Table 7 for values.', 'The test in Table 7 excluded that region.', 'These cases refer to Table 7.',
+  ]]))
+  const duplicate = await l.add('twice', undefined, createSyntheticPdf([table, table]))
+  const prose = await l.add('extra', undefined, createSyntheticPdf([[table[0]!, table[5]!, ...table.slice(1)]]))
+  async function search(file: Paper, query?: string) {
+    const result = await executePaperTool(l.op, paperToolRequestSchema.parse({
+      action: 'figures', sourceIds: l.pick(file), queries: query ? [query] : undefined,
+    }))
+    if (!('figures' in result)) throw Error('Expected figures')
+    expect(result).toMatchObject({ incomplete: true, imageRead: false, rawDataRead: false })
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(PAPER_TOOL_RESULT_BYTES)
+    return result.figures
+  }
+  const [item] = await search(one, '表 7')
+  expect(item).toMatchObject({ evidence: 'review', reason: 'uncertain-layout' })
+  expect(item?.columns).toBeUndefined()
+  expect(item?.textComparison).toBeUndefined()
+  expect(item?.reviewLines?.map(line => line.map(s => s.quote))).toEqual(table.slice(1, 5).map(s => s.split('\t')))
+  for (const piece of item!.reviewLines!.flat()) {
+    expect(piece).toMatchObject({ page: 1, pageWidth: 612, pageHeight: 792, method: 'text', bounds: { x: expect.any(Number) } })
+    expect(await resolveWithAnchor(l.op, piece.ref)).toMatchObject({
+      status: 'verified', quote: piece.quote, anchor: { page: 1, paragraph: piece.paragraph },
+    })
+  }
+  // A limit on referring paragraphs has no bearing on these same-page excerpts.
+  const [manyRefs] = await search(cited, 'Table 7')
+  expect(manyRefs?.truncated).toBe(true)
+  expect(manyRefs?.reviewLines?.map(line => line.map(s => s.quote))).toEqual(table.slice(1, 5).map(s => s.split('\t')))
+  for (const hits of [
+    await search(one), await search(one, 'coastal'), await search(duplicate, 'Table 7'), await search(prose, 'Table 7'),
+  ]) {
+    expect(hits.length).toBeGreaterThan(0)
+    for (const candidate of hits) {
+      expect(candidate.reviewLines).toBeUndefined()
+      expect(candidate.continuations).toBeUndefined()
+      expect(candidate.columns).toBeUndefined()
+    }
+  }
+})
+
 test('figures withhold guessed units, ambiguous rows and unverified originals', async () => {
   using l = library()
   const a = await l.add('units', '10.1234/units', createSyntheticPdf([
