@@ -1,0 +1,322 @@
+import { expect, test } from 'bun:test'
+import { parseBibliography } from './bibliography.js'
+import { pullZotero, syncZotero } from './zoteroSync.js'
+import { type Transport } from './zoteroTransport.js'
+
+const token = 'FAKE_SECRET_FOR_THIS_TEST'
+const collection = 'ABCD2345'
+const first = 'JKLM6789', second = 'MNOP2345'
+const library = 'users/123'
+const project = 'b'.repeat(64)
+const scope = { library, project, token, collection }
+const selected = '@article{a,title={Seasonal changes},doi={10.1234/abc},abstract={Must stay local},author={Secret}}'
+
+const version = (n: number) => ({ 'Last-Modified-Version': String(n) })
+const reply = (data: unknown, n = 10, count?: number) => Response.json(data, {
+  headers: { ...version(n), ...(count !== undefined && { 'Total-Results': String(count) }) },
+})
+function entry(key: string, rev: number, changes: object = {}) {
+  return { key, version: rev, data: {
+    key, version: rev, itemType: 'journalArticle', title: 'Seasonal changes', DOI: '10.1234/ABC',
+    collections: [collection], tags: [{ tag: 'original', type: 1 }], notes: 'Never exported', ...changes,
+  } }
+}
+
+function fixture(serve: (url: URL, init: RequestInit) => Response, write = true) {
+  const reads: URL[] = []
+  const writes: { method: string; path: string; match: string | null; body: any }[] = []
+  const transport: Transport = async (path, init) => {
+    const url = new URL(path)
+    const headers = new Headers(init.headers)
+    expect(url.origin).toBe('https://api.zotero.org')
+    expect(String(url)).not.toContain(token)
+    expect(headers.get('Zotero-API-Key')).toBe(token)
+    expect(headers.get('Zotero-API-Version')).toBe('3')
+    expect(init.redirect).toBe('error')
+    if (init.method && init.method !== 'GET') {
+      writes.push({ method: init.method, path: url.pathname, match: headers.get('If-Unmodified-Since-Version'),
+        body: JSON.parse(String(init.body)) })
+    } else reads.push(url)
+    if (url.pathname === '/keys/current') return reply({ userID: 123, access: { user: { library: true, write } } })
+    if (url.pathname === '/' + library + '/collections/' + collection) return reply({ key: collection, version: 7 }, 7)
+    return serve(url, init)
+  }
+  return { access: { ...scope, transport }, reads, writes }
+}
+
+test('pull downloads only changed keys, reports withdrawals and produces an importable, repeatable Cloudspire exchange', async () => {
+  // This envelope is parsed by the existing library importer, not a test decoder.
+  let revision = 10
+  const { access, reads, writes } = fixture(url => {
+    if (url.searchParams.get('format') === 'versions') {
+      return reply(revision === 10 ? { [first]: 4, [second]: 8 } : { [second]: 8 }, revision)
+    }
+    return reply([entry(first, 4), entry(second, 8, { DOI: '10.1234/b', title: 'Second study' })], revision, 2)
+  })
+  const previous = await pullZotero(access)
+  const exchange = JSON.stringify(previous)
+  expect(parseBibliography(exchange, 'zotero').map(item => item.doi)).toEqual(['10.1234/abc', '10.1234/b'])
+  expect(exchange).not.toContain(token)
+  expect(exchange).not.toContain('Never exported')
+  expect(reads.at(-1)?.searchParams.get('itemKey')).toBe(first + ',' + second)
+  revision = 12
+  const delta = await pullZotero(access, exchange)
+  expect(delta.items).toEqual([])
+  expect(delta.cloudspire).toMatchObject({ status: 'partial', removed: [first], version: 12 })
+  expect(reads.at(-1)?.searchParams.get('format')).toBe('versions')
+  await expect(pullZotero({ ...access, project: 'a'.repeat(64) }, exchange)).rejects.toThrow('scope')
+  expect(writes).toEqual([])
+})
+
+test('an incremental pull catches collisions with unchanged items and an identifier replaced under an old key', async () => {
+  let phase = 0
+  const { access, reads } = fixture(url => {
+    const revision = 10 + phase
+    if (url.searchParams.get('format') === 'versions') return reply({ [first]: 7, [second]: revision }, revision)
+    const a = entry(first, 7)
+    const b = entry(second, revision, { DOI: ['10.1234/b', '10.1234/abc', '10.1234/c', '10.1234/b'][phase],
+      title: 'Another study', abstractNote: 'Revision ' + phase })
+    return phase ? reply([b], revision, 1) : reply([a, b], revision, 2)
+  })
+  let receipt = await pullZotero(access)
+  expect(receipt.items).toHaveLength(2)
+  for (phase = 1; phase <= 2; phase++) {
+    receipt = await pullZotero(access, JSON.stringify(receipt))
+    expect(reads.at(-1)?.searchParams.get('itemKey')).toBe(second)
+    expect(receipt.items).toEqual([])
+    expect(receipt.cloudspire).toMatchObject({ status: 'partial', omitted: [second] })
+  }
+  receipt = await pullZotero(access, JSON.stringify(receipt))
+  expect(parseBibliography(JSON.stringify(receipt), 'zotero')).toMatchObject([{ doi: '10.1234/b', abstract: 'Revision 3' }])
+})
+
+test('group permission does not leak from another group, and edits after review invalidate an approval', async () => {
+  let revision = 10
+  const allowed = fixture(() => reply([], revision, 0))
+  const transport: Transport = async (url, init) => {
+    if (url.endsWith('/keys/current')) return reply({ userID: 42, access: { groups: {
+      11: { library: true, write: true }, 21: { library: true, write: false },
+    } } })
+    if (url.endsWith('/collections/' + collection)) return reply({ key: collection, version: 7 })
+    return allowed.access.transport(url, init)
+  }
+  const group = { ...scope, transport, library: 'groups/11' }
+  const first = await syncZotero(group, selected, [])
+  revision++
+  await expect(syncZotero(group, selected, [], first.approve!)).rejects.toThrow('stale-preview')
+  await expect(syncZotero({ ...group, library: 'groups/21' }, selected, [], first.approve!)).rejects.toThrow('access-denied')
+  expect(allowed.writes).toEqual([])
+})
+
+test('an arXiv anchor and its version stay together across Cloudspire selection and write verification', async () => {
+  const draft = '@misc{d,type={preprint},title={Comparing methods},arxiv={2306.12345v2}}'
+  const { access, writes } = fixture((url, req) => {
+    if (url.pathname.endsWith('/items/top')) return reply([], 10, 0)
+    if (req.method === 'POST') return reply({ success: { 0: first }, failed: {} }, 11)
+    return reply(entry(first, 11, { DOI: '', title: 'Comparing methods', itemType: 'preprint', extra: 'arXiv: 2306.12345v1' }), 11)
+  })
+  const plan = await syncZotero(access, draft, [])
+  const result = await syncZotero(access, draft, [], plan.approve!)
+  expect(writes[0]!.body[0]).toMatchObject({ itemType: 'preprint', extra: 'arXiv: 2306.12345v2' })
+  expect(result).toMatchObject({ status: 'partial', actions: [{ key: first, outcome: 'unverified' }] })
+})
+
+test('a second page downloads only the last changed key and excludes anonymous records rather than re-importing them', async () => {
+  const keys = Array.from({ length: 51 }, (_, i) => 'ABCD' + String(2000 + i))
+  const batches: string[][] = []
+  const { access } = fixture(url => {
+    if (url.searchParams.get('format') === 'versions') return reply(Object.fromEntries(keys.map(key => [key, 9])), 10, 51)
+    const batch = url.searchParams.get('itemKey')!.split(',')
+    batches.push(batch)
+    return reply(batch.map(key => entry(key, 9, { title: key, DOI: key === keys[50] ? '' : '10.1234/' + key })), 10, batch.length)
+  })
+  const result = await pullZotero(access)
+  expect(result.items).toHaveLength(50)
+  expect(batches).toEqual([keys.slice(0, 50), keys.slice(50)])
+  expect(result.cloudspire).toMatchObject({ status: 'partial', omitted: [keys[50]] })
+  const next = await pullZotero(access, JSON.stringify(result))
+  expect(batches.at(-1)).toEqual(keys.slice(50))
+  expect(next.cloudspire.status).toBe('partial')
+})
+
+test('a conflicting DOI resolver URL blocks creation even when the primary ID and title are different', async () => {
+  const { access } = fixture(() => reply([entry(first, 8, {
+    DOI: '10.1234/other', title: 'Unrelated', url: 'https://doi.org/10.1234/abc',
+  })], 10, 1))
+  expect((await syncZotero(access, selected, [])).actions[0]!.kind).toBe('review')
+})
+
+test('an uncertain readback does not hide a later confirmed creation or its assigned revision', async () => {
+  const { access, writes } = fixture((url, req) => {
+    if (url.pathname.endsWith('/items/top')) return reply([], 10, 0)
+    if (req.method === 'POST') return reply({ success: { 0: first, 1: second }, failed: {} }, 11)
+    if (url.pathname.endsWith('/' + first)) return new Response(null, { status: 404 })
+    return reply(entry(second, 11, { title: 'Other', DOI: '10.1234/b' }), 11)
+  })
+  const source = selected + '\n@article{b,title={Other},doi={10.1234/b}}'
+  const plan = await syncZotero(access, source, [])
+  const result = await syncZotero(access, source, [], plan.approve!)
+  expect(result.status).toBe('partial')
+  expect(result.actions).toMatchObject([{ key: first, outcome: 'unverified' },
+    { key: second, outcome: 'verified', observedVersion: 11 }])
+  expect(writes).toHaveLength(1)
+})
+
+test('never advance the cursor on missing or changed records during a pull', async () => {
+  for (const response of [() => reply([], 10, 0), () => reply([entry(first, 4)], 11, 1),
+    () => reply([entry(first, 3)], 10, 1), () => reply([entry(first, 4, { deleted: 1 })], 10, 1)]) {
+    const { access } = fixture(url => url.searchParams.get('format') === 'versions' ? reply({ [first]: 4 }) : response())
+    await expect(pullZotero(access)).rejects.toThrow()
+  }
+})
+
+test('preview is read-only and finds an existing record beyond the first page without following third-party pagination', async () => {
+  let patched = false
+  const { access, reads, writes } = fixture((url, req) => {
+    const original = entry(first, 9, { collections: ['OTHER234'] })
+    if (url.pathname.endsWith('/items/top')) {
+      if (url.searchParams.get('start') === '0') {
+        const page = reply([entry(second, 8, { title: 'Other', DOI: '10.1234/other', extra: 'cites 10.1234/ABC' })], 10, 2)
+        page.headers.set('Link', '<https://malicious.invalid/next>; rel="next"')
+        return page
+      }
+      return reply([original], 10, 2)
+    }
+    if (req.method === 'PATCH') {
+      patched = true
+      return new Response(null, { status: 204, headers: version(11) })
+    }
+    return patched ? reply(entry(first, 11, { collections: ['OTHER234', collection],
+      tags: [{ tag: 'original', type: 1 }, { tag: 'lab' }] }), 11) : reply(original, 9)
+  })
+  const plan = await syncZotero(access, selected, ['lab'])
+  expect(plan.actions).toMatchObject([{ kind: 'add', key: first, version: 9 }])
+  expect(writes).toEqual([])
+  expect(reads.at(-1)?.searchParams.get('start')).toBe('1')
+  await expect(syncZotero(access, selected, ['edited'], plan.approve!)).rejects.toThrow('preview')
+  expect(writes).toEqual([])
+  const result = await syncZotero(access, selected, ['lab'], plan.approve!)
+  expect(result.status).toBe('applied')
+  expect(writes).toEqual([{ method: 'PATCH', path: '/' + library + '/items/' + first, match: '9',
+    body: { collections: ['OTHER234', collection], tags: [{ tag: 'original', type: 1 }, { tag: 'lab' }] } }])
+  expect(reads.at(-1)?.pathname).toBe('/' + library + '/items/' + first)
+})
+
+test('only create after a complete scan and a confirmation bound to the same library and input', async () => {
+  let created = false
+  const { access, writes } = fixture((url, req) => {
+    if (url.pathname.endsWith('/items/top')) return created ? reply([entry(first, 11)], 11, 1) : reply([], 10, 0)
+    if (req.method === 'POST') {
+      created = true
+      return reply({ successful: { 0: entry(first, 11) }, failed: {}, unchanged: {} }, 11)
+    }
+    return reply(entry(first, 11), 11)
+  })
+  const plan = await syncZotero(access, selected, [])
+  expect(plan.actions[0]!.kind).toBe('create')
+  expect(writes).toEqual([])
+  await expect(syncZotero({ ...access, project: 'd'.repeat(64) }, selected, [], plan.approve!)).rejects.toThrow('preview')
+  const result = await syncZotero(access, selected, [], plan.approve!)
+  expect(result.status).toBe('applied')
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({ method: 'POST', path: '/' + library + '/items', match: '10',
+    body: [{ itemType: 'journalArticle', title: 'Seasonal changes', DOI: '10.1234/abc', collections: [collection] }] })
+  expect(JSON.stringify(writes)).not.toContain('Must stay local')
+  expect(JSON.stringify(writes)).not.toContain('Secret')
+  const again = await syncZotero(access, selected, [])
+  expect(again.actions[0]!.kind).toBe('unchanged')
+  await expect(syncZotero(access, selected, [], plan.approve!)).rejects.toThrow('preview')
+  expect(writes).toHaveLength(1)
+})
+
+test('access is scoped to the exact owner and writes require distinct permission; failures never downgrade to public', async () => {
+  const denied = fixture(() => reply([], 10, 0), false)
+  const plan = await syncZotero(denied.access, selected, [])
+  await expect(syncZotero(denied.access, selected, [], plan.approve!)).rejects.toThrow('access-denied')
+  for (const library of ['users/222', 'groups/123']) {
+    await expect(pullZotero({ ...denied.access, library })).rejects.toThrow('access-denied')
+  }
+  expect(denied.writes).toEqual([])
+  for (const library of ['users/123?query=1', 'evil.invalid', 'groups/123/../users/123']) {
+    await expect(pullZotero({ ...denied.access, library })).rejects.toThrow('invalid-scope')
+  }
+  const redirect = fixture(() => Response.redirect('https://malicious.invalid'))
+  await expect(pullZotero(redirect.access)).rejects.toThrow('unexpected-http-302')
+  expect(redirect.reads).toHaveLength(3)
+  for (const status of [403, 429, 503]) {
+    const bad = fixture(() => new Response(token, { status }))
+    await expect(syncZotero(bad.access, selected, [])).rejects.toThrow(status === 403 ? 'access-denied' : 'rate-limited')
+    expect(bad.writes).toEqual([])
+  }
+})
+
+test('ambiguous, deleted and unanchored records require review, never an implicit create', async () => {
+  for (const rows of [[entry(first, 8), entry(second, 9)], [entry(first, 9, { deleted: 1 })],
+    [entry(first, 9, { DOI: '10.1234/other' })], [entry(first, 9, { title: 'Other title' })]]) {
+    const { access, writes } = fixture(() => reply(rows, 10, rows.length))
+    const plan = await syncZotero(access, selected, [])
+    expect(plan.actions).toMatchObject([{ kind: 'review' }])
+    expect((await syncZotero(access, selected, [], plan.approve!)).status).toBe('partial')
+    expect(writes).toEqual([])
+  }
+  const { access } = fixture(() => reply([], 10, 0))
+  const weak = await syncZotero(access, '@article{unverified,title={Study}}', [])
+  expect(weak.actions[0]!.kind).toBe('review')
+  const duplicate = await syncZotero(access, selected + '\n' + selected.replace('{a,', '{b,'), [])
+  expect(duplicate.actions.map(action => action.kind)).toEqual(['review', 'review'])
+})
+
+test('incomplete or drifting pages cannot authorize a create; Backoff stops the next request', async () => {
+  for (const failure of ['missing', 'repeated', 'newer', 'backoff']) {
+    const { access, writes, reads } = fixture(url => {
+      if (url.searchParams.get('start') === '0') {
+        const page = reply([entry(first, 7)], 10, 2)
+        if (failure === 'backoff') page.headers.set('Backoff', '60')
+        return page
+      }
+      return failure === 'missing' ? reply([], 10, 2)
+        : failure === 'newer' ? reply([entry(second, 8)], 11, 2) : reply([entry(first, 7)], 10, 2)
+    })
+    await expect(syncZotero(access, selected, [])).rejects.toThrow(failure === 'backoff' ? 'rate-limited' : 'incomplete-index')
+    expect(writes).toEqual([])
+    if (failure === 'backoff') expect(reads).toHaveLength(3)
+  }
+})
+
+test('a conditional update is never retried blindly; a lost or mismatched readback cannot count as success', async () => {
+  for (const response of ['conflict', 'unchanged', 'missing-tag', 'missing-membership', 'lost']) {
+    const { access, writes, reads } = fixture((url, req) => {
+      if (url.pathname.endsWith('/items/top')) return reply([entry(first, 7, { collections: ['OTHER234'] })], 10, 1)
+      if (req.method === 'PATCH') return response === 'conflict' ? new Response(null, { status: 412 })
+        : new Response(null, { status: 204, headers: version(11) })
+      if (response === 'lost') throw Error(token)
+      return reply(entry(first, response === 'unchanged' ? 7 : 11, {
+        collections: response === 'missing-membership' ? ['OTHER234'] : [collection, 'OTHER234'],
+        tags: [{ tag: 'original', type: 1 }, ...(response === 'missing-tag' ? [] : [{ tag: 'lab' }])],
+      }), 11)
+    })
+    const plan = await syncZotero(access, selected, ['lab'])
+    const result = await syncZotero(access, selected, ['lab'], plan.approve!)
+    expect(result.status).toBe('partial')
+    expect(result.actions[0]!.outcome).toBe(response === 'conflict' ? 'conflict' : 'unverified')
+    expect(JSON.stringify(result)).not.toContain(token)
+    expect(writes).toHaveLength(1)
+    expect(reads.at(-1)?.pathname).toBe('/' + library + '/items/' + first)
+  }
+})
+
+test('HTTP 200 can contain a failed insert; successful siblings require readback by key', async () => {
+  const { access, writes } = fixture((url, req) => {
+    if (url.pathname.endsWith('/items/top')) return reply([], 10, 0)
+    if (req.method === 'POST') return reply({ successful: { 0: entry(first, 11) },
+      failed: { 1: { code: 400, message: "invalid title" } }, unchanged: {} }, 11)
+    return reply(entry(first, 11), 11)
+  })
+  const source = selected + '\n@article{b,title={Other},doi={10.1234/b}}'
+  const plan = await syncZotero(access, source, [])
+  const result = await syncZotero(access, source, [], plan.approve!)
+  expect(result.status).toBe('partial')
+  expect(result.actions.map(row => row.outcome)).toEqual(['verified', 'failed'])
+  expect(JSON.stringify(result)).not.toContain(token)
+  expect(writes).toHaveLength(1)
+})

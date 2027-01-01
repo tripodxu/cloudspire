@@ -48,6 +48,13 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Standalone bibliography exchange, without loading model or session state.
+  if (args[0] === 'zotero-sync') {
+    const { runZoteroSync } = await import('./zoteroSync.js')
+    process.exitCode = await runZoteroSync(args.slice(1))
+    return
+  }
+
   // For all other paths, load the startup profiler
   const {
     profileCheckpoint
