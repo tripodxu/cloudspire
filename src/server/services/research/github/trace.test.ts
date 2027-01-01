@@ -198,6 +198,27 @@ test('ambiguous preprint versions and disappeared settings do not carry forward 
   } finally { store.close() }
 })
 
+test('README punctuation, Markdown emphasis and resolver parameters preserve edition conflicts', async () => {
+  const { store, trace, files } = await fixture()
+  const prior = 'arXiv:2407.01234v1'
+  try {
+    for (const earlier of [prior + '。', '**' + prior + '**', '__' + prior + '__',
+      'https://arxiv.org/abs/2407.01234v1，初版。', 'https://doi.org/10.48550/arXiv.2407.01234v1?download=1']) {
+      files.set('README.md', paper + '，旧版 ' + earlier)
+      const result = await trace()
+      expect(result.paper, earlier).toMatchObject({ status: 'version-unconfirmed', candidates: [
+        { id: paper, anchor: { line: 1 } }, { id: prior, anchor: { line: 1 } },
+      ] })
+    }
+    files.set('README.md', [
+      '**' + paper + '**', 'https://doi.org/10.48550/arXiv.2407.01234v2#ref',
+      'https://example.test/?ref=10.48550/arXiv.2407.01234v1', prior + 'not-a-version', 'data_' + prior,
+    ].join('\n'))
+    expect((await trace()).paper).toMatchObject({ status: 'mentioned', observed: paper,
+      anchor: { line: 1, text: '**' + paper + '**' } })
+  } finally { store.close() }
+})
+
 test('a long README line can establish version ambiguity without becoming a citation', async () => {
   const { store, trace, files } = await fixture()
   const long = 'Supplementary material '.repeat(24) + paper

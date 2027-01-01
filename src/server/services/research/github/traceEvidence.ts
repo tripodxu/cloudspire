@@ -129,9 +129,13 @@ function literature(root: string, file: TraceFile | undefined, expected?: string
   const editions = new Set<string>()
   let incomplete = false
   for (const [i, line] of file.text.split(/\r?\n/).entries()) {
-    const candidates = line.matchAll(/(?:\b10\.\d{4,9}(?:\.\d+)*\/[^\s<>"'\x60\]]+|\barxiv\s*:\s*[^\s<>"'\x60\]]+|https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/[^\s<>"'\x60\]]+)/giu)
-    for (const [raw] of candidates) {
-      const id = paperId(raw.replace(/[.,;]+$/u, '').replace(/\)$/, s => raw.includes('(') ? s : ''))
+    // Consume whole URLs, including query strings, so only the resolver path
+    // supplies an identifier. Keep the original line untouched for citations.
+    const candidates = line.matchAll(/(?<!\w)(\*{1,3}|_{1,3}|~~)?((?:https?:\/\/|10\.\d{4,9}(?:\.\d+)*\/|arxiv\s*:\s*)[^\s<>"'\x60\[\]，。；、！？：“”‘’（）【】]+)/giu)
+    for (const [, emphasis, raw] of candidates) {
+      let token = raw!.replace(/[.,;]+$/u, '')
+      if (emphasis && token.endsWith(emphasis)) token = token.slice(0, -emphasis.length)
+      const id = paperId(token.replace(/\)$/, s => token.includes('(') ? s : ''))
       if (!id || (expected && family(id) !== family(expected)) || references.has(id)) continue
       // Two distinct identifiers in this family suffice to rule out a
       // unique edition, even if one of their lines is too long to cite.
