@@ -8,6 +8,9 @@ import { launchPauseReason, type LaunchPause } from '../../../../../src/shared/r
 import type { UIMessage } from '@/types/chat'
 import type { TranslationKey } from '@/i18n'
 import { studyMethodKey, studyResultSummary } from '@/components/chat/toolCallPresentation'
+import { proof, receiptId, sourceHash, type StudyLink } from './studyTrace'
+
+export type { StudyLink } from './studyTrace'
 
 type Call = Extract<UIMessage, { type: 'tool_use' }>
 type Result = Extract<UIMessage, { type: 'tool_result' }>
@@ -19,7 +22,6 @@ const plan = z.object({
   action: z.literal('plan'), purpose: z.enum(['analysis', 'literature', 'design']), objectives: z.array(objective).min(1).max(8),
   deliverable: z.enum(['program', 'document', 'data', 'figure']).optional(),
 })
-const receiptId = z.string().regex(/^[a-f0-9]{24}$/)
 const column = z.string().min(1).max(128)
 const series = z.object({ series: z.object({ value: z.string().trim().pipe(column) }) })
 const conditions = z.array(z.strictObject({
@@ -30,7 +32,7 @@ const conditions = z.array(z.strictObject({
 const rowCount = z.int().min(1).max(100000)
 const filteredSeries = z.object({ source: receiptId, objective: id, series: z.object({ where: conditions }) })
 const filteredResult = z.object({
-  objective: id, sourceHash: z.string().regex(/^[a-f0-9]{12}$/), statistics: z.looseObject({ rows: rowCount }),
+  objective: id, sourceHash, statistics: z.looseObject({ rows: rowCount }),
   settings: z.object({ selection: z.object({ conditions, matchedRows: rowCount, totalRows: rowCount }) }),
 })
 const utc = z.string().min(1).max(32)
@@ -57,18 +59,20 @@ const correction = z.object({
   issues: z.array(z.object({ objective: id, code: z.string().optional(), link: z.string().optional() })).min(1).max(256),
 })
 const recheck = z.object({ objectives: z.array(id).max(8) })
+const changes = recheck.extend({ reports: z.array(receiptId).max(12).optional().catch(undefined) })
 const trialRequest = z.object({
   objective: id, source: receiptId, step: z.enum(['control', 'repair', 'sensitivity', 'replication']), parent: receiptId.optional(),
 })
+const mismatch = z.enum(['format', 'sample', 'metric', 'value'])
 const trialReply = z.object({
-  trial: trialRequest.extend({ state: z.enum(['observed', 'failed', 'mismatch']), repairs: z.int().min(0).max(2) }),
+  trial: trialRequest.extend({ state: z.enum(['observed', 'failed', 'mismatch']), repairs: z.int().min(0).max(2),
+    reason: mismatch.optional().catch(undefined) }),
   remaining: z.int().min(0).max(7).optional(),
 })
 const poll = z.object({
   id: receiptId, tool: z.literal('TaskOutput'), kind: z.literal('command'),
   state: z.enum(['ok', 'failed', 'pending', 'partial']), usable: z.boolean(),
 })
-const proof = z.object({ id: receiptId, via: z.string(), metric, value: z.number().optional(), utc: utc.optional(), row: z.unknown().optional() })
 const assessment = z.object({ id, verdict, links: z.array(proof).max(8) })
 type Rows = z.infer<typeof request>['assessments']
 type Repair = { ticket: z.infer<typeof ticket>, rows: Rows }
@@ -76,9 +80,16 @@ type Verdict = z.infer<typeof verdict>
 type RowCounts = { matchedRows: number; totalRows: number }
 type Table = { hash: string; totalRows: number; conflict?: boolean }
 type Selection = { table: Table; conditions: string; rows: RowCounts; statistics: Record<string, unknown> }
-type Decision = { verdict: Verdict; method?: TranslationKey; selection?: RowCounts }
-type Calculation = { objective?: string | null; column?: string; selection?: Selection }
+type Decision = { verdict: Verdict; method?: TranslationKey; selection?: RowCounts; links?: StudyLink[] }
+type Calculation = { objective?: string | null; column?: string; selection?: Selection; hash?: string | null }
 type TrialNotice = { key: TranslationKey; budget?: { repairs: number; remaining: number } }
+type TrialFailure = {
+  state: 'failed' | 'mismatch'
+  step: z.infer<typeof trialRequest>['step']
+  source: string
+  repairs: number
+  reason?: z.infer<typeof mismatch>
+}
 export type Objective = z.infer<typeof objective>
 export function presentObjective(item: Objective, language: ResearchLanguage, translations?: ReadonlyMap<string, string>): Objective {
   const display = (text: string) =>
@@ -95,6 +106,8 @@ export type StudyPath = {
   pause?: LaunchPause
   job?: TranslationKey
   trials?: Map<string, TrialNotice>
+  failures?: Map<string, TrialFailure[]>
+  reportsExpired?: boolean
   fileRequested?: boolean
   review?: { status: 'unverified' | 'revise' } | { status: 'checked'; open: number; verdicts: Map<string, Decision>; noReadBack: boolean }
   sourceIndex?: ResearchIndex
@@ -141,6 +154,15 @@ function trialNotice(path: StudyPath, call: Call, data: Record<string, unknown>)
     if (remaining !== undefined) {
       if (remaining + trial.repairs > 7) return
       notice.budget = { repairs: trial.repairs, remaining }
+    }
+    if (trial.state !== 'observed') {
+      const { state, source, repairs, step, reason } = trial
+      path.failures ??= new Map()
+      const history = path.failures.get(input.objective) ?? []
+      if (history.length < 8 && !history.some(row => row.source === source)) {
+        history.push({ state, source, step, repairs, ...(state === 'mismatch' && reason && { reason }) })
+        path.failures.set(input.objective, history)
+      }
     }
   }
   path.trials ??= new Map()
@@ -314,14 +336,63 @@ function checkedReview(rows: Rows, data: Record<string, unknown>, purpose: strin
           (purpose === 'analysis' && !links.some(link => link.via === 'calculation' || link.via === 'program')) ||
           (purpose === 'literature' && links.filter(link => link.via === 'paper').length < 2)) return
     } else if (!row.limitation) return
-    // Aggregate counts cannot tell which objective actually had a run.
-    // Only keep the method and counts, never the filter, source or claim.
+    // Keep only the typed locations belonging to this objective. Never copy
+    // the submitted claims, paths, commands or quoted text into a decision.
     const methods = reviewMethodsFor([item])
     const method = methods ? studyMethodKey(methods) : purpose === 'analysis' ? 'research.plan.noLinks' : undefined
     const selection = purpose === 'analysis' && selectedRows(links, calculations)
-    verdicts.set(id, { verdict, method, ...(selection && { selection }) })
+    for (const link of links) {
+      if (link.via !== 'calculation' && link.via !== 'observation') continue
+      const calculation = calculations.get(link.id)
+      if (calculation?.objective === id && calculation.hash) link.sourceHash = calculation.hash
+      const matched = link.locations?.find(place => place.rows)?.rows
+      if (matched && (!selection || selection.matchedRows !== matched.length ||
+          matched.at(-1)! > selection.totalRows)) delete link.locations
+    }
+    verdicts.set(id, { verdict, method, ...(selection && { selection }), ...(links.length && { links }) })
   }
   return { status: 'checked', open: counts.blocked + counts.inconclusive, verdicts, noReadBack: data.readBack === 0 }
+}
+
+// A full inspection and a focused replay have independent observations.
+// A later request replaces only a pending check of the very same scope.
+function inspectionScope(call: Call) {
+  const { source, offset } = call.input as { source?: unknown; offset?: unknown }
+  if (offset !== undefined && offset !== 0) return
+  return source === undefined ? '' : receiptId.safeParse(source).data
+}
+
+function inspectReview(path: StudyPath, source: string, data: Record<string, unknown>) {
+  const review = path.review
+  if (review?.status !== 'checked') return
+  const withdraw = (id: string) => {
+    const prior = review.verdicts.get(id)?.verdict
+    if (prior === 'supported' || prior === 'refuted') review.open++
+    review.verdicts.delete(id)
+    path.trials?.delete(id)
+  }
+  if (source) {
+    // A focused replay can only identify one calculation. It never checks
+    // the reports or the other sources in the review.
+    if (data.status !== 'unavailable') return
+    for (const [id, decision] of review.verdicts) {
+      if (decision.links?.some(link => link.id === source &&
+          (link.via === 'calculation' || link.via === 'observation'))) withdraw(id)
+    }
+    return
+  }
+  if (data.status !== 'working' || data.truncated) return
+  const planned = path.objectives.map(row => row.id)
+  const scope = recheck.safeParse(data)
+  if (data.objectives !== undefined && (!scope.success || !sameIds(scope.data.objectives, planned))) return
+  if (data.recheck === undefined) {
+    if (scope.success && data.truncated === false) delete path.reportsExpired
+    return
+  }
+  const affected = changes.safeParse(data.recheck)
+  if (!affected.success || affected.data.objectives.some(id => !planned.includes(id))) return
+  for (const id of affected.data.objectives) withdraw(id)
+  if (affected.data.reports) path.reportsExpired = affected.data.reports.length > 0
 }
 
 // Read only this human research turn. Subagents, ordinary chat, unmatched
@@ -340,7 +411,7 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
   const seen = new Set<string>()
   const shells = new Map<string, { original?: string; started: number; pause?: LaunchPause }>()
   const reviewing = new Set<string>()
-  const inspections = new Set<string>()
+  const inspections = new Map<string, Call>()
   const calculations = new Map<string, Calculation>()
   const tables = new Map<string, Table>()
   let active: Call | undefined, repair: Repair | undefined
@@ -375,7 +446,10 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
         trialStarted = i
         jobInspection = undefined
       }
-      if (action === 'inspect' && path.review?.status === 'checked') inspections.add(item.toolUseId)
+      if (action === 'inspect' && path.review?.status === 'checked') {
+        const scope = inspectionScope(item)
+        if (scope !== undefined) inspections.set(scope, item)
+      }
       if (purpose && action !== 'inspect' && action !== 'stage') {
         // Serial evidence gathering retires the verdict, not the repair.
         // Overlapping attempts cannot establish which rows were retained.
@@ -434,6 +508,10 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
       } else if ((data.action === 'series' || data.action === 'analyze') && data.status === 'computed' &&
                  typeof data.id === 'string' && receiptId.safeParse(data.id).success) {
         const calculation: Calculation = calculations.get(data.id) ?? {}
+        const digest = sourceHash.safeParse(data.sourceHash)
+        if (digest.success) {
+          calculation.hash = calculation.hash === undefined || calculation.hash === digest.data ? digest.data : null
+        }
         // Old receipts omit the objective. A known conflict stays invalid even if the ID recurs.
         for (const target of [(step.call.input as { objective?: unknown }).objective, data.objective]) {
           if (target === undefined) continue
@@ -451,16 +529,11 @@ export function studyPath(messages: readonly UIMessage[]): StudyPath | undefined
         if (!calculations.has(data.id) || sameSelection(calculation.selection, selected)) calculation.selection = selected
         else delete calculation.selection
         calculations.set(data.id, calculation)
-      } else if (data.action === 'inspect' && data.status === 'working' && path.review?.status === 'checked' &&
-                 inspections.delete(item.toolUseId)) {
-        // A later inspection can retire one corrected original without
-        // revoking the independent objectives from the same review.
-        const affected = recheck.safeParse(data.recheck)
-        if (affected.success) for (const id of affected.data.objectives) {
-          const prior = path.review.verdicts.get(id)?.verdict
-          if (prior === 'supported' || prior === 'refuted') path.review.open++
-          path.review.verdicts.delete(id)
-          path.trials?.delete(id)
+      } else if (data.action === 'inspect') {
+        const scope = inspectionScope(step.call)
+        if (scope !== undefined && inspections.get(scope) === step.call) {
+          inspections.delete(scope)
+          inspectReview(path, scope, data)
         }
       } else if (data.action === 'review') {
         if (!purpose || !latest) continue

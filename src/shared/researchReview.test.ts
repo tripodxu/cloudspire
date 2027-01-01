@@ -33,7 +33,7 @@ test('an unresolved objective cannot borrow a calculation from a sibling in the 
   expect(reviewMethodsFor([{ links: [{ via: 'calculation', id, value: 4 }] }])).toBeUndefined()
 })
 
-test('only a qualified point or arithmetic result can carry diagnostic scope', () => {
+test('only qualified diagnostic points and arithmetic count as observations and calculations', () => {
   const calculation = { via: 'calculation', scope: 'diagnostic', id, metric: 'combined.value', value: -2 }
   expect(reviewCounts(report([calculation]))?.methods).toMatchObject({ calculations: 1, sameInput: 0 })
   for (const invalid of [{ via: 'excerpt' }, { metric: 'paired.rmse' }, { sameInputRun: attempt }, { value: Infinity }]) {
@@ -52,6 +52,18 @@ test('only a qualified point or arithmetic result can carry diagnostic scope', (
     expect(reviewCounts({ ...input, assessments: [{ id: 'x', verdict, links: [point] }],
       status: 'reviewed', blocked: 0 })?.methods).toBeUndefined()
     expect(reviewCounts(input)?.methods).toBeUndefined()
+  }
+})
+
+test('a partial grid can report area coverage without certifying skill or an independent run', () => {
+  const area = { via: 'calculation', scope: 'diagnostic', id, metric: 'byArea.coverage', value: 0.75 }
+  expect(reviewCounts(report([area]))?.methods).toMatchObject({ calculations: 1, sameInput: 0 })
+  for (const verdict of ['supported', 'refuted']) {
+    expect(reviewMethodsFor([{ verdict, links: [area] }])).toBeUndefined()
+  }
+  for (const extra of [{ sameInputRun: attempt }, { via: 'observation' }, { value: -1 }, { value: 1.1 },
+    { value: '0.75' }, { metric: 'byArea.coverage.private' }]) {
+    expect(reviewCounts(report([{ ...area, ...extra }]))?.methods).toBeUndefined()
   }
 })
 

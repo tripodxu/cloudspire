@@ -61,6 +61,7 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   parentDigest?: string
   /** Original read IDs in reference, estimate, baseline order. Never infer by filename. */
   tableInputs?: readonly string[]
+  matchedRows?: readonly number[]
   /** Extra originals used in a replayed comparison. Never command-line arguments or paths. */
   forecasts?: Pick<StudyReceipt, 'digest' | 'fileKey' | 'artifact'>[]
   observedColumn?: string

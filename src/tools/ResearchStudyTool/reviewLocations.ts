@@ -5,6 +5,7 @@ type Location = {
   role: 'reference' | 'estimate' | 'baseline' | 'read' | 'program' | 'output'
   anchor: string
   row?: number
+  rows?: readonly number[]
 }
 type Proof = { id: string; via: string; row?: number; programRead?: string; sameInputRun?: string }
 type Review = { action: string; assessments?: { links: Proof[] }[] }
@@ -21,8 +22,9 @@ export function locateReview(review: Review, sources: StudySources): Record<stri
       const item = id && sources.get(id)
       if (!item || !item.displayKey || item.superseded || item.state !== 'ok' ||
           (item.kind !== 'read' && item.kind !== 'command')) return
-      const anchor = fingerprint([item.displayKey, item.digest]).slice(0, 24)
-      locations.push({ role, anchor, ...(row !== undefined && { row }) })
+      const rows = role === 'read' && row === undefined ? source?.matchedRows : undefined
+      const anchor = fingerprint([item.displayKey, item.digest, ...(rows ? [rows] : [])]).slice(0, 24)
+      locations.push({ role, anchor, ...(row !== undefined && { row }), ...(rows && { rows }) })
     }
     if (source.kind === 'calculation') {
       const inputs = source.tableInputs

@@ -472,6 +472,7 @@ function restore(history: History, sources: StudySources, focus?: string) {
       ...(scope && { scope }),
       ...(input.action === 'series' && input.series.at && { observedColumn: input.series.value }),
       ...(linked && { forecasts: linked.forecasts }),
+      ...(sourceRows && sourceRows.length <= 32 && { matchedRows: sourceRows }),
       tableInputs: calculationReads(input), parentDigest: original.digest, sourceHash: original.sourceHash, artifact: original.artifact,
       fileKey: original.fileKey, objective: input.objective })
   }
@@ -1033,6 +1034,9 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
         : '') +
       (assessments.some(row => row.cases)
         ? 'Report event counts, missed events, tradeoffs and deletion sensitivity. Limit conclusions to the observed windows. Different windows can share a weather system. '
+        : '') +
+      (state.plan.purpose === 'literature'
+        ? 'Use the printed byline without expanding or rearranging names. Do not infer subgroup composition from marginal totals. Label assumptions and keep unverifiable allocations out of the findings. '
         : '') +
       (citesBody ? 'Give each original its exact title, year and printed DOI when available. For a direct quote, copy the accepted quote field verbatim from the matching review input. Keep source and one-based receipt lines (line–endLine) together, one source per item. Paraphrase without quotation marks if unsure. Never infer printed pages or authors. Match each number to its population, variable, aggregation and time span. Distinguish sampling, event separation, duration and reporting windows. Limit claims to the scope shared by both sources. A proposed test must cover the claim. Separate shared inputs from independent checks. ' : '') +
       (partial ? 'Review is partial. Name the unresolved objectives, what is missing and the next test. ' : '') +

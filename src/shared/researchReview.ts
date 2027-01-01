@@ -32,11 +32,13 @@ export function reviewMethodsFor(rows: { verdict?: unknown, links?: unknown }[])
     for (const link of row.links) {
       if (!receipt(link?.id) || (link.sameInputRun !== undefined && link.via !== 'calculation')) return
       if (link.scope === 'diagnostic') {
-        // A point calculation can locate arithmetic without demonstrating
-        // physical alignment, an independent check or a decisive result.
+        // A point or incomplete grid can document a measurement without
+        // demonstrating physical alignment or a decisive result.
         const point = link.via === 'observation' && link.metric === 'points.p0.value'
         const combined = link.via === 'calculation' && link.metric === 'combined.value'
-        if ((row.verdict !== 'inconclusive' && row.verdict !== 'blocked') || (!point && !combined) ||
+        const coverage = link.via === 'calculation' && link.metric === 'byArea.coverage' &&
+          typeof link.value === 'number' && link.value >= 0 && link.value <= 1
+        if ((row.verdict !== 'inconclusive' && row.verdict !== 'blocked') || (!point && !combined && !coverage) ||
             link.sameInputRun !== undefined) return
       } else if (link.scope !== undefined) {
         const scope = link.scope
