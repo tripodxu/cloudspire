@@ -25,6 +25,42 @@ const add = (input: FileData, name: string, value: string) => ({ ...input,
 const all = [obs, model, base]
 
 describe('local comparison of complete forecast files', () => {
+  it('only compares regions after all original station IDs, region memberships and clocks agree', () => {
+    const regions = all.map((f, i) => ({ ...f, text: f.text.split('\n').map((line, row) =>
+      line + ',' + (row ? line.startsWith('015,') ? '02' : '2' : ['region_id', '区域', 'region'][i])).join('\n') }))
+    const result = compareForecastFiles(regions)
+    expect(result).toMatchObject({
+      status: 'scored', keys: ['level', 'region', 'station'], triple: { groups: { kind: 'region', valid: 2,
+        interval: { status: 'spatial' }, groups: [{ row: 1, usable: 2 }, { row: 3, usable: 1 }] } },
+    })
+    const subset = compareForecastFiles(regions, ['015', '004'])
+    expect(subset).toMatchObject({
+      status: 'scored', selection: { stations: ['004', '015'], total: 3 },
+      triple: { groups: { groups: [{ row: 2, usable: 1 }, { row: 3, usable: 1 }] } },
+      sources: { reference: { rows: [2, 3] }, estimate: { rows: [3, 1] }, baseline: { rows: [1, 2] } },
+    })
+    const [truth, estimate, baseline] = regions as [FileData, FileData, FileData]
+    for (const changed of [
+      base, edit(baseline, ',02', ',2'), { ...baseline, text: baseline.text.replace(/,2$/u, ',bad') },
+      { ...baseline, text: baseline.text.replace(/,2$/u, ',NA') }, edit(baseline, '008,3', '004,3'),
+    ]) expect(compareForecastFiles([truth, estimate, changed], ['004', '015']).status).toBe('blocked')
+    const request = '按区域分组，比较两套风速预报的 MAE'
+    expect(checkForecastQuestion(result, '比较两套风速预报')).toMatchObject({ status: 'scored' })
+    expect(checkForecastQuestion(result, '按区域分组，比较两套 10 米风速预报')).toMatchObject({ status: 'scored' })
+    expect(checkForecastQuestion(result, '按区域分组，比较两套 50 米风速预报')).toMatchObject({ status: 'blocked' })
+    expect(checkForecastQuestion(result, request)).toMatchObject({ status: 'scored' })
+    expect(checkForecastQuestion(result, 'compare two wind speed forecasts, group by region')).toMatchObject({ status: 'scored' })
+    expect(checkForecastQuestion(subset, '按区域分组，比较两套风速预报，站号 004 和 015')).toMatchObject({ status: 'scored' })
+    expect(checkForecastQuestion(compareForecastFiles(all), request)).toEqual({ status: 'blocked', reason: 'support' })
+    for (const q of [
+      '比较两套华南预报', 'compare both forecasts in Hawaii',
+      '比较两套区域 A 预报', '比较两套华东地区预报', '按区域分组，比较两套华南预报', '按区域分组，比较两套台风预报，仅保留掩膜内',
+      '比较两套预报，按区域分组，30°N 至 35°N', '比较两套预报，按经纬度范围分组',
+      'compare both forecasts for region 2', 'compare two forecasts, group by region, use a land mask',
+      'compare two forecasts, group by region, in Hawaii',
+    ]) expect(checkForecastQuestion(result, q), q).toEqual({ status: 'blocked', reason: 'support' })
+  })
+
   it('joins by textual station in any file order, keeps provenance and checks both error rankings', () => {
     const result = compareForecastFiles([base, calibration, model, obs])
     expect(result).toMatchObject({

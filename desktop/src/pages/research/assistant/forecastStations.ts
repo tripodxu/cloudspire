@@ -15,8 +15,14 @@ function identifier(text: string) {
   return id
 }
 
+// Only an isolated grouping clause is metadata. A named area or spatial
+// filter must survive parsing so it cannot turn into a full-network score.
+export function withoutRegionGroup(text: string) {
+  return text.replace(/(^|[,，。;；!！?？\n])\s*(?:[请請]?按(?:照)?[区區]域(?:分[组組]|整[组組]留出)|(?:please )?(?:group(?:ed)? by|leave out each) regions?[.]?)\s*(?=$|[,，。;；!！?？\n])/iu, '$1')
+}
+
 export function stationSelection(question: string) {
-  const text = question.normalize('NFKC')
+  const text = withoutRegionGroup(question.normalize('NFKC'))
   for (const match of text.matchAll(label)) {
     const first = match.index + match[0].length
     let rest = text.slice(first).replace(/^\s*(?:[:=#为為]\s*)?/u, '')

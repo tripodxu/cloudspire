@@ -1,6 +1,7 @@
 import { useTranslation } from '@/i18n'
 import type { LocalTable } from './trials'
 import { numberLabel, tripleFindings } from './tableReportContent'
+import { ForecastGroups } from './ForecastGroups'
 
 export function TripleCheck({ triple, translate }: {
   triple: NonNullable<LocalTable['triple']>
@@ -11,7 +12,7 @@ export function TripleCheck({ triple, translate }: {
   const { reference, review, statistics } = triple
   const { paired, baseline } = statistics
   if (!review.verified || !paired || !baseline) return null
-  const { scope, results, wins, limits } = tripleFindings(triple, t)
+  const { scope, results, wins, limits, grouped } = tripleFindings(triple, t)
   const roles = [t('research.assistant.tripleBaseline'), t('research.assistant.tripleCandidate')]
   return (
     <section className="min-w-0 space-y-1.5 tabular-nums">
@@ -49,6 +50,7 @@ export function TripleCheck({ triple, translate }: {
         <p>{direction}</p>
         {change && <p>{change}</p>}
       </div>)}
+      {grouped && <ForecastGroups review={grouped} />}
       {wins && <details className="space-y-1 text-xs text-[var(--color-text-secondary)]">
         <summary className="cursor-pointer rounded-[var(--radius-sm)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]">
           {wins}

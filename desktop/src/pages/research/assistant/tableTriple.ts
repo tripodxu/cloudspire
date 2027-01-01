@@ -1,6 +1,9 @@
 import { trialInstant } from '../../../../../src/shared/researchLocalTrial'
 import { scoreTable, table, type ColumnQuality } from '../../../../../src/tools/ResearchStudyTool/columns'
 import { reviewBaseline } from '../../../../../src/tools/ResearchStudyTool/pairReview'
+import {
+  forecastGroupKind, reviewForecastGroups, type ForecastGroupKind, type ForecastGroupReview,
+} from '../../../../../src/tools/ResearchStudyTool/forecastGroups'
 import { withoutLocalDirectives } from './intent'
 import { qualityColumn } from './tableScope'
 
@@ -8,6 +11,7 @@ type Columns = { reference: string, baseline: string, estimate: string }
 type Metric = 'MAE' | 'RMSE' | 'MSE' | 'bias'
 export type Triple = Columns & { metrics: Metric[] }
 export type TripleResult = Triple & {
+  groups?: ForecastGroupReview
   statistics: ReturnType<typeof scoreTable>
   review: NonNullable<ReturnType<typeof reviewBaseline>>
 }
@@ -90,14 +94,30 @@ export function selectTriple(text: string, mentions: Mention[]): Triple | 'tripl
   return { reference, baseline: control, estimate, metrics: [...metrics] }
 }
 
-const site = /^(?:station|site|sensor)(?:[_ -]?(?:id|code|no|number))?$|^站[号號点點]?$|^站[点點]?[编編][号號]$/iu
+const site = (name: string) => forecastGroupKind(name) === 'station'
 const context = /^(?:units?|variable|element|lead(?:[_ -]?time)?|level|[单單]位|[变變]量|要素|[时時]效|[层層]次)$/iu
 const separate = /(?:^|[_ -])(?:units?|variable|element|lead|level|time|date|timestamp)(?:$|[_ -])|[单單]位|[变變]量|[时時]效/iu
+
+// A group instruction can only occupy its own clause. Matching part of a
+// spatial filter ("only ...") would silently score the unrestricted sample.
+export function requestedGroup(clause: string): { kind: ForecastGroupKind, literal?: string } | undefined {
+  const explicit = /^(?:[请請])?按(?:照)?(.{1,32}?)(?:分[组組]|整[组組]留出|逐[组組][复復]核|留一[组組][复復]核)$/u.exec(clause)
+    ?? /^(?:please )?(?:group(?:ed)? by|leave out each) (.{1,32}?)[.]?$/u.exec(clause)
+  const group = explicit?.[1]?.trim()
+  if (!group) return
+  if (/^(?:(?:weather )?events?|(?:天气|天氣)?[过過]程|事件)$/u.test(group)) return { kind: 'event' }
+  if (/^(?:time blocks?|[时時][间間][块塊])$/u.test(group)) return { kind: 'block' }
+  if (/^(?:regions?|[区區]域|分[区區])$/u.test(group)) return { kind: 'region' }
+  if (/^(?:stations?|sites?|站[点點号號]?)$/u.test(group)) return { kind: 'station' }
+  const kind = forecastGroupKind(group)
+  if (kind) return { kind, literal: group }
+}
 
 // Require one common measurement context. A site can disambiguate a time,
 // but a different unit, variable or lead is not another observation key.
 export function verifyTriple(
   text: string, { metrics, ...roles }: Triple, clocks: string[], calendar: string[], missing: number[], quality?: ColumnQuality,
+  requested?: ReturnType<typeof requestedGroup>,
 ): TripleResult | 'tripleInvalid' | 'verification' {
   const { fields, cells, records } = table(text)
   // The existing paired trial format has both issue and valid times. They
@@ -105,10 +125,10 @@ export function verifyTriple(
   const issued = clocks.length === 2 ? clocks.find(name => /^issue[_ -]?time$/iu.test(name)) : undefined
   const time = clocks.length === 2 ? clocks.find(name => /^valid[_ -]?time$/iu.test(name)) : clocks[0]
   if (clocks.length > 1 && (!issued || !time)) return 'tripleInvalid'
-  const sites = fields.filter(name => site.test(name))
+  const sites = fields.filter(site)
   const metadata = fields.filter(name => context.test(name))
   if (sites.length > 1 || Object.values(roles).some(name => qualityColumn(name) || metadata.includes(name)) ||
-    fields.some(name => !clocks.includes(name) && !metadata.includes(name) && separate.test(name))) return 'tripleInvalid'
+    fields.some(name => !clocks.includes(name) && !metadata.includes(name) && !forecastGroupKind(name) && separate.test(name))) return 'tripleInvalid'
   const keys = [...sites, ...time ? [time] : calendar]
   const instant = time ? fields.indexOf(time) : -1
   const origin = issued ? fields.indexOf(issued) : -1
@@ -147,5 +167,19 @@ export function verifyTriple(
   const absolute = metrics.includes('MAE')
   const review = reviewBaseline(text, columns, statistics, absolute)
   if (!review?.verified || (absolute && !review.absolute)) return 'verification'
-  return { ...roles, metrics, statistics, review }
+  const loss = metrics.some(metric => metric !== 'bias')
+  const labels = fields.filter(name => {
+    const kind = forecastGroupKind(name)
+    return kind && !Object.values(roles).includes(name) && name !== quality?.column &&
+      (requested ? kind === requested.kind && (!requested.literal || requested.literal === name.normalize('NFKC').toLowerCase())
+        : kind !== 'station')
+  })
+  if (requested && (!loss || labels.length !== 1)) return 'tripleInvalid'
+  // When a grouping is unambiguous, supplement the full result. Site-only
+  // rows already have a deletion check, so use site blocks only for repeats.
+  const candidate = labels.length === 1 ? labels[0]
+    : !labels.length && (time || calendar.length) ? sites[0] : undefined
+  const grouped = loss && candidate ? reviewForecastGroups(text, columns, candidate, time) : undefined
+  const redundant = !requested && !labels.length && (grouped?.status !== 'reviewed' || grouped.listed === statistics.rows)
+  return { ...roles, metrics, statistics, review, ...(grouped && !redundant && { groups: grouped }) }
 }

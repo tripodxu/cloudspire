@@ -3,7 +3,7 @@ import { inspectTable, scoreTable, table, type ColumnQuality } from '../../../..
 import { combineSeriesPoint, compareSeriesLabels } from '../../../../../src/tools/ResearchStudyTool/series'
 import { exactChange, tableConditions, type QualitySelection } from './tableConditions'
 import { exactPoint } from './tablePoint'
-import { selectTriple, verifyTriple, type Mention, type Triple, type TripleResult } from './tableTriple'
+import { requestedGroup, selectTriple, verifyTriple, type Mention, type Triple, type TripleResult } from './tableTriple'
 import { qualityColumn, requestsPoint } from './tableScope'
 import { reviewPairs } from '../../../../../src/tools/ResearchStudyTool/pairReview'
 import { calendarAxis, calendarRequest, type CalendarCadence, type CalendarPeriod } from './calendarRequest'
@@ -69,8 +69,15 @@ function sampleRequest(question: string, previous: readonly number[], calendar: 
   const clauses: string[] = []
   const missingValues = new Set<number>()
   let change: 'replace' | 'clear' | undefined
+  let group: ReturnType<typeof requestedGroup>
   for (const part of question.split(/[。;!?\n]|(?<!\d),|,(?!\s*[+-]?\d)/u)) {
     const clause = part.trim()
+    const requested = requestedGroup(clause)
+    if (requested) {
+      if (group || point || calendar) return
+      group = requested
+      continue
+    }
     if (resetFill.test(clause)) {
       if (change === 'replace') return
       change = 'clear'
@@ -96,7 +103,7 @@ function sampleRequest(question: string, previous: readonly number[], calendar: 
       if (missingValues.size > 16) return
     }
   }
-  return { question: clauses.join(', '), missingValues: change ? [...missingValues] : [...previous] }
+  return { group, question: clauses.join(', '), missingValues: change ? [...missingValues] : [...previous] }
 }
 
 // Only literal headers can select fields. Resolve longer names first so that
@@ -261,7 +268,7 @@ export function inspectLocalTable(
   if (scope.issue) return { ...inventory, issue: scope.issue }
   if (quality && (timeField.test(fold(quality.column)) || calendarField.test(fold(quality.column)) ||
       identifier.test(fold(quality.column)))) return { ...inventory, issue: 'quality' }
-  if (requestsTrial(question)) return { ...inventory, issue: 'unsupported' }
+  if (requestsTrial(question) || (parsed?.group && scope.change)) return { ...inventory, issue: 'unsupported' }
   const inputs = inventory.columns.filter(c => c.name !== quality?.column)
   if (scope.change || point) {
     const labels = inputs.filter(c => timeField.test(fold(c.name)) || /^iso[_ -]time$/i.test(c.name))
@@ -309,11 +316,12 @@ export function inspectLocalTable(
   if (typeof selected === 'string') {
     return { ...inventory, issue: calendar && (!axis || selected !== 'ambiguous') ? 'calendar' : selected }
   }
+  if (parsed.group && !('baseline' in selected)) return { ...inventory, issue: 'unsupported' }
   if ('baseline' in selected) {
     const clocks = names.filter(name => timeField.test(fold(name)) || /^iso[_ -]time$/i.test(name))
     const calendarKeys = names.filter(name => calendarField.test(fold(name)))
     try {
-      const triple = verifyTriple(text, selected, clocks, calendarKeys, missingValues, quality)
+      const triple = verifyTriple(text, selected, clocks, calendarKeys, missingValues, quality, parsed.group)
       return typeof triple === 'string' ? { ...inventory, issue: triple } : { ...inventory, triple }
     } catch {
       return { ...inventory, issue: 'tripleInvalid' }

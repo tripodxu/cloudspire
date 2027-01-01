@@ -6,7 +6,7 @@ import type { TranslationKey } from '@/i18n'
 import { findMentionRanges, mentionModelText, type ComposerMention } from '@/lib/composerMentions'
 import { datasetExtension, hasDatasetName } from '@/lib/desktopHost/researchDataset'
 import type { RunInput } from '@/pages/research/brainstorm/client'
-import { stationSelection } from './forecastStations'
+import { stationSelection, withoutRegionGroup } from './forecastStations'
 import { inventoryQuestion, rowMetric } from './inventoryScope'
 import { hasBooleanLookup } from './passageMatch'
 import { exactStamp, requestsPoint, requestsQuality, requestsTimeChange } from './tableScope'
@@ -759,7 +759,7 @@ export function folderCheckScope(question: string) {
       requestsQuality(text) || repositorySubject.test(text) || codeResource.test(text) ||
       withoutWebLinks(text) !== text || datasetFile.test(text) ||
       /[只仅僅]|[排去剔]除|[过過][滤濾]|忽略|跳[过過]|限定|[筛篩][选選]|列出|清[单單]|[设設][计計]|[计計][划劃]|[拟擬]定|[发發][给給]|即可|[阈閾]值/u.test(text) ||
-      /(?:[头頭前后後第]\s*[一二三四五六七八九十百千万两兩\d]+|[每逐])\s*[个個行列日月年站]|限\s*\d|[选選](?:择|擇|取)|[截裁]取|(?:按|指定)[区區]域/u.test(text) ||
+      /(?:[头頭前后後第]\s*[一二三四五六七八九十百千万两兩\d]+|[每逐])\s*[个個行列日月年站]|限\s*\d|[选選](?:择|擇|取)|[截裁]取|(?:按|指定)[区區]域/u.test(withoutRegionGroup(text)) ||
       (/站[号號]\s*(?:[为為:=：]|\w)/u.test(text) && !stationSelection(text)) ||
       /\b(?:except|exclude|skip|only|filter|list|plan|design|propose|threshold|first|last|subset|instead|select|limit)\b/iu.test(text)) return
   const citations = /(?:文[献獻]|引文|[论論]文)(?:的)?(?:索引|清[单單]|目[录錄]|引用)|索引(?:文[献獻]|[论論]文)|[参參]考文[献獻]|[书書]目|\b(?:citations?|bibliography|bibliographies|references?|paper index)\b/iu.test(text) &&

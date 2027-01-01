@@ -68,8 +68,9 @@ test('resamples whole disjoint blocks as paired units with fixed row weights and
   // 2K - (12-K), and the row-weighted denominator is 2K + (12-K).
   const possible = Array.from({ length: 13 }, (_, k) => (3 * k - 12) / (12 + k))
   for (const limit of result.interval.mae) expect(possible).toContain(limit)
-  expect(result.interval.mae[0]).toBeLessThan(0)
-  expect(result.interval.mae[1]).toBeGreaterThan(0)
+  // With seed 1 exactly 25 draws have K <= 2, and 22 have K > 9.
+  // Check the lower endpoint at the exact nearest-rank boundary.
+  expect(result.interval.mae).toEqual([-3 / 7, 5 / 7])
 })
 
 test('refuses an interval for overlapping or undated events, including unknown time zones', () => {
@@ -106,6 +107,10 @@ test('never interprets a missing label, role, area or single group as independen
   expect(forecastGroupKind('時間塊')).toBe('block')
   expect(forecastGroupKind('model_id')).toBeUndefined()
   expect(forecastGroupKind('station_name')).toBeUndefined()
+  expect(forecastGroupKind('sensor_id')).toBe('station')
+  expect(forecastGroupKind('站')).toBe('station')
+  for (const name of ['weather_event_id', 'episode_id', 'storm_id']) expect(forecastGroupKind(name)).toBe('event')
+  for (const name of ['event_flag', 'event', '事件']) expect(forecastGroupKind(name)).toBeUndefined()
 })
 
 test('limits work for very many blocks and never rounds an unrepresentable margin to a tie', () => {

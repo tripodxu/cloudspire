@@ -10,8 +10,9 @@ type Group = { row: number, total: number, usable: number, start: number, end: n
 
 export function forecastGroupKind(column: string): ForecastGroupKind | undefined {
   const key = column.normalize('NFKC').toLowerCase().replace(/[ _-]/gu, '')
-  if (seriesDimension(key) === 'site' && !/name|名/u.test(key)) return 'station'
-  if (/^(?:event(?:id|code)?|(?:weather|storm|episode)id|(?:天气|天氣)?[过過]程(?:[编編][号號])?|事件(?:[编編][号號])?)$/u.test(key)) return 'event'
+  if ((seriesDimension(key) === 'site' && !/name|名/u.test(key)) ||
+      /^(?:sensor(?:id|code|no|number)?|站(?:[编編][号號])?)$/u.test(key)) return 'station'
+  if (/^(?:event(?:id|code)|(?:weather|storm|episode)event(?:id|code)?|(?:storm|episode)id|(?:天气|天氣)?[过過]程(?:[编編][号號])?|事件[编編][号號])$/u.test(key)) return 'event'
   if (/^(?:timeblock(?:id)?|[时時][间間][块塊](?:[编編][号號])?)$/u.test(key)) return 'block'
   if (/^(?:region(?:id|code)?|(?:[区區]域|分[区區])(?:[编編][号號])?)$/u.test(key)) return 'region'
 }

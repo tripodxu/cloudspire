@@ -3,7 +3,7 @@ import { numericLevel } from '../../../../../src/tools/ResearchStudyTool/measure
 import { sourceTime } from '../../../../../src/tools/ResearchStudyTool/measurementKeys'
 import type { ForecastComparison } from './forecastFiles'
 import { matchesForecastPeriod } from './forecastPeriod'
-import { sameStations, stationSelection } from './forecastStations'
+import { sameStations, stationSelection, withoutRegionGroup } from './forecastStations'
 
 type Scored = Extract<ForecastComparison, { status: 'scored' }>
 
@@ -99,11 +99,30 @@ function matchesTime(result: Scored, question: string) {
   return true
 }
 
+// Only support grouping an existing common station sample, never invent
+// a polygon, administrative boundary or mask from the user's words.
+function commonRegionSample(text: string) {
+  const rest = text.toLowerCase()
+    .replace(/(?:\bt\s*\+\s*|\bf)\d{1,3}\b|\d+(?:\.\d+)?\s*(?:小时|小時|米|百帕|h\b|m\b|hpa\b|hours?\b)/gu, ' ')
+    .replace(/(?:[请請]|[复復]核|[检檢][验驗]|比[较較]|[对對]比|[计計]算|[两兩二2][种種套份个個组組张張款项項]?|候[选選]|基[线線准準]|[对對]照|[预預][报報测測]|[观觀][测測]|[实實][况況]|[误誤]差|改善|精度|更[准準]|[时時]效|共同|全部|全[网網]|站[点點]?|[风風]速|[气氣][温溫]|降[雨水]量?|平均|[绝絕][对對]|均方根?|[和与與及的])/gu, '')
+    .replace(/\b(?:please|compare|assess|verify|evaluate|compute|calculate|both|two|at|lead|the|candidate|baseline|control|and|vs|versus|of|for|against|forecasts?|predictions?|observations?|all|common|stations?|sites?|wind|speed|air|temperature|rainfall|precipitation|errors?|mean|absolute|root|squared?|mae|rmse|mse)\b/gu, '')
+  return /^[\s,。.;!?、]*$/u.test(rest)
+}
+
 export function checkForecastQuestion(result: ForecastComparison, question: string): ForecastComparison {
   if (result.status !== 'scored') return result
   const scope = stationSelection(question)
   if (!sameStations(result.selection?.stations, scope?.ids)) return { status: 'blocked', reason: 'support' }
-  const text = scope?.rest ?? question.normalize('NFKC')
+  const normalized = question.normalize('NFKC')
+  const rest = withoutRegionGroup(normalized)
+  const text = scope?.rest ?? rest
+  const groups = result.triple.groups
+  if ((rest !== normalized && !groups) || (groups && !commonRegionSample(text))) {
+    return { status: 'blocked', reason: 'support' }
+  }
+  if (/[区區]域|地[区區]|[掩遮][码碼膜罩]|[经經纬緯]度|分[组組]|整[组組]留出|°\s*[nsew]|\b(?:regions?|masks?|bbox|latitude|longitude|group(?:ed)? by)\b/iu.test(text)) {
+    return { status: 'blocked', reason: 'support' }
+  }
   if (!matchesField(result, text)) return { status: 'blocked', reason: 'support' }
   if (!matchesTime(result, text) || !matchesForecastPeriod(result, text)) return { status: 'blocked', reason: 'timing' }
   return result

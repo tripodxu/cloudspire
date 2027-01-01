@@ -1,5 +1,6 @@
 import { missing, parseSample, scoreTable, table } from '../../../../../src/tools/ResearchStudyTool/columns'
 import { ForecastTimeError, joinForecastTables } from '../../../../../src/tools/ResearchStudyTool/forecastTables'
+import { forecastGroupKind, reviewForecastGroups } from '../../../../../src/tools/ResearchStudyTool/forecastGroups'
 import {
   decisionKey, forecastClockRole, forecastTableTiming, gridWindow, measurementKeyIssue, sourceTime,
 } from '../../../../../src/tools/ResearchStudyTool/measurementKeys'
@@ -80,6 +81,7 @@ function metadata(name: string) {
   const clock = forecastClockRole(name)
   if (clock) return clocks[clock]
   if (seriesDimension(name) === 'site' && !/name|名/iu.test(name)) return 'station'
+  if (forecastGroupKind(name) === 'region') return 'region'
   return aliases.get(compact(name))
 }
 
@@ -144,7 +146,7 @@ function readProduct(file: FileData) {
       row[stat] = item
     }
   }
-  const keys = names.filter(name => ['station', 'cell_id', 'lat', 'lon', 'level', 'level_hpa', 'height_m'].includes(name)).sort()
+  const keys = names.filter(name => ['station', 'region', 'cell_id', 'lat', 'lon', 'level', 'level_hpa', 'height_m'].includes(name)).sort()
   const levels = keys.filter(key => ['level', 'level_hpa', 'height_m'].includes(key))
   requireField(levels.length <= 1, 'support')
   const layer = levels[0]
@@ -239,6 +241,7 @@ function compare(reference: Product, estimate: Product, baseline: Product,
   stations?: readonly string[], known?: Set<string>): ForecastComparison {
   const { keys, unit, variable, statistic, level, area } = reference
   const support = keys.includes('station') ? 'station' : 'grid'
+  requireField(!keys.includes('region') || support === 'station', 'support')
   requireField(keys.includes('lat') === keys.includes('lon') &&
     (support === 'grid' ? area && (keys.includes('cell_id') || keys.includes('lat')) : !area && !keys.includes('cell_id')), 'support')
   for (const product of [estimate, baseline]) {
@@ -285,6 +288,7 @@ function compare(reference: Product, estimate: Product, baseline: Product,
   const review = reviewBaseline(sample, columns, statistics, true)
   requireField(review?.verified && review.absolute && statistics.paired && statistics.baseline, 'values')
   const sensitivity = deletionExamples(sample, columns, review)
+  const groups = keys.includes('region') ? reviewForecastGroups(sample, columns, 'region') : undefined
   if (subset) {
     const sourceRow = (row: number) => subset.rows[row - 1]!
     for (const deletion of [review.leaveOneOut, review.absolute.leaveOneOut]) {
@@ -294,6 +298,7 @@ function compare(reference: Product, estimate: Product, baseline: Product,
       for (const edge of [statistics.differences.minimum, statistics.differences.maximum]) edge.row = sourceRow(edge.row)
     }
     for (const example of sensitivity) example.row = sourceRow(example.row)
+    if (groups?.status === 'reviewed') for (const group of groups.groups) group.row = sourceRow(group.row)
   }
   const ordinals = subset?.rows ?? (statistics.valid === statistics.rows
     ? joined.estimate.rows.map((_, i) => i + 1) : parseSample(text, columns).sample.ordinals)
@@ -311,7 +316,7 @@ function compare(reference: Product, estimate: Product, baseline: Product,
     issuedAt, decisionTime, validTime, windowStart, decisionLeadHours: timing.decisionLeadHours,
     limited: !statistic || !level || statistics.valid === 1 || statistics.valid !== statistics.rows || support === 'grid',
     triple: { reference: sources.reference.name, estimate: sources.estimate.name, baseline: sources.baseline.name,
-      statistics, review, metrics: ['MAE', 'RMSE'] } }
+      statistics, review, ...(groups && { groups }), metrics: ['MAE', 'RMSE'] } }
 }
 
 export function compareForecastFiles(files: FileData[], stations?: readonly string[], known?: Set<string>): ForecastComparison {
