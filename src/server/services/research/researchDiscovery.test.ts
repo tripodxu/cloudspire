@@ -112,6 +112,24 @@ test('ordinary chat, private inputs, user restrictions and inactive workspaces n
   expect(calls).toEqual([])
 })
 
+test('read-only local work never queries either public index even with both grants active', async () => {
+  const { turn, calls, ports } = fixture()
+  for (const text of [
+    '只读取本地资料，检验暴雨预报。', '本机只读，比较台风预报误差。', '僅可讀取本機資料，檢查降水。',
+    '只允许本地读取，检验暴雨预报。', '只查看本机数据，核对降水预报偏差。', '离线核对降水预报。',
+    '只需在本地分析降水。', '请在本机核对降水资料。', '请全程离线研究降水。', '纯本地分析台风预报。',
+    'Local read-only. Compare precipitation forecasts.', 'Read local data only and check wind speed.',
+    'Keep everything on this machine. Compare precipitation forecasts.', 'Only work locally. Check precipitation.',
+  ]) {
+    const index = readResearchIndex(await prepareDiscovery(session, withResearchGuidance(text), turn.signal, ports))
+    expect(calls, text).toEqual([])
+    expect(index, text).toMatchObject({ searches: [{ status: 'restricted' }], github: { status: 'restricted' } })
+  }
+  await prepareDiscovery(session, withResearchGuidance('查找降水预报离线评估算法。'), turn.signal, ports)
+  expect(calls).toContain('paper precipitation')
+  expect(calls).toContain('github precipitation')
+})
+
 test('one failing index never erases the other or turns wait and permission failures into empty results', async () => {
   const { turn, ports, githubGrant } = fixture()
   ports.repositories = async () => ({ status: 'rate', items: [], retryAt: 2033450348000 })
