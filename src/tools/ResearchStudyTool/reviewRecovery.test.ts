@@ -86,7 +86,8 @@ test('one missing score gets one objective-specific repair and the caller can ke
   const score = s.score()
   const b = { ...blocked, id: 'b' }
   const gap = s.review(open, b)
-  expect(gap).toMatchObject({ status: 'revise', blocked: 1, issues: [{ objective: 'a', code: 'unlinked' }],
+  // Older Bun can replace the stored metrics array with the asymmetric matcher.
+  expect(structuredClone(gap)).toMatchObject({ status: 'revise', blocked: 1, issues: [{ objective: 'a', code: 'unlinked' }],
     repair: { keep: ['b'], replace: ['a'] },
     repairs: [{ objective: 'a', calculations: [{ id: score.id, metrics: expect.arrayContaining(['paired.mae']) }] }] })
   expect(JSON.stringify(gap)).not.toMatch(/private|inputs\.csv|Signal unclear|1,2/u)

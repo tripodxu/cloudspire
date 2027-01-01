@@ -347,23 +347,20 @@ function restore(history: History, sources: StudySources, focus?: string) {
     const output = entry.result as Record<string, unknown>
     if (output.action !== input.action) continue
     if (input.action === 'plan' && output.status === 'planned' && validPlan(input) && !state) {
-      state = { plan: input, index: entry.index, sources, trials: new Map(), rejectedReproductions: new Set(), disputes: new Map(),
+      // A missing, damaged or rejected trial cannot turn its command back
+      // into independent evidence. Only a replayable registration clears it.
+      const rejectedReproductions = new Set(history.trialRequests?.filter(row =>
+        row.started > entry.index && (sources.get(row.source)?.index ?? Infinity) < row.started).map(row => row.source))
+      state = { plan: input, index: entry.index, sources, trials: new Map(), rejectedReproductions, disputes: new Map(),
         samples: new Map(), comparisons: new Map(), verdicts: new Map(), previous: { accepted: [], corrections: [] } }
     }
     if (!state) continue
-    if (input.action === 'trial' && !state.trials.has(input.source) &&
+    if (input.action === 'trial' && output.status === 'recorded' && output.trial && !state.trials.has(input.source) &&
         state.plan.objectives.some(row => row.id === input.objective)) {
-      // An invalidated reproduction must not silently become an independent
-      // raw command on replay. A corrected registration restores its role.
-      if (output.status === 'recorded' && output.trial) {
-        const result = recordTrial(state, input, entry.started, history.receipts)
-        if (result.status === 'recorded' && fingerprint(result.trial) === fingerprint(output.trial)) {
-          state.trials.set(input.source, { entry: result.trial, index: entry.index })
-          state.rejectedReproductions.delete(input.source)
-        } else if (input.reproduce) state.rejectedReproductions.add(input.source)
-      } else if (input.reproduce && output.status === 'revise' && Array.isArray(output.issues) &&
-          output.issues.some(issue => issue?.code === 'dependent' || issue?.code === 'alignment')) {
-        state.rejectedReproductions.add(input.source)
+      const result = recordTrial(state, input, entry.started, history.receipts)
+      if (result.status === 'recorded' && fingerprint(result.trial) === fingerprint(output.trial)) {
+        state.trials.set(input.source, { entry: result.trial, index: entry.index })
+        state.rejectedReproductions.delete(input.source)
       }
     }
     if (input.action === 'compare' && output.status === compareMeasurements(input.comparison).status) {

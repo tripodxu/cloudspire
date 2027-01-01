@@ -256,15 +256,47 @@ test.each([
   const first = s.series('/data/a.csv', 0, [4, 5, 7], before)
   expect(s.run(first.trial())).toMatchObject({ trial: { verification: 'matched' } })
   const next = s.series('/data/b.csv', 3, [3, 8, 11], after)
-  expect(s.run(next.trial(first.program.id))).toMatchObject({ status: 'revise',
+  // Bun 1.4 can write asymmetric matchers back into the retained tool result.
+  expect(structuredClone(s.run(next.trial(first.program.id)))).toMatchObject({ status: 'revise',
     issues: [expect.objectContaining({ advice: expect.stringMatching(/align/i) })] })
   for (const basis of [first.link, first.program]) {
-    expect(s.review(basis, next.link)).toMatchObject({ status: 'revise',
+    expect(structuredClone(s.review(basis, next.link))).toMatchObject({ status: 'revise',
       issues: expect.arrayContaining([expect.objectContaining({ code: 'alignment' })]) })
     expect(s.review(basis, next.program)).toMatchObject({ status: 'revise' })
   }
   expect(s.review(next.link)).toMatchObject({ status: 'partial' })
 })
+
+test.each(['missing', 'cleared', 'metadata mismatch', 'erased reason'])(
+  'a trial cannot revert to independent command evidence after response damage (%s)', damage => {
+    const s = seriesStudy('change.delta')
+    const first = s.series('/data/a.csv', 0, [4, 5, 7], change(0, 1))
+    expect(s.run(first.trial()).status).toBe('recorded')
+    const next = s.series('/data/b.csv', 3, [3, 8, 11], change(3, 4))
+    const correct = next.trial(first.program.id)
+    // A complete program run outside a trial can still stand on its own.
+    expect(s.review(first.program, next.program).status).toBe('reviewed')
+    const request = damage === 'missing' ? correct : {
+      ...correct, reproduce: { ...next.link, metric: 'threshold.matches' },
+    }
+    const reply = s.run(request)
+    expect(reply.status).toBe(damage === 'missing' ? 'recorded' : 'revise')
+    if (damage === 'missing') s.rows.pop()
+    else if (damage === 'metadata mismatch') reply.issues = []
+    else {
+      s.rows.splice(-2)
+      const changed = { ...reply, issues: [] }
+      s.record('ResearchStudy', request, damage === 'cleared' ? '' : JSON.stringify(changed), changed)
+    }
+    const review = s.review(first.program, next.program)
+    expect(review.status).toBe('revise')
+    expect(review.issues).toMatchObject([{ code: 'execution', link: 'check' }])
+    expect(s.review(first.link, next.link).status).toBe('reviewed')
+    // Registering the same command against the correct metric restores its role.
+    expect(s.run(correct).status).toBe('recorded')
+    expect(s.review(first.program, next.program).status).toBe('reviewed')
+  },
+)
 
 test('a changed threshold on the same sample can be a sensitivity check', () => {
   const s = seriesStudy('threshold.matches')

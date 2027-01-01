@@ -87,6 +87,8 @@ type StudyHistory = {
   reviewPending?: number
   /** Failed review starts, including gaps before later checkpoints. No request or error text. */
   reviewFailures?: number[]
+  /** A registration request can withhold a command from review, never verify it. */
+  trialRequests?: { source: string, started: number }[]
   /** Only the repair currently in flight may use its own outstanding ticket. */
   pendingRepair?: string
   checkpoints: { input: unknown, result: unknown, started: number, index: number }[]
@@ -380,10 +382,16 @@ export function collectStudyReceipts(messages: readonly Message[], agentId?: str
       const id = use ? block.id : block.tool_use_id
       // Count requests before pairing. A late result from an older review or
       // a sibling in the same batch cannot stand in for a missing response.
-      if (use && block.name === STUDY_TOOL_NAME && record(block.input) && block.input.action === 'review') {
-        lastReview = index
-        const missing = reviews.get(index)?.missing ?? 0
-        reviews.set(index, { missing: missing + 1, singleId: !missing && typeof id === 'string' ? id : undefined })
+      if (use && block.name === STUDY_TOOL_NAME && record(block.input)) {
+        if (block.input.action === 'review') {
+          lastReview = index
+          const missing = reviews.get(index)?.missing ?? 0
+          reviews.set(index, { missing: missing + 1, singleId: !missing && typeof id === 'string' ? id : undefined })
+        } else if (block.input.action === 'trial' && typeof block.input.source === 'string' && block.input.source.length === 24) {
+          history.trialRequests ??= []
+          if (history.trialRequests.length >= maxCalls) return { ...history, truncated: true }
+          history.trialRequests.push({ source: block.input.source, started: index })
+        }
       }
       if (typeof id !== 'string' || !id.trim() || id.length > 512) continue
       if (use) {

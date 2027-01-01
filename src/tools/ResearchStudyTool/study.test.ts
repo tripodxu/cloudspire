@@ -101,7 +101,8 @@ test('program labels accept Unicode locally without publishing JS-only validatio
 
 test('one bounded main-turn scope, ordinary provider schema and no raw content, even on a failed inspection', () => {
   const s = session()
-  expect(ResearchStudyTool.inputJSONSchema).toMatchObject({
+  // Bun 1.4 can otherwise replace comparison.required in the shared API schema.
+  expect(structuredClone(ResearchStudyTool.inputJSONSchema)).toMatchObject({
     type: 'object', required: ['action'],
     properties: {
       source: { pattern: '^[a-f0-9]{24}$' },

@@ -54,8 +54,8 @@ test('the opening schema keeps every planning field and does not poison later AP
   const full = await wire(tools)
   const staged = await wire(withStudyWriter(tools, fixture().rows))
   expect(first).toMatchObject({ input_schema: { properties: { action: { enum: ['plan', 'inspect'] } } } })
-  expect(full).toMatchObject({ input_schema: { properties: { assessments: expect.anything() } } })
-  expect(staged).toMatchObject({ input_schema: { properties: { edits: expect.anything() } } })
+  expect(full).toHaveProperty('input_schema.properties.assessments')
+  expect(staged).toHaveProperty('input_schema.properties.edits')
   expect(await wire(withStudyOpening(tools))).toEqual(first)
   expect(await wire(tools)).toEqual(full)
   // Measure the provider object, including its UTF-8 prompt. Preserve every
