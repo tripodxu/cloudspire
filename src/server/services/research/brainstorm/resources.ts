@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
-  computePlanSchema, receiptPayload, receiptSummary, reservedTicket, resourceActionSchema, resourceLedger,
+  accountingPayload, computePlanSchema, receiptPayload, receiptSummary, reservedTicket, resourceActionSchema, resourceLedger,
   type ResourceAction, type ResourceAmount, type ResourcePool, type ResourceState, type ResourceTicket,
 } from '../../../../shared/researchResources.js'
 import { ApiError } from '../../../middleware/errorHandler.js'
@@ -20,10 +20,19 @@ function fits(need: ResourceAmount, limit: ResourceAmount) {
 }
 
 function bindReceipt(ticket: ResourceTicket, action: Extract<ResourceAction, { type: 'receipt' }>) {
-  if (ticket.receipt) changed()
+  if (ticket.receipt && !action.accounting) changed()
   const payload = receiptPayload(ticket, action.receipt)
   const { result, environment, sourceDigest, outputDigest } = action.receipt
   if (!payload || createHash('sha256').update(payload).digest('hex') !== outputDigest) invalid()
+  if (action.accounting) {
+    const bytes = accountingPayload(action.accounting, action.receipt)
+    if (!bytes || createHash('sha256').update(bytes).digest('hex') !== action.accounting.checksum) invalid()
+    // Like a manual terminal record, this import needs operator confirmation.
+    // A checksum detects mixing files. It is not a scheduler signature.
+    ticket.status = 'finished'
+    ticket.usage = { actualSeconds: action.accounting.actualSeconds, exitCode: 0,
+      reference: 'Slurm sacct ' + action.accounting.jobId + ' ' + action.accounting.checksum }
+  }
   // Integrity only. No receipt file authenticates the site, terminal state or input sample.
   const summary = receiptSummary(action.receipt)
   ticket.receipt = { outcome: result.status, outputDigest, sourceDigest, summary, environment }

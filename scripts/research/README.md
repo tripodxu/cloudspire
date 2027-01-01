@@ -48,12 +48,16 @@ python3 -I -B -m unittest discover -s scripts/research -v
 python3 -I -B research_slurm.py PLAN.json INPUT RESULT.json
 python3 -I -B research_slurm.py PLAN.json INPUT RESULT.json --submit
 python3 -I -B research_slurm.py PLAN.json INPUT RESULT.json --status
+python3 -I -B research_slurm.py PLAN.json INPUT RESULT.json --status --checks 3 --interval 15 --handoff RETURN.json
 ~~~
 
 1. 默认仅预览参数和脚本，输出包含本机路径，请留在站点内。检查资源与当前授权后才使用第二条命令。适配器从计划生成单节点、单任务作业，按预留传入 CPU 数、时间和非零 GPU 数。四种内置算法为单进程 CPU 计算，分配 GPU 不会自动启用加速。当前算法可选择 `gpu=0`。
 2. 首次提交前在计划所在目录独占创建 `.cloudspire-*.request`，收到编号后另写 `.cloudspire-*.job`。所有调用可用 `--ledger DIR` 统一指定同一个现有共享目录。共享目录与课题、预留编号共同决定防重投范围，移动目录或清除标记会失去保护。任务排队期间，原计划、文件路径、输入大小或修改时间变化会使执行端拒绝计算。
 3. `submitted` 只表示已收到作业编号或队列仍在推进。查询要求 `sacct` 返回同一作业编号和专属名称。只有 `COMPLETED`、退出码和信号均为零，并且站点内重新读取原始输入复验回执成功，才返回 `finished`。`--status` 在运行此命令的机器上执行复验，处理大样本时请在允许计算的节点运行。首次返回 `finished` 后停止轮询，重复查询已完成的作业会再次复算。将回执导入研究树后，另行记录站点的作业终态和耗时。
 4. 提交超时、无记录、状态冲突、回执不匹配等情形返回 `unknown`。保留标记并查询原作业。提交响应丢失时，先在站点确认编号，再使用 `--status --job-id 123`。跨集群可指定 `--status --job-id '123;cluster'`。只有匹配的队列记录才能补记编号。查询不会重新提交。
+
+5. 可选的 `--checks` 取 1 至 8，`--interval` 取 5 至 120 秒。只有原作业仍在队列中时才继续查询。未知、失败、取消或已完成都立即停止。上面的最后一行可代替单次查询，最多查三次。不需要常驻进程。
+6. 只有完成复算的作业才会新建 `RETURN.json`。它含原回执、作业号、运行秒数、终态、退出码、信号与配对校验值。回到同一实验导入此文件，对照 `sacct` 预览后点“登记状态”，用量和结果摘要同时入账。没有复合文件时仍可导入原始结果并手动登记。两种方式都要遵循站点输出规则，校验值不能代替调度器身份核验。
 
 ## 计划与回执契约
 

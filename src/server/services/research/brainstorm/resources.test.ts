@@ -92,6 +92,30 @@ test('a disconnected job holds its resources until the matching terminal record,
   expect(resourceLedger(restored, site, context.now).available.seconds).toBe(276)
 })
 
+test('Slurm completion binds accounting to the verified receipt and settles the matching ticket once', () => {
+  const running = apply(emptyResources(), request, approve, reserve, track)
+  const raw = receipt(running)
+  const record = { actualSeconds: 29, exitCode: 0, jobId: '21', outputDigest: raw.receipt.outputDigest,
+    signal: 0, state: 'COMPLETED' } as const
+  const checksum = createHash('sha256').update(JSON.stringify(record)).digest('hex')
+  const handoff = { ...raw, accounting: { ...record, checksum } }
+  const imported = changeResources(running, handoff, context)
+  expect(imported.state.tickets[0]).toMatchObject({
+    status: 'finished', jobId: '21', usage: { actualSeconds: 29, exitCode: 0 }, receipt: { outcome: 'complete' },
+  })
+  expect(imported.record?.status).toBe('unverified')
+  expect(running.tickets[0]?.status).toBe('submitted')
+  expect(() => apply(imported.state, handoff)).toThrow()
+  expect(apply(running, raw, handoff).tickets[0]?.status).toBe('finished')
+  for (const changes of [{ jobId: '22' }, { actualSeconds: 30 }, { outputDigest: '2'.repeat(64) },
+    { exitCode: 1 }, { signal: 9 }, { state: 'RUNNING' }]) {
+    expect(() => apply(running, { ...handoff, accounting: { ...handoff.accounting, ...changes } } as ResourceAction)).toThrow()
+  }
+  const changed = { ...record, jobId: '22' }
+  expect(() => apply(running, { ...raw, accounting: { ...changed,
+    checksum: createHash('sha256').update(JSON.stringify(changed)).digest('hex') } })).toThrow()
+})
+
 test('receipt bytes bind the plan and job, never grant a verified scientific finding or disclose full results', () => {
   const running = apply(emptyResources(), request, approve, reserve, track)
   const action = receipt(running)

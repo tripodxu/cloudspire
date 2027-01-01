@@ -71,6 +71,49 @@ class SlurmTest(unittest.TestCase):
         args = shlex.split(data["script"].splitlines()[-1])
         self.assertEqual(args[-4:], ["run", str(self.plan), str(self.sample), str(self.result)])
 
+    def test_bounded_status_handoff_preserves_the_receipt_and_matches_its_job(self):
+        self.invoke("--submit", status="submitted")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(slurm.compute.main([*shlex.split(self.script.splitlines()[-1])[5:], "--job-id", "42"]), 0)
+        export = self.result.with_name("review.json")
+        self.accounting = "42|NAME|RUNNING|0:0|1"
+
+        def finish(seconds):
+            self.assertGreaterEqual(seconds, 5)
+            self.accounting = "42|NAME|COMPLETED|0:0|29"
+
+        with patch("time.sleep", side_effect=finish) as sleep:
+            report = self.invoke("--status", "--checks", "3", "--handoff", str(export), status="finished")
+            sleep.assert_called_once()
+        self.assertEqual([row[0] for row in self.calls], ["sbatch", "sacct", "sacct"])
+        saved = json.loads(export.read_bytes())
+        self.assertEqual(saved["format"], "cloudspire-slurm-v1")
+        self.assertEqual(saved["receipt"], json.loads(self.result.read_bytes()))
+        accounting = saved["accounting"]
+        checksum = accounting.pop("checksum")
+        self.assertEqual(slurm.hashlib.sha256(slurm.compute.canonical(accounting)).hexdigest(), checksum)
+        self.assertEqual(accounting, dict(jobId="42", actualSeconds=29, exitCode=0, signal=0, state="COMPLETED",
+                                          outputDigest=report["outputDigest"]))
+        self.assertNotIn(str(self.sample), export.read_text(encoding="utf-8"))
+        self.invoke("--status", "--handoff", str(export), status="unknown")
+        self.assertEqual(checksum, json.loads(export.read_bytes())["accounting"]["checksum"])
+
+    def test_unknown_state_stops_polling_and_never_creates_a_handoff_or_resubmits(self):
+        self.invoke("--submit", status="submitted")
+        export = self.result.with_name("review.json")
+        args = ("--status", "--checks", "2", "--handoff", str(export))
+        with patch("time.sleep") as sleep:
+            self.invoke(*args, status="unknown")
+            sleep.assert_not_called()
+            self.accounting = "42|NAME|RUNNING|0:0|5"
+            self.invoke(*args, status="submitted")
+            sleep.assert_called_once()
+            self.accounting = "42|NAME|COMPLETED|0:0|6"
+            self.invoke(*args, status="unknown")
+            sleep.assert_called_once()
+        self.assertFalse(export.exists())
+        self.assertEqual([row[0] for row in self.calls].count("sbatch"), 1)
+
     def test_missing_cli_leaves_no_false_submission(self):
         before = set(self.plan.parent.iterdir())
         with patch.object(slurm.shutil, "which", return_value=None):

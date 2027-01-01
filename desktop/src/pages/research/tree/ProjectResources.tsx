@@ -20,7 +20,7 @@ import mine from '../../../../../scripts/research/examples/mine.json?raw'
 import polynomial from '../../../../../scripts/research/examples/polynomial.json?raw'
 import {
   RESOURCE_RECEIPT_BYTES, computeReceiptSchema, metricUnits, receiptPayload, reservedTicket, resourceActionSchema,
-  resourceLedger, type ComputePlan, type ComputeReceipt, type ResourceAction,
+  accountingPayload, slurmHandoff, resourceLedger, type ComputePlan, type ComputeReceipt, type ResourceAction,
   type ResourceAmount, type ResourcePool, type ResourceState, type ResourceTicket,
 } from '../../../../../src/shared/researchResources'
 
@@ -71,7 +71,8 @@ function ComputeGuide() {
     <pre className={command}>{'python3 -I -B research_compute.py run PLAN.json INPUT NEW.json\n' +
       'python3 -I -B research_compute.py verify PLAN.json INPUT NEW.json'}</pre>
     <p className={small}>{t('research.resources.slurm')}</p>
-    <pre className={command}>python3 -I -B research_slurm.py PLAN.json INPUT NEW.json</pre>
+    <pre className={command}>{'python3 -I -B research_slurm.py PLAN.json INPUT NEW.json\n' +
+      'python3 -I -B research_slurm.py PLAN.json INPUT NEW.json --status --checks 3 --handoff RETURN.json'}</pre>
   </details>
 }
 
@@ -376,6 +377,14 @@ function ReceiptDetails({ result }: { result: ComputeReceipt['result'] }) {
   </p>
 }
 
+async function matchesDigest(bytes: ReturnType<typeof receiptPayload>, expected: string) {
+  if (!bytes) return false
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('') === expected
+}
+
+type Handoff = ReturnType<typeof slurmHandoff.parse> & { ticket: ResourceTicket }
+
 function Ticket({ ticket, busy, save, startWindow, planningBlocked, focused, correction, onCorrection }: {
   ticket: ResourceTicket; busy: boolean; save: Save; startWindow: number; planningBlocked?: boolean; focused: boolean
   correction?: { id: string; number: number }; onCorrection?: Props['onCorrection']
@@ -385,9 +394,11 @@ function Ticket({ ticket, busy, save, startWindow, planningBlocked, focused, cor
   const sequence = useRef(0)
   const [error, setError] = useState(false)
   const [preview, setPreview] = useState<ComputeReceipt>()
+  const [pending, setPending] = useState<Handoff>()
   const { plan, receipt, status, usage } = ticket
   const { ticketId, resources } = plan
   const active = reservedTicket(ticket)
+  const review = active && pending?.ticket === ticket ? pending : undefined
   const canExport = status !== 'planned' || !planningBlocked && resources.seconds <= startWindow
   const [sampleName, sample] = examples[plan.method]
   const pickLabel = t(receipt ? 'research.resources.reviewReceipt' : 'research.resources.import')
@@ -397,16 +408,22 @@ function Ticket({ ticket, busy, save, startWindow, planningBlocked, focused, cor
     const readId = ++sequence.current
     setError(false)
     setPreview(undefined)
+    setPending(undefined)
     try {
-      if (file.size > RESOURCE_RECEIPT_BYTES) throw Error()
+      if (file.size > RESOURCE_RECEIPT_BYTES + 1024) throw Error()
       const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
       if (readId !== sequence.current) return
-      const selected = computeReceiptSchema.parse(JSON.parse(text))
-      const bytes = receiptPayload(ticket, selected)
-      if (!bytes) throw Error()
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+      const raw = JSON.parse(text)
+      const handoff = raw?.format === 'cloudspire-slurm-v1' ? slurmHandoff.parse(raw) : undefined
+      if (!handoff && file.size > RESOURCE_RECEIPT_BYTES) throw Error()
+      const selected = handoff?.receipt ?? computeReceiptSchema.parse(raw)
+      if (!await matchesDigest(receiptPayload(ticket, selected), selected.outputDigest)) throw Error()
+      if (handoff && !await matchesDigest(accountingPayload(handoff.accounting, selected), handoff.accounting.checksum)) throw Error()
       if (readId !== sequence.current) return
-      if (Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('') !== selected.outputDigest) throw Error()
+      if (handoff && active) {
+        setPending({ ...handoff, ticket })
+        return
+      }
       if (!receipt && !await save({ type: 'receipt', ticketId, receipt: selected })) return
       setPreview(selected)
     } catch { if (sequence.current === readId) setError(true) }
@@ -460,7 +477,21 @@ function Ticket({ ticket, busy, save, startWindow, planningBlocked, focused, cor
       {usage.exitCode !== undefined && <> · {t('research.resources.exit')} {usage.exitCode}</>}</p>}
     {active && <>
       <p className={small}>{t('research.resources.receiptHint')}</p>
-      <JobForm key={receipt?.outputDigest} ticket={ticket} save={save} />
+      {review ? <div className="space-y-2">
+        <p role="status" className={small}>
+          Slurm · {review.accounting.jobId} · {review.accounting.state} · {t('research.resources.elapsed')} {review.accounting.actualSeconds}
+          {' · '}{t('research.resources.exit')} {review.accounting.exitCode}
+        </p>
+        <p className={small}>{t('research.resources.outputDigest')} · <code>{review.receipt.outputDigest}</code></p>
+        <div className={row}>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={async () => {
+            if (!await save({ type: 'receipt', ticketId, receipt: review.receipt, accounting: review.accounting })) return
+            setPreview(review.receipt)
+            setPending(undefined)
+          }}>{t('research.resources.record')}</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPending(undefined)}>{t('common.cancel')}</Button>
+        </div>
+      </div> : <JobForm key={receipt?.outputDigest} ticket={ticket} save={save} />}
     </>}
   </details>
 }

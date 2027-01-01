@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 # -I does not put the script directory on sys.path. Load just the adjacent worker.
@@ -140,6 +141,19 @@ def dispatch(args):
         except compute.WORKER_ERRORS:
             return dict(result, status="unknown", reason="unverified-receipt")
         result.update(outputDigest=record["outputDigest"], outcome=record["result"]["status"])
+        if args.handoff:
+            # The receipt binds the scientific inputs. The checksum binds
+            # this terminal accounting snapshot to exactly that receipt.
+            compute.local_path(args.handoff)
+            compute.check(args.handoff.lower().endswith(".json"), "handoff-path")
+            accounting_row = {key: result[key] for key in
+                              ("jobId", "state", "actualSeconds", "exitCode", "signal", "outputDigest")}
+            compute.check(accounting_row["actualSeconds"] <= 2_592_000, "usage-range")
+            accounting_row["checksum"] = hashlib.sha256(compute.canonical(accounting_row)).hexdigest()
+            bundle = compute.canonical(dict(format="cloudspire-slurm-v1", receipt=record, accounting=accounting_row))
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(args.handoff, flags, 0o600), "wb") as stream:
+                stream.write(bundle + b"\n")
     return result
 
 
@@ -150,6 +164,9 @@ def main(argv):
     parser.add_argument("receipt", metavar="RECEIPT.json")
     parser.add_argument("--ledger", help="Existing shared marker directory. Defaults to the plan's directory.")
     parser.add_argument("--job-id", help="Reconcile a lost response with this exact accounting record.")
+    parser.add_argument("--handoff", help="On verified completion write a new importable accounting and receipt file.")
+    parser.add_argument("--checks", type=int, default=1, help="Bounded accounting checks on the same active job (1-8).")
+    parser.add_argument("--interval", type=int, default=15, help="Seconds between accounting queries (5-120).")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--submit", action="store_true")
     group.add_argument("--status", action="store_true")
@@ -157,7 +174,16 @@ def main(argv):
     if args.job_id is not None and not args.status:
         parser.error("--job-id requires --status")
     try:
+        if not 1 <= args.checks <= 8 or not 5 <= args.interval <= 120:
+            parser.error("Use 1-8 checks with an interval of 5-120 seconds")
+        if (args.handoff is not None or args.checks != 1) and not args.status:
+            parser.error("--handoff and polling require --status")
         result = dispatch(args)
+        for _ in range(args.checks - 1):
+            if result["status"] != "submitted":
+                break
+            time.sleep(args.interval)
+            result = dispatch(args)
     except compute.WORKER_ERRORS + (subprocess.SubprocessError,) as error:
         reason = str(error) if isinstance(error, compute.Rejected) else "io-or-scheduler"
         result = dict(status="unknown", reason=reason)

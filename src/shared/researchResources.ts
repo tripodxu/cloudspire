@@ -166,6 +166,22 @@ export const computeReceiptSchema = receiptHeader.extend({
   }),
 }).refine(({ plan, result }) => plan.method === ('overall' in result ? 'regional-errors' : 'train' in result ?
   'classification' : 'variables' in result ? 'integer-program' : 'counterexample'))
+// Terminal evidence travels with the import only. The project keeps its
+// existing receipt header and usage record, never the full site result.
+const accountingSchema = z.strictObject({
+  jobId: z.string().regex(/^[1-9][0-9]{0,18}$/), state: z.literal('COMPLETED'),
+  exitCode: z.literal(0), signal: z.literal(0), actualSeconds: z.int().nonnegative().max(2_592_000),
+  outputDigest: digest, checksum: digest,
+})
+export const slurmHandoff = z.strictObject({
+  format: z.literal('cloudspire-slurm-v1'), receipt: computeReceiptSchema, accounting: accountingSchema,
+})
+export function accountingPayload(row: z.infer<typeof accountingSchema>, file: z.infer<typeof computeReceiptSchema>) {
+  if (row.jobId !== file.environment.jobId || row.outputDigest !== file.outputDigest) return
+  const { checksum: _, ...accounting } = row
+  return new TextEncoder().encode(JSON.stringify(sorted(accounting)))
+}
+
 const tracking = z.enum(['submitted', 'unknown'])
 const terminal = z.enum(['finished', 'failed', 'cancelled'])
 const usage = z.strictObject({
@@ -200,7 +216,7 @@ export const resourceActionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('release'), ticketId: id }),
   z.strictObject({ type: z.literal('track'), ticketId: id, jobId: jobId.optional(), status: tracking })
     .refine(row => row.status === 'unknown' || !!row.jobId),
-  z.strictObject({ type: z.literal('receipt'), ticketId: id, receipt: computeReceiptSchema }),
+  z.strictObject({ type: z.literal('receipt'), ticketId: id, receipt: computeReceiptSchema, accounting: accountingSchema.optional() }),
   usage.extend({ type: z.literal('finish'), ticketId: id, jobId, status: terminal }),
   asset.extend({ type: z.literal('index') }),
 ])

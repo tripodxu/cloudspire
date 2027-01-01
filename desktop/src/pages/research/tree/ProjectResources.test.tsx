@@ -111,6 +111,40 @@ it('keeps site applications local and lets the operator export only the selected
   expect(screen.getByRole('button', { name: 'Reserve experiment' })).toBeDisabled()
 })
 
+function handoff() {
+  const receipt = makeReceipt('classification', classification)
+  const record = { actualSeconds: 29, exitCode: 0, jobId: '21', outputDigest: receipt.outputDigest, signal: 0, state: 'COMPLETED' }
+  const accounting = { ...record, checksum: createHash('sha256').update(JSON.stringify(record)).digest('hex') }
+  return { format: 'cloudspire-slurm-v1', receipt, accounting }
+}
+
+it('previews verified Slurm accounting, then records usage and receipt together only on confirmation', async () => {
+  render(<ProjectResources {...props} state={active} />)
+  open()
+  fireEvent.click(await screen.findByText(/Classification and split checks/, { selector: 'summary' }))
+  const file = handoff()
+  uploadReceipt(file, 'Import receipt')
+  expect(await screen.findByText(/Slurm · 21 · COMPLETED/)).toHaveTextContent('Elapsed seconds 29')
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Record status' }))
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+  expect(save).toHaveBeenCalledWith({ type: 'receipt', ticketId: 'ticket', receipt: file.receipt, accounting: file.accounting })
+})
+
+it('drops a previous pending handoff if another file has altered accounting', async () => {
+  render(<ProjectResources {...props} state={active} />)
+  open()
+  fireEvent.click(await screen.findByText(/Classification and split checks/, { selector: 'summary' }))
+  const file = handoff()
+  uploadReceipt(file, 'Import receipt')
+  await screen.findByText(/Slurm · 21 · COMPLETED/)
+  file.accounting.actualSeconds++
+  uploadReceipt(file, 'Import receipt')
+  expect(await screen.findByRole('alert')).toBeInTheDocument()
+  expect(screen.queryByText(/Slurm · 21 · COMPLETED/)).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+})
+
 it('binds a plan to the selected node and refuses to complete a job without a receipt', async () => {
   const { rerender } = render(<ProjectResources {...props} state={active} />)
   open()
