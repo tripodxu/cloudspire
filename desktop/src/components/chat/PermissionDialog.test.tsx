@@ -54,6 +54,27 @@ describe('PermissionDialog Antigravity & Subagent extensions', () => {
     cleanup()
   })
 
+  it('explains the exact paper crop and sends only a single approval to the SDK', () => {
+    const permission: PendingPermission = {
+      requestId: 'req-crop', toolName: 'ResearchLibrary', toolUseId: 'crop-1', supportsAllowAlways: false,
+      input: {
+        action: 'inspectFigure', label: 'Figure S4', page: 7, model: 'vision-model',
+        bounds: { x: 85, y: 192, width: 320, height: 160 }, sourceId: 'src-example', revision: 'rev-example',
+      },
+    }
+    seedPending(permission)
+    render(<PermissionDialog sessionId={SESSION} {...permission} />)
+    expect(screen.getByText('Send this crop to vision-model?')).toBeInTheDocument()
+    expect(screen.getByText('Figure S4 · Page 7')).toBeInTheDocument()
+    expect(screen.getByText(/320 × 160.*85, 192.*chat history/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Allow for session/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Allow/ }))
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(sendMock).toHaveBeenCalledWith(SESSION, {
+      type: 'permission_response', requestId: 'req-crop', allowed: true,
+    })
+  })
+
   it('renders rich Diff preview for Antigravity edit_file, shows subagent badge, and hides Allow for session when unsupported', () => {
     const permission: PendingPermission = {
       requestId: 'req-edit',

@@ -1,5 +1,5 @@
 import { getPaperBridge } from './gate.js'
-import { PAPER_TOOL_RESULT_BYTES, type PaperToolRequest } from './input.js'
+import { PAPER_TOOL_RESULT_BYTES, type PaperToolInput, type PaperToolRequest } from './input.js'
 
 /** Bound the actual bytes even when there is no Content-Length header. */
 async function readPayload(response: Response, action: PaperToolRequest['action']): Promise<Record<string, unknown>> {
@@ -30,10 +30,13 @@ async function readPayload(response: Response, action: PaperToolRequest['action'
 }
 
 /** Hold one grant for the whole operation, including multi-reference audits. */
-export function createPaperClient(signal: AbortSignal) {
+export function createPaperClient(signal: AbortSignal, action: PaperToolInput['action']) {
   const bridge = getPaperBridge()
   if (!bridge) throw new Error('ResearchLibrary is unavailable')
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+  const networkBudget = () => AbortSignal.any([signal, AbortSignal.timeout(30_000)])
+  // Keep one budget across a whole audit. A crop has two distinct transfers
+  // separated by human review, which can outlast the completed lookup.
+  const deadline = action === 'inspectFigure' ? signal : networkBudget()
   const check = () => {
     deadline.throwIfAborted()
     const current = getPaperBridge()
@@ -55,10 +58,11 @@ export function createPaperClient(signal: AbortSignal) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(input),
-      signal: deadline,
+      signal: action === 'inspectFigure' ? networkBudget() : deadline,
     }
     const response = await fetch(bridge.endpoint + '/api/research/papers/tool', options)
     const data = await readPayload(response, input.action)
+    options.signal.throwIfAborted()
     check()
     return data
   }

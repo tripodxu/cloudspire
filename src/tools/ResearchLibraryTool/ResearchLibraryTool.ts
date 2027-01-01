@@ -79,8 +79,8 @@ export const ResearchLibraryTool = buildTool({
   renderToolUseMessage() { return null },
   async call(input, context, canUseTool, parent) {
     if (context.agentId) throw new Error('ResearchLibrary is unavailable')
-    const client = createPaperClient(context.abortController.signal)
     const action = paperToolInputSchema.parse(input)
+    const client = createPaperClient(context.abortController.signal, action.action)
     // Recheck the actual payload after approval, including any edited fields.
     if (action.action === 'import') {
       const validation = await validateInput(action, context)

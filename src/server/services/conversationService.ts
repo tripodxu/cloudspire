@@ -2231,6 +2231,13 @@ export class ConversationService {
     const session = this.sessions.get(sessionId)
     if (session?.autoResolvedRequestIds?.has(requestId)) return false
     const pendingRequest = session?.pendingPermissionRequests.get(requestId)
+    // A crop is authorized by one unmodified desktop click. Keep the pending
+    // request intact on stale, automatic or persistent approvals so they cannot
+    // reach the SDK's permission-rule writer.
+    if (allowed && !pendingRequest && paperLaunch(sessionId)) return false
+    if (pendingRequest?.toolName === 'ResearchLibrary' && pendingRequest.input.action === 'inspectFigure' &&
+        (rule !== undefined || updatedInput !== undefined || permissionUpdates !== undefined ||
+          automaticQuestionAnswer || contentBlocks !== undefined || allowed && !paperLaunch(sessionId))) return false
     if (session?.antigravity) {
       if (session.controlRevoked || !session.antigravity.respond(requestId, allowed, updatedInput, rule, denyMessage)) return false
       this.clearAutoAnswerWait(pendingRequest)
@@ -3154,6 +3161,11 @@ export class ConversationService {
       try {
         const msg = JSON.parse(line)
         if (this.isReplayedSdkMessage(session, msg)) continue
+        if (msg?.type === 'control_request' && msg.request?.subtype === 'can_use_tool' &&
+            msg.request.tool_name === 'ResearchLibrary' && msg.request.input?.action === 'inspectFigure') {
+          msg.request.supports_allow_always = false
+          delete msg.request.permission_suggestions
+        }
         if (isGitHubAgent(sessionId)) {
           if (msg?.type === 'result') endGitHubTurn(sessionId)
           if (msg?.type === 'control_cancel_request') cancelGitHubApproval(sessionId, msg.request_id)

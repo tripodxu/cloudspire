@@ -11,7 +11,7 @@ import {
   ensureCliSessionStartedForControl, getSessionTurnState, getSessionChatActivityState, handleWebSocket,
   isSessionObservedByRemoteClient, stopSessionTurn, submitScheduledTaskTurn, submitSessionTurn, type SessionConnection,
 } from '../../../ws/handler.js'
-import { conversationService } from '../../conversationService.js'
+import { ConversationService, conversationService } from '../../conversationService.js'
 import { sessionService } from '../../sessionService.js'
 import { SettingsService } from '../../settingsService.js'
 import { emitSessionTurnEvent, observeSessionTurns } from '../../sessionTurnEvents.js'
@@ -33,6 +33,39 @@ afterEach(() => {
   clearPaperSession(chat)
   __resetWebSocketHandlerStateForTests()
   mock.restore()
+})
+
+test('a figure permission cannot be widened, replayed or accepted after revocation', () => {
+  const service = new ConversationService()
+  const sent: string[] = []
+  const session = {
+    pendingPermissionRequests: new Map(), outputCallbacks: [], sdkMessages: [], sdkMessageBytes: 0,
+    pendingOutbound: sent, seenSdkMessageUuids: new Set<string>(),
+  }
+  const sessions = (service as unknown as { sessions: Map<string, typeof session> }).sessions
+  sessions.set(chat, session)
+  markPaperSession(chat, crypto.randomUUID(), tmpdir())
+  const request = (id: string, action: string) => service.handleSdkPayload(chat, JSON.stringify({
+    type: 'control_request', request_id: id,
+    request: { subtype: 'can_use_tool', tool_name: 'ResearchLibrary', input: { action } },
+  }))
+  request('crop', 'inspectFigure')
+  expect(service.respondToPermission(chat, 'crop', true, 'always')).toBe(false)
+  expect(service.respondToPermission(chat, 'crop', true, undefined, { action: 'inspectFigure' })).toBe(false)
+  expect(service.respondToPermission(chat, 'crop', true, undefined, undefined, undefined, [{}])).toBe(false)
+  expect(service.respondToPermission(chat, 'crop', true, undefined, undefined, undefined, undefined, true)).toBe(false)
+  expect(sent).toEqual([])
+  expect(service.getPendingPermissionRequests(chat)).toMatchObject([{ requestId: 'crop', supportsAllowAlways: false }])
+  expect(service.respondToPermission(chat, 'crop', true)).toBe(true)
+  expect(service.respondToPermission(chat, 'crop', true)).toBe(false)
+  expect(JSON.parse(sent[0]!).response.response).toEqual({ behavior: 'allow', updatedInput: {} })
+  request('note', 'note')
+  expect(service.getPendingPermissionRequests(chat)[0]?.supportsAllowAlways).toBeUndefined()
+  expect(service.respondToPermission(chat, 'note', false)).toBe(true)
+  request('stale', 'inspectFigure')
+  clearPaperSession(chat)
+  expect(service.respondToPermission(chat, 'stale', true)).toBe(false)
+  expect(sent).toHaveLength(2)
 })
 
 test('ordinary launches stay unchanged and a dedicated launch preserves policy and inline restrictions', () => {

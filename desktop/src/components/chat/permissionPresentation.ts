@@ -55,6 +55,17 @@ function readInputFilePath(obj: Record<string, unknown>): string {
 export function extractToolDetails(toolName: string, input: unknown, t: (key: TranslationKey, params?: Record<string, string | number>) => string): { primary: string; secondary?: string } {
   const obj = (input && typeof input === 'object') ? input as Record<string, unknown> : {}
 
+  if (toolName === 'ResearchLibrary' && obj.action === 'inspectFigure' &&
+      typeof obj.label === 'string' && typeof obj.page === 'number' && obj.bounds && typeof obj.bounds === 'object') {
+    const { x, y, width, height } = obj.bounds as Record<string, unknown>
+    if (typeof x === 'number' && typeof y === 'number' && typeof width === 'number' && typeof height === 'number') {
+      return {
+        primary: t('permission.paperCropPage', { label: obj.label, page: obj.page }),
+        secondary: t('permission.paperCropDetails', { width, height, x, y }),
+      }
+    }
+  }
+
   switch (toolName) {
     case 'Bash':
     case 'run_command': {
@@ -120,6 +131,9 @@ export function getPermissionTitle(
   antigravityToolName?: string,
 ) {
   const obj = (input && typeof input === 'object') ? input as Record<string, unknown> : {}
+  if (toolName === 'ResearchLibrary' && obj.action === 'inspectFigure' && typeof obj.model === 'string') {
+    return t('permission.paperCropTitle', { model: obj.model })
+  }
   const filePath = readInputFilePath(obj)
   const fileName = filePath ? filePath.split('/').pop() || filePath : ''
   const actor = displayName?.trim()

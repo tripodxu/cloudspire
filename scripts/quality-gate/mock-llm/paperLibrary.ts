@@ -39,6 +39,8 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
   const headers = { Authorization: 'Bearer ' + token, Origin: 'file://', 'Sec-Fetch-Mode': 'cors', 'Content-Type': 'application/json' }
   const ordinary: MockRequest[] = []
   const selected: MockRequest[] = []
+  let beforeRevocation = 0
+  let requestsBeforeRevocation = 0
   const steps: Array<[string, Record<string, unknown>] | null> = [null]
   const upstream = startMockLlmServer(request => {
     if (request.tools?.some(tool => tool.name === 'ResearchLibrary')) {
@@ -195,14 +197,41 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             await socket.waitFor(msg => msg.type === 'message_complete', timeout, 'image turn')
             let cursor = socket.messages.length
             socket.send({ type: 'user_message', content: prompt + ' Verify the legend for Figure 3.' })
-            for (const allowed of [false, true, false, true]) {
+            const bounds = { x: 85, y: 192, width: 320, height: 160 }
+            for (const [toolUseId, allowed] of [
+              ['reject_chart', false], ['approve_chart', true], ['reject_note', false], ['save_note', true],
+            ] as const) {
               const request = await socket.waitFor(msg =>
                 ['permission_request', 'error', 'message_complete'].includes(msg.type),
-              timeout, 'note approval', cursor)
+              timeout, toolUseId + ' approval', cursor)
               assert.equal(request.type, 'permission_request', JSON.stringify(request))
               assert.equal(request.toolName, 'ResearchLibrary')
+              assert.equal(request.toolUseId, toolUseId)
+              if (toolUseId.endsWith('_chart')) {
+                const proposal = request.input as Record<string, unknown>
+                assert.equal(request.supportsAllowAlways, false, 'Crops require a one-time desktop decision')
+                assert.equal(proposal.action, 'inspectFigure')
+                assert.equal(proposal.model, selected[0]!.model)
+                assert.equal(proposal.sourceId, chartSource)
+                assert.equal(proposal.revision, chart.attachments[0]!.revision)
+                assert.equal(proposal.label, 'Figure 3')
+                assert.equal(proposal.page, 1)
+                assert.deepEqual(proposal.bounds, bounds)
+                assert.doesNotMatch(JSON.stringify(proposal), /iVBORw|Private margin/)
+                assert.doesNotMatch(JSON.stringify(selected).replaceAll(MOCK_IMAGE_PNG_BASE64, ''), /iVBORw/)
+              }
               assert.equal((await library<Paper>(id)).notes.length, 0)
               cursor = socket.messages.indexOf(request) + 1
+              if (toolUseId === 'reject_chart') {
+                // A stale client cannot convert the single-use prompt into an allow rule.
+                socket.send({ type: 'permission_response', requestId: request.requestId, allowed: true, rule: 'always' })
+                socket.send({ type: 'sync_state' })
+                const reply = await socket.waitFor(msg =>
+                  msg.type === 'session_state' || msg.type === 'permission_resolved' && msg.requestId === request.requestId,
+                timeout, 'persistent permission rejected', cursor)
+                assert.equal(reply.type, 'session_state')
+                assert.equal(reply.turnState, 'running')
+              }
               socket.send({ type: 'permission_response', requestId: request.requestId, allowed })
             }
             await socket.waitFor(msg => msg.type === 'message_complete', timeout, 'review complete', cursor)
@@ -221,10 +250,25 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             }
             assert.ok(!figures.includes(privateTitle) && !figures.includes(selectedText))
             assert.notEqual(result('reject_chart')?.is_error, true)
-            assert.ok(!JSON.stringify(result('reject_chart')?.content).includes('iVBORw'))
-            const image = JSON.stringify(result('approve_chart')?.content)
-            assert.ok(image.includes('image/png') && image.includes('iVBORw') && !image.includes(MOCK_IMAGE_PNG_BASE64))
-            assert.ok(!image.includes('Private margin'))
+            const denied = JSON.stringify(result('reject_chart')?.content)
+            assert.match(denied, /not-approved/)
+            assert.doesNotMatch(denied, /iVBORw|"type":"image"/)
+            const approved = result('approve_chart')?.content
+            assert.ok(Array.isArray(approved))
+            const images = approved.filter(block => block.type === 'image')
+            assert.equal(images.length, 1)
+            const png = images[0].source
+            assert.equal(png.type, 'base64')
+            assert.equal(png.media_type, 'image/png')
+            const pixels = await (await import('sharp')).default(Buffer.from(png.data, 'base64'))
+              .removeAlpha().raw().toBuffer({ resolveWithObject: true })
+            assert.deepEqual([pixels.info.width, pixels.info.height], [640, 320])
+            const row = pixels.data.subarray(160 * 640 * 3)
+            assert.deepEqual([...row.subarray(72, 75)], [255, 0, 0])
+            assert.deepEqual([...row.subarray(1848, 1851)], [0, 0, 255])
+            const firstCrop = selected.find(request => JSON.stringify(request).includes(png.data))
+            assert.equal(firstCrop?.model, selected[0]!.model)
+            assert.ok(!JSON.stringify(approved).includes('Private margin'))
             assert.match(JSON.stringify(result('related_selected')?.content), /neighbors/)
             assert.ok(JSON.stringify(result('search_selected')?.content).includes(ref.digest))
             assert.ok(JSON.stringify(result('read_selected')?.content).includes(selectedText))
@@ -236,12 +280,33 @@ export async function runPaperLibraryScenario(rootDir: string, artifactDir: stri
             assert.match(JSON.stringify(result('save_note')?.content), /noteId/)
             assert.match(JSON.stringify(result('read_notes')?.content), /Approved note/)
             assert.deepEqual((await library<Paper>(id)).notes.map(n => [n.author, n.text]), [['agent', 'Approved note']])
+            // Leave a fresh SDK prompt open, revoke the selection in its owner,
+            // then replay the stale desktop click. No further provider turn may start.
+            steps[selected.length] = ['revoke_chart', { action: 'inspectFigure', ref: label.ref }]
+            cursor = socket.messages.length
+            socket.send({ type: 'user_message', content: 'Re-check the legend for Figure 3.' })
+            const pending = await socket.waitFor(msg =>
+              ['permission_request', 'error', 'message_complete'].includes(msg.type),
+            timeout, 'approval pending at revocation', cursor)
+            assert.equal(pending.type, 'permission_request')
+            assert.equal(pending.toolUseId, 'revoke_chart')
+            assert.equal(pending.supportsAllowAlways, false)
+            beforeRevocation = selected.length
+            requestsBeforeRevocation = upstream.requests.length
             assert.equal((await toggle(false, state.revision)).selection.papers, false)
+            const closed = await socket.waitFor(msg => msg.type === 'permission_resolved' && msg.requestId === pending.requestId,
+              timeout, 'revoked permission dismissed', cursor)
+            assert.equal(closed.allowed, false)
+            socket.send({ type: 'permission_response', requestId: pending.requestId, allowed: true })
             assert.equal((await lease.read()).done, true)
             const stale = await fetch(baseUrl + path(id), { headers })
             assert.equal(stale.status, 403)
           } finally { socket.close() }
           await capture(await create())
+          assert.equal(selected.length, beforeRevocation, 'A revoked image request reached the provider')
+          for (const request of upstream.requests.slice(requestsBeforeRevocation)) {
+            assert.doesNotMatch(JSON.stringify(request.body), /iVBORw|revoke_chart/)
+          }
           assert.equal(ordinary.length, 2)
           assert.ok(modelView(ordinary[0]!) === modelView(ordinary[1]!), 'ordinary request changed after closing')
           assert.doesNotMatch(modelView(ordinary[0]!), /ResearchLibrary|paper-library|paper-review/)

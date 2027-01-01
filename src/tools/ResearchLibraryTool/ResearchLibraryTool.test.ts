@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -221,7 +221,8 @@ test('inspectFigure requires a current human dispute, image capability and exact
   const parent = { type: 'assistant', uuid: 'parent', message: { model: 'test', id: 'message1', content: [{ type: 'tool_use' }] } }
   function setRows(...rows: unknown[]) { context.messages = rows as ToolUseContext['messages'] }
   let prompted = 0
-  const inspect = (kind: 'yes' | 'implicit' | 'hook' | 'changed' | 'switched' | 'declined' = 'yes') =>
+  const previewDeadline = new AbortController()
+  const inspect = (kind: 'yes' | 'implicit' | 'hook' | 'changed' | 'switched' | 'declined' | 'delayed' | 'aborted' = 'yes') =>
     tool.call(target, context, async (targetTool, proposed, _ctx, _parent, _id, force) => {
       prompted++
       expect(targetTool.name).toBe('ResearchLibrary')
@@ -231,6 +232,8 @@ test('inspectFigure requires a current human dispute, image capability and exact
       if (kind === 'implicit') return { behavior: 'allow' }
       if (kind === 'declined') return { behavior: 'deny', message: 'No', decisionReason: { type: 'other', reason: 'denied' } }
       if (kind === 'switched') context.options.mainLoopModel = 'another'
+      if (kind === 'delayed') previewDeadline.abort()
+      if (kind === 'aborted') context.abortController.abort()
       const updatedInput = kind === 'changed' ? { ...proposed, page: 4 } : proposed
       return { behavior: 'allow', updatedInput, decisionReason: kind === 'hook'
         ? { type: 'hook', hookName: 'mock' }
@@ -286,6 +289,18 @@ test('inspectFigure requires a current human dispute, image capability and exact
   const block = tool.mapToolResultToToolResultBlockParam(result.data, 'toolu_one')
   expect(block.content).toContainEqual(image)
   expect(JSON.stringify(tool.mapToolResultToToolResultBlockParam(result.data, 'toolu_one'))).not.toContain(png)
+  // Expire the completed lookup's network budget while the human reads the
+  // prompt. The new render still needs its own deadline and the original grant.
+  const timeout = spyOn(AbortSignal, 'timeout').mockReturnValueOnce(previewDeadline.signal)
+  try {
+    const delayed = await inspect('delayed')
+    expect(delayed.data).toMatchObject({ status: 'region-prepared' })
+    expect(timeout.mock.calls.filter(([ms]) => ms === 30_000)).toHaveLength(2)
+    expect(tool.mapToolResultToToolResultBlockParam(delayed.data, 'toolu_one').content).toContainEqual(image)
+  } finally { timeout.mockRestore() }
+  expect((await inspect('aborted')).data).toMatchObject({ reason: 'not-approved' })
+  expect(calls.filter(c => c.body.region)).toHaveLength(2)
+  context.abortController = new AbortController()
   const pending = await inspect()
   configure(server.url.origin)
   process.argv[4] = process.argv[4]!.replace(grant, 'e' + grant.slice(1))

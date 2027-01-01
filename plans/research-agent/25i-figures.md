@@ -41,7 +41,7 @@
 
 1. Agent 先从 `figures` 取得准确的 `label.ref`，再请求 `inspectFigure`。[本地定位](../../src/server/services/research/library/figureImage.ts)重新核对授权附件、文件指纹、修订号、原文字段、PDF 复制权限及物理页。只接受能唯一对应到图注上方的内嵌位图。模型不能自选文件、页码、坐标、授权标记或整页截图。
 2. [图像授权](../../src/tools/ResearchLibraryTool/figureAccess.ts)核对本轮直接用户请求与图号。在已选账号的静态能力声明明确支持图像，或当前会话中同一模型已完成一次含用户图片的对话时，才允许发起单次确认。不会用论文图像试探模型。只支持文字、能力未知、绕过权限、自动批准、后台、拒绝、批准内容被改写、模型切换或授权失效时，不发送图片。
-3. 批准窗口说明模型、来源、图号、页码、区域和记录保留范围。只有用户批准本次区域后，才将可见版面的局部 PNG 交给当前会话模型。授权不扩展到其他区域。已产生的对话记录仍会保留，涉及私有材料时需使用符合本地数据边界的模型环境。
+3. 批准窗口显示目标模型、印刷图号、页码、坐标、尺寸和记录保留范围。展开原始请求可核对来源 ID 和修订号。用户只能批准本次区域或拒绝，[服务端](../../src/server/services/conversationService.ts)也会拒绝持久化授权、自动批准、改写请求或重放过期批准。定位与渲染各有 30 秒网络预算，阅读弹窗不消耗渲染预算。批准后，当前模型才会收到可见版面的局部 PNG。图像会保留在对话记录中，也可能随对话历史再次传给模型。涉及私有材料时需使用符合本地数据边界的模型环境。
 4. [PDF.js 页面渲染](../../src/server/services/research/library/pdfEngine.ts)使用开发依赖目录或桌面应用 `app.asar.unpacked/node_modules` 内的 `@napi-rs/canvas` 1.0.9 及匹配平台的原生模块。裁片在内存中渲染，像素边界向内取整，不提取可能被遮盖的原始位图。PNG 超出工具预算时仅降低同一区域的分辨率，仍超限则保留本地定位。
 5. 缺少可信渲染器、多图并列、跨分图范围、仅有矢量图、旋转、裁切、注释遮挡或缺页均可能无法可靠定位。收到 `local-only` 时按页码和可用区域在本地查看。只有实际收到图片块才可描述可见内容，`region-prepared` 单独出现不能证明模型已看见图片。无法辨清图例、单位、坐标刻度时保留分歧。图上估读不能替代原始数据，也不能据此虚构精确数值。
 
@@ -50,8 +50,11 @@
 在仓库根目录使用 Windows Bun 1.5.0。以下命令均使用临时用户目录。模拟文档只用于回归，不作为科研案例或演示结论。
 
 ```powershell
-bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file test --max-concurrency=1 --timeout=20000 ./src/tools/ResearchLibraryTool/ResearchLibraryTool.test.ts ./src/server/services/research/library/library.test.ts -t "figures |inspectFigure|only host inputs"
+bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file test --max-concurrency=1 --timeout=20000 ./src/tools/ResearchLibraryTool/ResearchLibraryTool.test.ts ./src/server/services/research/library/library.test.ts ./src/server/services/research/library/lifecycle.test.ts -t "figures |inspectFigure|only host inputs|a figure permission"
+bun --no-env-file scripts/quality-gate/research/run.ts exec --desktop node ./node_modules/vitest/vitest.mjs run --maxWorkers=1 --no-file-parallelism src/components/chat/PermissionDialog.test.tsx src/components/chat/MobileApprovalDock.test.tsx
 bun --no-env-file scripts/quality-gate/research/run.ts exec bun --no-env-file scripts/quality-gate/mock-llm/index.ts --only mock-paper-library
 ```
 
-第一项还检查裁片两端的实际像素、页眉页脚变化时图像字节保持一致、图内颜色反转、图片超限缩放、图号漂移、模型拒收图片、批准后换源和撤权。第二项由[现有离线场景](../../scripts/quality-gate/mock-llm/paperLibrary.ts)驱动真实本地服务和 CLI，先拒绝、再批准同一图像区域。测试核对模型实际收到的图片块与未选文献的隔离，未以此推断真实视觉模型的科研判读精度。
+- 第一项检查边缘像素、页眉页脚隔离、图内颜色反转、图号漂移、渲染器覆盖、模型拒收图片、阅读弹窗期间网络预算到期、取消、换源、撤权和过期批准。
+- 第二项在模拟 DOM 中点击真实桌面权限组件，核对发送给 WebSocket 的单次批准消息及“本次会话允许”选项已隐藏。
+- 第三项由[离线场景](../../scripts/quality-gate/mock-llm/paperLibrary.ts)驱动真实本地服务、SDK 和 CLI，使用同样的 WebSocket 消息先拒绝、再批准同一图像区域。检查模拟模型收到一张 640 × 320 PNG，左右像素分别为红色和蓝色。下一轮等到弹窗请求再撤销文献授权，迟到的批准不能触发新模型请求。该测试没有调用真实视觉模型，不能据此推断科研判读精度。

@@ -587,15 +587,17 @@ test('inspectFigure rechecks the renderer and the original after an external pre
   const preview = await executePaperTool(l.op, paperToolRequestSchema.parse(target))
   if (!('region' in preview) || !preview.region) throw Error('Missing region')
   const render = paperToolRequestSchema.parse({ ...target, region: preview.region })
-  const override = process.env.NAPI_RS_NATIVE_LIBRARY_PATH
-  try {
-    process.env.NAPI_RS_NATIVE_LIBRARY_PATH = 'unsupported'
-    const response = await executePaperTool(l.op, render)
-    expect(response).toMatchObject({ status: 'review', reason: 'renderer-unavailable', page: 1 })
-    expect(response).not.toHaveProperty('png')
-  } finally {
-    if (override === undefined) delete process.env.NAPI_RS_NATIVE_LIBRARY_PATH
-    else process.env.NAPI_RS_NATIVE_LIBRARY_PATH = override
+  for (const key of ['NAPI_RS_NATIVE_LIBRARY_PATH', 'NAPI_RS_FORCE_WASI']) {
+    const override = process.env[key]
+    try {
+      process.env[key] = 'unsupported'
+      const response = await executePaperTool(l.op, render)
+      expect(response).toMatchObject({ status: 'review', reason: 'renderer-unavailable', page: 1 })
+      expect(response).not.toHaveProperty('png')
+    } finally {
+      if (override === undefined) delete process.env[key]
+      else process.env[key] = override
+    }
   }
   bytes = createFigurePdf('replaced', 'reverse')
   expect(await executePaperTool(l.op, render)).toEqual({ status: 'unavailable' })

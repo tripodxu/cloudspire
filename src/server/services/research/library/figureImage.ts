@@ -19,7 +19,7 @@ type Canvas = import('@napi-rs/canvas').Canvas
 // Neither cwd, NODE_PATH nor a project-installed renderer is trusted. Check
 // both the JS wrapper and the platform binary before running any native code.
 function trustedFactory() {
-  if (process.env.NAPI_RS_NATIVE_LIBRARY_PATH) return
+  if (process.env.NAPI_RS_NATIVE_LIBRARY_PATH || process.env.NAPI_RS_FORCE_WASI) return
   const compiled = isInBundledMode() || isCompiledImageProcessorUrl(import.meta.url)
   const root = compiled ? resolve(dirname(process.execPath), '../..')
     : resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
