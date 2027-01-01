@@ -8,7 +8,7 @@ const program = '/local/analyze.py'
 const open = { id: 'a', verdict: 'inconclusive', claim: 'Signal unclear.', limitation: 'No independent comparison.' }
 const blocked = { ...open, verdict: 'blocked', limitation: 'A second period is missing.' }
 
-function session(ids = ['a'], matchFields = false) {
+function session(ids = ['a'], matchFields = false, metric?: string) {
   const messages: unknown[] = [{ type: 'user', uuid: 'request', message: { content: 'Assess the evidence.' } }]
   const rows = messages as Message[]
   function record(name: string, input: object, content: string, toolUseResult: object) {
@@ -38,9 +38,48 @@ function session(ids = ['a'], matchFields = false) {
   const review = (...assessments: object[]) => run({ action: 'review', assessments })
   run({ action: 'plan', purpose: 'analysis', objectives: ids.map(id => ({
     id, question: 'How large is the discrepancy?', test: 'Compare measurements.', alternative: 'Sampling noise.', matchFields,
+    ...(metric && { criterion: { metric, op: 'lt', value: 3 } }),
   })) })
   return { read, command, score, review, run, record, rows }
 }
+
+test('a returned calculation link passes review without a quote and cannot survive a changed source', () => {
+  const s = session()
+  const data = 'when,q\n2024-07-01T00:00Z,1.25\n2024-07-01T01:00Z,-0.5'
+  const series = { time: 'when', value: 'q', stamp: 'instant', stepMinutes: 60,
+    change: { from: '2024-07-01T00:00Z', to: '2024-07-01T01:00Z' } }
+  const result = s.run({ action: 'series', objective: 'a', source: s.read(dataset, data), series })
+  expect(result.status).toBe('computed')
+  expect(result.basisOptions).toEqual([{ id: result.id, metric: 'change.delta' }])
+  const basis = (result.basisOptions as object[])[0]!
+  expect(s.review({ ...open, basis })).toMatchObject({ status: 'partial', assessments: [
+    { id: 'a', links: [{ via: 'calculation', metric: 'change.delta', value: -1.75 }] },
+  ] })
+  const revised = s.run({ action: 'series', objective: 'a', source: s.read(dataset, data.replace('-0.5', '2')), series })
+  expect(revised.basisOptions).toEqual([{ id: revised.id, metric: 'change.delta' }])
+  expect(revised.id).not.toBe(result.id)
+  expect(s.review({ ...open, basis }).status).toBe('revise')
+  expect(s.review({ ...open, basis: { ...basis, id: revised.id, value: -1.75 } }).status).toBe('revise')
+})
+
+test('a missing endpoint or a declared metric missing from the calculation cannot be filled with an unrelated outcome', () => {
+  const s = session()
+  const source = s.read(dataset, 'when,q\n2024-07-01T00:00Z,0\n2024-07-01T01:00Z,0')
+  const series = { time: 'when', value: 'q', stamp: 'instant', stepMinutes: 60 }
+  const query = (extra: object) => s.run({ action: 'series', objective: 'a', source, series: { ...series, ...extra } })
+  const missing = query({ change: { from: '2024-07-01T00:00Z', to: '2024-07-01T02:00Z' } })
+  expect(missing.status).toBe('computed')
+  expect(missing).not.toHaveProperty('basisOptions')
+  const zero = query({ threshold: { op: 'gt', value: 10 } })
+  expect(zero.basisOptions).toContainEqual({ id: zero.id, metric: 'threshold.matches' })
+  const other = session(['a'], false, 'paired.rmse')
+  const first = other.score()
+  expect(first.basisOptions).toEqual([{ id: first.id, metric: 'paired.rmse' }])
+  const different = other.run({ action: 'series', objective: 'a', series,
+    source: other.read('/local/other.csv', 'when,q\n2024-07-01T00:00Z,0\n2024-07-01T01:00Z,0') })
+  expect(different.status).toBe('computed')
+  expect(different).not.toHaveProperty('basisOptions')
+})
 
 test('one missing score gets one objective-specific repair and the caller can keep a qualified finding', () => {
   const s = session(['a', 'b'])

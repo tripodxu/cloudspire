@@ -775,7 +775,7 @@ export type ReviewedAssessment = ReturnType<typeof assess>
 
 // Recovery is a projection of successful calculations reconstructed above.
 // Exclude arbitrary tool strings, null diagnostics and superseded scores.
-function numericPaths(item: StudySource) {
+function numericPaths(statistics: unknown) {
   const paths: string[] = []
   function visit(value: unknown, path: string) {
     if (typeof value === 'number' && Number.isFinite(value)) paths.push(path)
@@ -786,8 +786,26 @@ function numericPaths(item: StudySource) {
       }
     }
   }
-  visit(JSON.parse(item.text), '')
+  visit(statistics, '')
   return paths
+}
+
+// A formula reference is a locator only. The next review replays the inputs,
+// verifies the objective and enforces independence as it does for hand-written links.
+function basisOptions(result: { id: string, statistics: object, scope?: string }, goal: Plan['objectives'][number]) {
+  const stats = result.statistics
+  const candidates = result.scope === 'diagnostic'
+    ? ['combined.value', 'byArea.coverage']
+    : goal.criterion ? [goal.criterion.metric]
+    : goal.event ? ['event.delta.' + goal.event.metric]
+    : 'change' in stats || 'combined' in stats || 'threshold' in stats
+      ? ['change.delta', 'combined.value', 'threshold.matches']
+      : 'points' in stats ? [] // A point requires a checked observation link, not a scalar metric.
+      : 'byArea' in stats ? ['byArea.mseSkill', 'mseSkill', 'byArea.estimate.rmse']
+      : 'paired' in stats ? ['mseSkill', 'paired.mae', 'paired.rmse']
+      : ['min.value', 'max.value', 'mean']
+  const available = new Set(numericPaths(stats))
+  return candidates.filter(metric => available.has(metric)).map(metric => ({ id: result.id, metric }))
 }
 
 // A diagnostic can locate arithmetic even while physical alignment is unresolved.
@@ -836,7 +854,7 @@ function reviewRepairs(state: State, issues: Issue[], assessed: ReviewedAssessme
     const candidates = aligned ? current.filter(item => !item.scope) : []
     const runs = aligned ? programRuns(state, objective) : []
     const calculations = candidates.slice(0, 2).map(item => {
-      const metrics = numericPaths(item)
+      const metrics = numericPaths(JSON.parse(item.text))
       const size = JSON.stringify(metrics).length
       const hint = size <= budget ? { metrics } : {}
       if (size <= budget) budget -= size
@@ -1107,7 +1125,8 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
     return { action, ...result, screening,
       coverageNote: 'Report which planned directions were searched after the plan and any gaps. Search hits are leads only. An empty result cannot rule out other findings.' }
   }
-  if (!state.plan.objectives.some(item => item.id === input.objective)) return { action, ...revise('objective', 'Use the objective ID from plan.') }
+  const goal = state.plan.objectives.find(row => row.id === input.objective)
+  if (!goal) return { action, ...revise('objective', 'Use the objective ID from plan.') }
   if (input.action === 'compare') {
     const ids = [input.objective, ...input.alsoFor ?? []]
     const bound = input.source && sources.get(input.source)
@@ -1122,6 +1141,8 @@ export function runStudyAction(input: StudyAction, messages: readonly Message[],
   if (input.action === 'trial') return { action, ...recordTrial(state, input) }
   const result = input.action === 'series' ? calculateSeries(input, state) : calculate(input, state)
   if (result.status !== 'computed') return { action, ...result }
-  return { action, objective: input.objective, ...result, next: result.next +
-    ' Cite this id only for its objective. With one sample, preserve the observation as a fact. Use inconclusive for broader claims with one basis, a limitation and no check.' }
+  const options = basisOptions(result, goal)
+  return { action, objective: input.objective, ...result, ...(options.length && { basisOptions: options }),
+    next: result.next + (options.length ? ' Copy one relevant basisOptions entry as basis, without quote.' : '') +
+      ' Cite only for this objective. One sample can establish a measurement. For wider claims use inconclusive with one basis, a limitation and no check.' }
 }
