@@ -198,6 +198,27 @@ test('ambiguous preprint versions and disappeared settings do not carry forward 
   } finally { store.close() }
 })
 
+test('a long README line can establish version ambiguity without becoming a citation', async () => {
+  const { store, trace, files } = await fixture()
+  const long = 'Supplementary material '.repeat(24) + paper
+  const earlier = 'arXiv:2407.01234v1'
+  try {
+    for (const lines of [[earlier, long], [long, earlier]]) {
+      files.set('README.md', lines.join('\n'))
+      for (const expected of [paper, earlier]) {
+        const result = await trace({ paper: expected })
+        expect(result.paper).toMatchObject({ status: 'version-unconfirmed', incomplete: true,
+          candidates: [{ id: earlier, anchor: { text: earlier, line: lines.indexOf(earlier) + 1 } }] })
+        expect(JSON.stringify(result)).not.toContain('Supplementary material')
+      }
+    }
+    files.set('README.md', long)
+    expect((await trace()).paper?.status).toBe('partial')
+    files.set('README.md', long + '\n' + paper)
+    expect((await trace()).paper).toMatchObject({ status: 'mentioned', anchor: { line: 2 } })
+  } finally { store.close() }
+})
+
 test('withdraws disappeared files independently without treating an incomplete tree or missing cache as a deletion', async () => {
   const { store, trace, files, state, remote, sync } = await fixture()
   try {

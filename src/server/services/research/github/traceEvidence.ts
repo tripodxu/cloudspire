@@ -126,19 +126,23 @@ function literature(root: string, file: TraceFile | undefined, expected?: string
   if (!file) return { status: 'not-read', expected }
   // A mention is a lead only, never evidence that the work was implemented.
   const references = new Map<string, Anchor>()
+  const editions = new Set<string>()
   let incomplete = false
   for (const [i, line] of file.text.split(/\r?\n/).entries()) {
     const candidates = line.matchAll(/(?:\b10\.\d{4,9}(?:\.\d+)*\/[^\s<>"'\x60\]]+|\barxiv\s*:\s*[^\s<>"'\x60\]]+|https?:\/\/(?:www\.|export\.)?arxiv\.org\/(?:abs|pdf|html)\/[^\s<>"'\x60\]]+)/giu)
     for (const [raw] of candidates) {
       const id = paperId(raw.replace(/[.,;]+$/u, '').replace(/\)$/, s => raw.includes('(') ? s : ''))
       if (!id || (expected && family(id) !== family(expected)) || references.has(id)) continue
+      // Two distinct identifiers in this family suffice to rule out a
+      // unique edition, even if one of their lines is too long to cite.
+      if (expected && editions.size < 2) editions.add(id)
       if (line.length > 512 || references.size >= 4) { incomplete = true; continue }
       references.set(id, locate(root, file.path, line, i + 1))
     }
   }
   const candidates = [...references].map(([id, anchor]) => ({ id, anchor }))
   if (!expected) return { status: 'unverified', candidates, incomplete }
-  if (references.size > 1) return { status: 'version-unconfirmed', expected, candidates, incomplete }
+  if (editions.size > 1) return { status: 'version-unconfirmed', expected, candidates, incomplete }
   const observed = references.keys().next().value
   if (!observed) return { status: incomplete ? 'partial' : 'no-match', expected }
   const status = difference(expected, observed) ?? 'mentioned'
