@@ -570,6 +570,45 @@ test('figures prefer a printed caption to unmarked mentions without losing lone,
   })
 })
 
+test('a period at the end of a wrapped reference does not compete with a separately printed figure', async () => {
+  using l = library()
+  const lead = 'the anomaly in each season is compared with'
+  const paper = await l.add('wrapped-mention', undefined, createFigurePdf([lead, lead, 'Fig. 3.']))
+  const sourceIds = l.pick(paper)
+  const answer = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds }))
+  if (!('figures' in answer)) throw Error('Missing figures')
+  expect(answer.figures.map(f => f.caption.quote)).toEqual(['Figure 3. Contrasting classes'])
+  const figure = answer.figures[0]!
+  expect(figure.mentions.map(m => m.quote)).toEqual(['Fig. 3.'])
+  const preview = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'inspectFigure', ref: figure.label.ref }))
+  expect(preview).toMatchObject({ status: 'located', page: 1 })
+})
+
+test('a label embedded in running text is distinct from one following a break or complete sentence', async () => {
+  using l = library()
+  const lines = ['The record was filtered before fitting these', 'parameter estimates using observations in']
+  const paper = await l.add('mixed-flow', undefined, createSyntheticPdf([
+    [...lines, 'Fig. 8. Fig. 8a provides a comparison of the', 'largest two changes.'],
+    [...lines, '', 'Fig. 9. Regional trends'],
+    [lines[0]!, lines[1]! + '.', 'Fig. 10.'],
+    ['Figure 8. (a) Low (b) High'],
+  ], { lineStep: 14 }))
+  async function check(file: Paper) {
+    const sourceIds = l.pick(file)
+    const answer = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds }))
+    if (!('figures' in answer)) throw Error('Missing figures')
+    expect(answer.figures.map(f => [f.number, f.panel, f.label.page])).toEqual([
+      ['9', undefined, 2], ['10', undefined, 3], ['8', 'a', 4], ['8', 'b', 4],
+    ])
+  }
+  await check(paper)
+  const parsed = await reparsePaper(l.op, {
+    requestId: 'layout', sourceId: paper.attachments[0]!.sourceId,
+    options: { layout: true, ocr: false }, expectedRevision: paper.revision,
+  })
+  await check(l.store.require(paper.id, parsed.revision))
+})
+
 test('inspectFigure checks repeated printed labels even when one exact caption has an isolated image', async () => {
   using l = library()
   for (const [name, margin, expected] of [

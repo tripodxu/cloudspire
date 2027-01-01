@@ -1,4 +1,5 @@
 import { MAX_RESEARCH_UNIT_CHARS } from '../../../../shared/research.js'
+import { printedLabels } from '../../../../shared/researchPaperLabels.js'
 import type { PaperUnit } from './pdf.js'
 
 export type PdfLine = Pick<PaperUnit, 'text' | 'boxes'> & { tableRow?: boolean }
@@ -71,16 +72,60 @@ function bounds(line: PdfLine) {
   return { ...start, right }
 }
 
-function tableCells(cells: PdfLine[]): PdfLine {
-  const row: PdfLine = { text: '', boxes: [], tableRow: true }
+function joinRuns(cells: PdfLine[], separator: ' ' | '\t'): PdfLine {
+  const row: PdfLine = { text: '', boxes: [], tableRow: separator === '\t' }
   for (const cell of cells) {
-    if (row.text.length) row.text += '\t'
+    if (row.text.length) row.text += separator
     const offset = row.text.length
     row.text += cell.text
     if (row.text.length > MAX_RESEARCH_UNIT_CHARS) throw new RangeError('page-limit')
     for (const box of cell.boxes) row.boxes.push({ ...box, start: offset + box.start, end: offset + box.end })
   }
   return row
+}
+
+// A large gap usually separates columns. Only restore a split caption when
+// the number and several words share one evenly spaced, justified baseline.
+// A second line starting at the same margin must confirm the column.
+export function justifiedCaptions(lines: PdfLine[]) {
+  const result: PdfLine[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const first = lines[i]!
+    const next = lines[i + 1]
+    if (!/^(?:fig(?:ure)?\.?|table|图|表)$/iu.test(first.text) || !next || next.text.length > 40 ||
+        !/[.:：。]$/u.test(next.text) || first.boxes.length !== 1) {
+      result.push(first)
+      continue
+    }
+    const name = first.text + ' ' + next.text
+    const [label] = printedLabels(name)
+    const base = bounds(first)
+    const em = base.height
+    let right = base.right
+    let space = 0
+    let j = i + 1
+    while (j < lines.length && j - i < 32) {
+      const word = lines[j]!
+      if (word.boxes.length !== 1 || word.text.length > 128 ||
+          j > i + 1 && !/^\p{L}[\p{L}\p{M}'’-]*$/u.test(word.text)) break
+      const box = word.boxes[0]!
+      const gap = box.x - right
+      if (Math.abs(box.y - base.y) > em * 0.12 || Math.abs(box.height - em) > em * 0.1 ||
+          gap < em * 1.5 || gap > em * 4 || space && Math.abs(gap - space) > em * 0.22) break
+      space ||= gap
+      right = box.x + box.width
+      j++
+    }
+    const after = lines[j]
+    const continuation = after?.boxes.length && after.text.length >= 12 ? bounds(after) : undefined
+    if (label?.start === 0 && label.end === name.length - 1 && j - i >= 4 && continuation &&
+        continuation.y - base.y >= em * 0.75 && continuation.y - base.y <= em * 1.6 &&
+        Math.abs(continuation.x - base.x) <= em * 0.3 && Math.abs(continuation.right - right) <= em * 2) {
+      result.push(joinRuns(lines.slice(i, j), ' '))
+      i = j - 1
+    } else result.push(first)
+  }
+  return result
 }
 
 /**
@@ -144,7 +189,7 @@ function orderColumns(lines: PdfLine[], width: number) {
         // in the table. Otherwise leave this row for normal column ordering.
         if (!ordered[next] || ordered[next]!.y - item.y >= maxGap || !numericRow(alignedRow(next))) break
       }
-      result.push(tableCells(cells.map(cell => cell.line)))
+      result.push(joinRuns(cells.map(cell => cell.line), '\t'))
       numeric = numericRow(cells)
       previous = item
       index = next

@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import { createEvidenceRef, resolveEvidence } from '../../../../services/research/evidence.js'
-import { createSyntheticPdf } from './pdfFixture.js'
+import { createPositionedPdf, createSyntheticPdf } from './pdfFixture.js'
 import { getPaperOcrCapabilities, parsePaperPdf, PAPER_PDF_MAX_BYTES, PAPER_PDF_MAX_PAGES } from './pdf.js'
 
 const signal = new AbortController().signal
@@ -58,6 +58,25 @@ describe('local PDF extraction', () => {
       'abstract', 'abstract', 'introduction', 'methods', 'experiments', 'results',
       'figure', 'table', 'formula', 'results', 'conclusion', 'references', 'references',
     ])
+  })
+
+  test('recovers a widely justified caption without inventing numbers across columns or numeric cells', async () => {
+    const bytes = createPositionedPdf([
+      [40, 720, 'Table'], [92, 720, '7.'], [126, 720, 'Mean'], [172, 720, 'bias'],
+      [40, 708, 'in the surface estimates.'],
+      [40, 660, 'Table'], [330, 660, '8.'], [364, 660, 'Late'], [410, 660, 'data'],
+      [40, 640, 'Table'], [92, 640, '9.'], [126, 640, '1024'], [172, 640, '1200'],
+      [40, 620, 'Figure'], [98, 620, '6.'], [132, 619, 'Deep'], [202, 619, 'layers'],
+    ])
+    for (const layout of [false, true]) {
+      const parsed = await parsePaperPdf(bytes, { layout }, signal)
+      const unit = parsed.units[0]!
+      expect(unit).toMatchObject({ text: 'Table 7. Mean bias', section: 'table', page: 1 })
+      expect(unit.boxes.map(b => [unit.text.slice(b.start, b.end), Math.round(b.x)])).toEqual([
+        ['Table', 40], ['7.', 92], ['Mean', 126], ['bias', 172],
+      ])
+      expect(parsed.units.slice(1).some(u => /^(?:Table|Figure)\s+\d/.test(u.text))).toBeFalse()
+    }
   })
 
   test('recognizes interleaved columns only on request, with original per-column locations', async () => {

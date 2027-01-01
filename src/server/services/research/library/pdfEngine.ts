@@ -9,7 +9,7 @@ import {
 import 'pdfjs-dist/legacy/build/pdf.worker.mjs'
 import type { TextContent, TextItem } from 'pdfjs-dist/types/src/display/api.js'
 import { MAX_RESEARCH_UNIT_CHARS } from '../../../../shared/research.js'
-import type { PdfLine } from './pdfLayout.js'
+import { justifiedCaptions, type PdfLine } from './pdfLayout.js'
 
 export const pdfVersion = version
 export const copyPermission = PermissionFlag.COPY
@@ -226,7 +226,7 @@ export async function readTextLines(page: PDFPageProxy, viewport: PageViewport, 
       }
     }
     flush()
-    return { lines, horizontal, geometryMissing }
+    return { lines: horizontal && !geometryMissing ? justifiedCaptions(lines) : lines, horizontal, geometryMissing }
   } finally {
     // PDF.js requires an Error reason. A concurrently closed worker stream
     // may never acknowledge cancel, so do not wait for that acknowledgement.

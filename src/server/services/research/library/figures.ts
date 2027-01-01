@@ -48,6 +48,33 @@ export function isFigureLabel(unit: PaperUnit, start: number, end: number) {
   return /^[.:：。|—–]/u.test(rest) && !/^[-–—]\s*(?:\d|[a-z]\b)/iu.test(rest)
 }
 
+// A typeset line can start with the final reference in a sentence, even
+// "Fig. 2.". Require three consecutive lines in the same column and at
+// the same pitch. An isolated, offset or separately styled label wins.
+function wrappedReference(
+  before: PaperUnit | undefined, previous: PaperUnit | undefined, unit: PaperUnit, rest: string,
+) {
+  const width = unit.pageWidth
+  if (!/^[.。]/u.test(rest) || unit.method !== 'text' || !width || unit.boxes.length !== 1 ||
+      previous?.method !== 'text' || previous.page !== unit.page || /[.。!！?？:：;；]$/u.test(previous.text.trimEnd())) return false
+  // Layout mode can already have joined the preceding lines with LF.
+  const joined = previous.text.includes('\n')
+  const prior = joined ? previous : before
+  if (prior?.page !== unit.page || prior.method !== 'text') return false
+  const a = prior.boxes.at(joined ? -2 : -1)
+  const b = previous.boxes.at(-1)
+  const c = unit.boxes[0]!
+  if (!a || !b || b.end !== previous.text.length ||
+      a.end !== (joined ? b.start - 1 : prior.text.length) ||
+      (b.start && previous.text[b.start - 1] !== '\n') || (a.start && prior.text[a.start - 1] !== '\n')) return false
+  const em = c.height
+  const step = c.y - b.y
+  return step >= em * 0.9 && step <= em * 1.45 && Math.abs(step - (b.y - a.y)) <= em * 0.12 &&
+    [a, b].every(box => Math.abs(box.x - c.x) <= em * 0.2 && Math.abs(box.height - em) <= em * 0.08 &&
+      box.width >= width * 0.25) && Math.abs(a.width - b.width) <= em &&
+    (rest.length === 1 || Math.abs(b.width - c.width) <= em)
+}
+
 function key(label: Label) {
   return [label.kind, label.number, label.panel ?? ''].join('.')
 }
@@ -84,11 +111,12 @@ function candidates(
     // A sentence beginning "Figure 2 shows ..." is still prose.
     const starts = !unit.text.slice(0, label.start).trim()
     if (/^(?:[-–—,、]|and\b|和|与)\s*(?:\d|[a-z]\b)/iu.test(rest)) continue
-    const explicit = starts && /^[.:：。|—–-]/u.test(rest)
+    const wrapped = starts && wrappedReference(units[index - 2], units[index - 1], unit, rest)
+    const explicit = starts && !wrapped && /^[.:：。|—–-]/u.test(rest)
     // A line wrap may leave a parenthetical citation or a coordinated list
     // at the left margin. Keep single references as context, never as rows.
     const continuation = !explicit && (
-      /^[^()（）[\]【】。.!?！？;；\n]{0,96}[)）\]】]\s*(?:$|[.,:;!?。，：；！？])/u.test(rest) ||
+      wrapped || /^[^()（）[\]【】。.!?！？;；\n]{0,96}[)）\]】]\s*(?:$|[.,:;!?。，：；！？])/u.test(rest) ||
       found.length > 1 && /^(?:and\b|or\b|versus\b|vs\b|和|与|以及|及|或|、)/iu.test(rest)
     )
     const candidate = starts && !continuation
@@ -235,17 +263,23 @@ export async function uniquePrintedFigure(
   if (!label || label.kind !== 'figure' || target.section === 'references') return false
   let matched = false
   let seen = 0
+  let previous: PaperUnit | undefined
+  let last: PaperUnit | undefined
   for await (const batch of indexedUnits(op, sourceId, count, check)) {
     seen += batch.length
     for (const unit of batch) {
-      if (unit.unitId === target.unitId) {
-        matched = true
-        continue
-      }
+      const before = previous
+      previous = last
+      last = unit
       if (unit.section === 'references') continue
       const [other] = labels(unit.text)
       if (other?.kind !== 'figure' || other.number !== label.number || unit.text.slice(0, other.start).trim()) continue
       const rest = unit.text.slice(other.end).trimStart()
+      if (wrappedReference(before, previous, unit, rest)) continue
+      if (unit.unitId === target.unitId) {
+        matched = true
+        continue
+      }
       if (/^[.:：。|—–-]/u.test(rest) && !/^[-–—]\s*(?:\d|[a-z]\b)/iu.test(rest)) return false
     }
   }
