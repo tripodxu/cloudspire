@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
   agentBrowserCommand, buildDesktopSmokeBrowserEnv, cleanupAgentBrowserSession, cleanupBrowserProfileProcesses,
-  DESKTOP_SMOKE_COMPOSER_SELECTOR, DESKTOP_SMOKE_RUN_SELECTOR, getPort, pipeToFile, runLoggedCommand,
+  DESKTOP_SMOKE_COMPOSER_SELECTOR, DESKTOP_SMOKE_RUN_SELECTOR, getPort, launchSmokeBrowser, runLoggedCommand,
   stopDesktopSmokeProcess, waitForHttp,
 } from '../desktop-smoke/execute'
 import {
@@ -1585,7 +1585,10 @@ async function sources() {
 
   await click('Brainstorm', group)
   await activate(one(brainstorm + ' input[role="switch"]:not(:checked)'))
-  await step('fill', brainstorm + ' textarea[required]', 'Alpha')
+  // Enabling the workspace requests a session grant before mounting the form.
+  const question = brainstorm + ' textarea[required]:enabled'
+  await wait('!!' + one(question) + '?.getClientRects().length')
+  await step('fill', question, 'Alpha')
   const materials = named(brainstorm + ' section', 'Selected materials')
   const paperBox = all(materials + ' label') +
     '.find(l=>l.innerText.includes("Paper library"))?.querySelector(\'input[type="checkbox"]\')'
@@ -1717,14 +1720,7 @@ async function capture(test: Appearance, width: number, scope: string, name: str
   await shot([test.locale, test.theme, width, name].join('-'))
 }
 
-const browser = Bun.spawn([
-  executable, '--headless=new', '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1',
-  '--remote-debugging-port=' + port, '--disable-extensions', '--disable-sync', '--disable-background-networking',
-  '--disable-notifications', '--no-first-run', '--no-default-browser-check', '--proxy-server=http://127.0.0.1:1',
-  '--proxy-bypass-list=localhost;127.0.0.1', 'about:blank',
-], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
-void pipeToFile(browser.stdout, log)
-void pipeToFile(browser.stderr, log)
+const browser = launchSmokeBrowser(executable, profile, port, root, log)
 let opened = false
 try {
   await waitForHttp('http://127.0.0.1:' + port + '/json/version', 15_000)
@@ -1755,7 +1751,7 @@ try {
   throw error
 } finally {
   if (opened) await step('close').catch(() => {})
-  await cleanupAgentBrowserSession(session, log)
+  await cleanupAgentBrowserSession(session, log, env.AGENT_BROWSER_SOCKET_DIR)
   if (browser.exitCode === null) await stopDesktopSmokeProcess(browser, 'browser', log)
   cleanupBrowserProfileProcesses(profile, log)
 }

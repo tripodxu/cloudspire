@@ -10,6 +10,7 @@ import { ensureLocaleLoaded, isLocaleLoaded, translate, type Locale } from '../.
 import { createSyntheticPdf } from '../../../src/server/services/research/library/pdfFixture'
 import { applyUserStateGuard, createQualityGateSandbox } from '../sandbox'
 import { startMockLlmServer } from '../mock-llm/server'
+import { installedBrowser } from '../research/desktop'
 import type { MockRequest } from '../mock-llm/scriptedModel'
 import {
   buildDesktopUiSmokeBootstrap, describeDesktopUiSmokePrerequisites,
@@ -17,8 +18,8 @@ import {
 } from './deterministic'
 import {
   agentBrowserCommand, buildDesktopSmokeBrowserEnv, cleanupAgentBrowserSession, cleanupBrowserProfileProcesses,
-  DESKTOP_SMOKE_COMPOSER_SELECTOR, DESKTOP_SMOKE_RUN_SELECTOR,
-  getPort, pipeToFile, removeDesktopSmokeTree, resolveDesktopViteExecutable,
+  DESKTOP_SMOKE_COMPOSER_SELECTOR,
+  getPort, launchSmokeBrowser, pipeToFile, removeDesktopSmokeTree, resolveDesktopViteExecutable,
   runLoggedCommand, stopDesktopSmokeProcess, waitForHttp,
 } from './execute'
 
@@ -130,7 +131,7 @@ export async function exercisePaperLibrary() {
   const pdf = join(project, 'sample.pdf')
   const serverPort = await getPort()
   const vitePort = await getPort()
-  const session = 'paper-smoke-' + serverPort
+  const session = 'paper-' + randomUUID().slice(0, 8)
   const origin = 'http://127.0.0.1:' + vitePort
   const base = 'http://127.0.0.1:' + serverPort
   const shell = 'paper-smoke-' + randomUUID() + '.html'
@@ -141,6 +142,7 @@ export async function exercisePaperLibrary() {
   const fake = 'local-fixture-' + randomUUID()
   const sandbox = createQualityGateSandbox({
     label: 'paper-smoke', seedProviders: false,
+    sourceConfigDir: process.env.CLOUDSPIRE_TEST_HOME ? undefined : join(work, 'unused-user-config'),
     envOverrides: {
       ...(agentTurn ? {
         CI: '', CLOUDSPIRE_SKIP_DOTENV: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',
@@ -157,6 +159,7 @@ export async function exercisePaperLibrary() {
     ['Abstract', 'A synthetic example.', 'We evaluate a method for evidence retriev-', 'al using printed pages.'],
     ['Methods', 'Compare the samples', 'A result on page two.'],
     ['References', ...Array.from({ length: 32 }, (_, i) => 'Synthetic 10.1234/source-' + i + '.'), 'Synthetic 10.1234/last-link.'],
+    ['Supporting information', 'A withheld measurement changed the interpretation.'],
   ], { title: 'Evidence fixture', author: 'A. Example', lineStep: 14 }))
   const saved = readFileSync(pdf)
   const external = join(project, 'linked.pdf')
@@ -165,10 +168,23 @@ export async function exercisePaperLibrary() {
   const log = join(out, 'browser.log')
   const serverLog = join(out, 'server.log')
   const viteLog = join(out, 'vite.log')
-  const browser = buildDesktopSmokeBrowserEnv(session, profile)
-  const step = (args: string[], allowFailure = false) => runLoggedCommand(agentBrowserCommand(args), {
+  const executable = installedBrowser()
+  const debugPort = executable ? await getPort() : undefined
+  const browser = {
+    ...buildDesktopSmokeBrowserEnv(session, profile),
+    AGENT_BROWSER_SOCKET_DIR: join(work, '.agent-browser'),
+    AGENT_BROWSER_CONFIG: join(work, 'browser-config.json'),
+  }
+  mkdirSync(profile)
+  mkdirSync(browser.AGENT_BROWSER_SOCKET_DIR)
+  writeFileSync(browser.AGENT_BROWSER_CONFIG, '{}')
+  if (process.platform === 'win32') {
+    for (const name of ['Local', 'Roaming']) mkdirSync(join(sandbox.home, 'AppData', name), { recursive: true })
+  }
+  const command = (args: string[]) => agentBrowserCommand(debugPort ? ['--cdp', String(debugPort), ...args] : args)
+  const step = (args: string[], allowFailure = false) => runLoggedCommand(command(args), {
     cwd: root, logPath: log, maxLogChars: 8000, allowFailure, timeoutMs: 55000,
-    env: { ...browser, AGENT_BROWSER_DOWNLOAD_PATH: work, AGENT_BROWSER_ALLOWED_DOMAINS: '127.0.0.1,localhost', AGENT_BROWSER_DEFAULT_TIMEOUT: '42000' },
+    env: { ...browser, AGENT_BROWSER_DOWNLOAD_PATH: work, AGENT_BROWSER_ALLOWED_DOMAINS: '127.0.0.1,localhost', AGENT_BROWSER_DEFAULT_TIMEOUT: '16000' },
   })
   const evaluate = (expression: string) => step(['eval', expression])
   const shot = (name: string) => step(['screenshot', join(out, name + '.png')])
@@ -181,7 +197,7 @@ export async function exercisePaperLibrary() {
     // Only retry a read-only assertion after a dropped automation socket.
     // Never repeat a click or an upload, or ignore a failed UI assertion.
     const output = result.stdout + result.stderr
-    if (/os error 100(54|60)|unexpected EOF|could not configure browser: invalid response: EOF/i.test(output)) await step(command)
+    if (/os error 100(54|60)|unexpected EOF|invalid response: EOF/i.test(output)) await step(command)
     else throw Error('Browser assertion failed: ' + expression)
   }
   const button = (name: string, rootSelector = 'body') =>
@@ -193,10 +209,9 @@ export async function exercisePaperLibrary() {
   }
   const library = (locale: Locale = 'en') => 'section[aria-label=' + JSON.stringify(translate(locale, 'research.library.title')) + ']'
   const openLibrary = async (locale: Locale = 'en') => {
-    const nav = '[data-testid="sidebar-primary-nav"]'
-    await wait('!!document.querySelector(' + JSON.stringify(nav) + ')')
-    await evaluate('document.querySelector(' + JSON.stringify(nav + ' button[aria-expanded="false"]') + ')?.click()')
-    await click(translate(locale, 'research.library.title'), nav)
+    const tools = '.workspace-tools [role="group"][aria-label=' +
+      JSON.stringify(translate(locale, 'research.workspace.title')) + ']'
+    await click(translate(locale, 'research.library.title'), tools)
   }
   const closedLibrary = (locale: Locale = 'en') => wait('!!' + button(translate(locale, 'research.library.enable'), library(locale)))
   const enableLibrary = async (owner: string, locale: Locale = 'en') => {
@@ -245,6 +260,7 @@ export async function exercisePaperLibrary() {
   let created = false
   let alternate = false
   let opened = false
+  let chromium: ReturnType<typeof launchSmokeBrowser> | undefined
   try {
     await waitForHttp(base + '/health', 45000)
     const headers = { Authorization: 'Bearer ' + fake, Origin: 'file://', 'Sec-Fetch-Mode': 'cors', 'Content-Type': 'application/json' }
@@ -267,11 +283,15 @@ export async function exercisePaperLibrary() {
     }
     const url = origin + '/' + shell
     await waitForHttp(url, 45000)
+    if (executable && debugPort) {
+      chromium = launchSmokeBrowser(executable, profile, debugPort, root, log, sandbox.env)
+      await waitForHttp('http://127.0.0.1:' + debugPort + '/json/version', 20_000)
+      if (!statSync(join(profile, 'Default')).isDirectory()) throw Error('Expected a disposable browser profile')
+    }
     await step(['open', url])
     opened = true
     await step(['set', 'viewport', '1440', '960'])
-    // The sidebar can render before the initial workspace has been activated.
-    // Await the usable project session before opening its library.
+    // Wait for the originating project before opening its workspace tools.
     await wait("document.readyState === 'complete' && !!document.querySelector('[data-composer-editor]') && " +
       "document.body.innerText.includes('project')")
     await openLibrary()
@@ -292,6 +312,22 @@ export async function exercisePaperLibrary() {
     await selectRead()
     await wait("document.body.innerText.includes('Compare the samples')")
     await shot('reading')
+    const sections = library() + ' select[aria-label="Section"]'
+    await wait('!!document.querySelector(' + JSON.stringify(sections + ' option[value="appendix"]') + ')')
+    await step(['select', sections, 'appendix'])
+    await click('Apply', library())
+    const extra = 'A withheld measurement changed the interpretation.'
+    await wait("document.body.innerText.includes('Appendix and supplementary material') && " +
+      "document.body.innerText.includes(" + JSON.stringify(extra) + ") && !document.body.innerText.includes('Compare the samples')")
+    await shot('appendix')
+    await passageAction(extra, 'Check original page')
+    await wait(`document.querySelector('[role="dialog"] input')?.value === '4' &&
+      document.querySelector('[role="dialog"] blockquote')?.innerText === ${JSON.stringify(extra)} &&
+      !!document.querySelector('[role="dialog"] canvas') && !!document.querySelector('[role="dialog"] svg[viewBox] rect')`)
+    await shot('appendix-original')
+    await step(['press', 'Escape'])
+    await click('Clear filters', library() + ' form[role="search"]')
+    await wait("document.body.innerText.includes('Compare the samples')")
     await step(['fill', readerSearch(), 'evidence retrieval'])
     await step(['press', 'Enter'])
     const wrapped = JSON.stringify('evidence retriev-\nal')
@@ -372,13 +408,13 @@ export async function exercisePaperLibrary() {
       )
       const prompt = 'Read page two and ask me about saving a comparison note on the second paper.'
       await step(['type', DESKTOP_SMOKE_COMPOSER_SELECTOR, prompt])
-      // A newly linked session mounts its editor before the launch controls
-      // are ready. A click on the still-disabled Run button does nothing.
+      // A paper-scoped chat exposes Send, not the normal project Run action.
+      const send = 'button[aria-label=' + JSON.stringify(translate('en', 'common.send')) + ']'
       await wait(`document.querySelector(${JSON.stringify(DESKTOP_SMOKE_COMPOSER_SELECTOR)})?.textContent?.trim() === ${JSON.stringify(prompt)}
-        && [...document.querySelectorAll(${JSON.stringify(DESKTOP_SMOKE_RUN_SELECTOR)})]
+        && [...document.querySelectorAll(${JSON.stringify(send)})]
           .some(button => button.getClientRects().length && !button.disabled)`)
       if (turn.upstream.requests.length) throw Error('Model request before the user submitted a message')
-      await step(['click', DESKTOP_SMOKE_RUN_SELECTOR])
+      await step(['click', send])
       await wait('!!document.querySelector(' + JSON.stringify(DESKTOP_UI_SMOKE_ALLOW_SELECTOR) + ')')
       if ((await notes()).length) throw Error('Wrote note before permission')
       await shot('agent-approval')
@@ -394,7 +430,9 @@ export async function exercisePaperLibrary() {
       console.log('Desktop approved paper note', turn.main.length, 'selected model requests,', turn.upstream.requests.length, 'total')
       await shot('agent-result')
     }
-    await openLibrary()
+    // Linked chats have no project toolbar. Return via the existing library tab.
+    const papersTab = '[data-testid="tab-bar"] .tab-strip-item:has([data-tab-type-icon="papers"])'
+    await step(['click', papersTab])
     await wait("document.body.innerText.includes('Return to chat')")
     await closeLibrary()
     const control = await fetch(base + '/api/research/selection/' + sessionId, { headers })
@@ -644,8 +682,9 @@ export async function exercisePaperLibrary() {
     }
     throw error
   } finally {
-    await step(['close'], true).catch(() => {})
-    await cleanupAgentBrowserSession(session, log)
+    if (opened) await step(['close'], true).catch(() => {})
+    await cleanupAgentBrowserSession(session, log, browser.AGENT_BROWSER_SOCKET_DIR)
+    if (chromium?.exitCode === null) await stopDesktopSmokeProcess(chromium, 'browser', log)
     cleanupBrowserProfileProcesses(profile, log)
     await Promise.all([stopDesktopSmokeProcess(server, 'server', serverLog), stopDesktopSmokeProcess(vite, 'Vite', viteLog)])
     await turn?.upstream.stop()

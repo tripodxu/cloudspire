@@ -164,15 +164,32 @@ async function killProcessTree(pid: number, signal: 'SIGTERM' | 'SIGKILL') {
   })
 }
 
-export async function cleanupAgentBrowserSession(sessionName: string, logPath: string) {
-  if (!sessionName || !existsSync(AGENT_BROWSER_HOME)) return
+// Own the headless process. An interrupted daemon must never leave Chromium
+// holding a disposable profile, especially on Windows.
+export function launchSmokeBrowser(
+  executable: string, profile: string, port: number, root: string, log: string,
+  env: Record<string, string | undefined> = process.env,
+) {
+  const browser = Bun.spawn([
+    executable, '--headless=new', '--user-data-dir=' + profile, '--remote-debugging-address=127.0.0.1',
+    '--remote-debugging-port=' + port, '--disable-extensions', '--disable-sync', '--disable-background-networking',
+    '--disable-notifications', '--no-first-run', '--no-default-browser-check', '--proxy-server=http://127.0.0.1:1',
+    '--proxy-bypass-list=localhost;127.0.0.1', 'about:blank',
+  ], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' })
+  void pipeToFile(browser.stdout, log)
+  void pipeToFile(browser.stderr, log)
+  return browser
+}
+
+export async function cleanupAgentBrowserSession(sessionName: string, logPath: string, directory = AGENT_BROWSER_HOME) {
+  if (!sessionName || !existsSync(directory)) return
 
   const metadataSuffixes = ['pid', 'sock', 'stream', 'engine', 'version']
-  const pidPath = join(AGENT_BROWSER_HOME, `${sessionName}.pid`)
+  const pidPath = join(directory, `${sessionName}.pid`)
   if (existsSync(pidPath)) {
     const rawPid = readFileSync(pidPath, 'utf8').trim()
     const pid = Number(rawPid)
-    if (Number.isInteger(pid) && pid > 0) {
+    if (Number.isInteger(pid) && pid > 0 && !await waitForProcessExit(pid, 250)) {
       try {
         await killProcessTree(pid, 'SIGTERM')
         if (!await waitForProcessExit(pid, 1_500)) {
@@ -186,7 +203,7 @@ export async function cleanupAgentBrowserSession(sessionName: string, logPath: s
   }
 
   for (const suffix of metadataSuffixes) {
-    rmSync(join(AGENT_BROWSER_HOME, `${sessionName}.${suffix}`), { force: true })
+    rmSync(join(directory, `${sessionName}.${suffix}`), { force: true })
   }
 }
 
@@ -320,7 +337,9 @@ export async function runLoggedCommand(
   const exitCode = options.timeoutMs ? await beforeDeadline(proc.exited, options.timeoutMs) : await proc.exited
   if (exitCode === undefined) {
     proc.kill()
-    await Promise.allSettled([stdout.cancel(), stderr.cancel()])
+    // Windows holds the working directory until termination completes. Bound
+    // cleanup even for a child that ignores termination or holds a pipe open.
+    await beforeDeadline(Promise.allSettled([proc.exited, stdout.cancel(), stderr.cancel()]), 1_500)
     throw new Error(`Command timed out after ${options.timeoutMs}ms: ${command.join(' ')}`)
   }
   let captured = await beforeDeadline(Promise.all([stdout.done, stderr.done]), 250)
@@ -355,7 +374,7 @@ export async function stopDesktopSmokeProcess(
     proc.kill()
     appendFileSync(logPath, `\n[quality-gate] ${label} tree cleanup fell back to direct kill: ${error instanceof Error ? error.message : String(error)}\n`)
   }
-  await Promise.race([proc.exited.catch(() => -1), Bun.sleep(3_000)])
+  await beforeDeadline(proc.exited.catch(() => -1), 3_000)
 }
 
 export function removeDesktopSmokeTree(path: string) {
