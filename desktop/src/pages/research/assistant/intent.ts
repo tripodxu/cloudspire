@@ -728,7 +728,11 @@ function folderDataQuestion(text: string) {
 // design an experiment or use only a subset never authorizes reading all rows.
 export function folderCheckScope(question: string) {
   if (!question || question.length > 1024 || forbidReading.test(question)) return
+  // A request to list caveats describes the output. Keep the inventory
+  // guard for files and for any qualifier that can restrict inputs.
   const text = trimLabel(discoveryTask(question
+    .replace(/列出\s*(?:可能的|主要)?(?:反例|反[证證]|局限性?|不[确確]定性)(?:\s*[与與和及、]\s*(?:反例|反[证證]|局限性?|不[确確]定性))*(?=\s*(?:$|[。！？!?；;]))/gu, ' ')
+    .replace(/\blist\s+(?:any\s+|the\s+)?(?:limitations?|counterexamples?|caveats?|uncertainties)(?:\s+and\s+(?:limitations?|counterexamples?|caveats?|uncertainties))*(?=\s*(?:$|[.!?;]))/giu, ' ')
     .replace(/(?:不要|禁止|勿)(?:[联聯][网網](?:或|和|[并並])?)?(?:修改|[写寫]入)(?:任何)?文件/gu, ' ')))
   if (folderCommand(text) || folderDenial.test(text) || negative.test(text) || declineData.test(text) ||
       metricExplanation.test(text) || headerSubject.test(text) || hasPathMarker(text) || fileMention.test(text) ||

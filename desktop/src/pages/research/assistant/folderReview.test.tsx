@@ -86,8 +86,30 @@ it('shows the three originals and a conflicting bibliography without losing the 
   expect(panel).not.toHaveTextContent(resources[0]!.version)
 })
 
-it.each(['风速', '10 米气温', '降水', '850 hPa 气温'])('does not silently substitute a different measurement for %s', async quantity => {
+it.each(['风速', '10 米气温', '降水', '850 hPa 气温', '强降水', '阵风', '雷达反射率', '相对湿度', 'sea ice ',
+  '热浪期间的气温', '2 米最高气温'])('does not silently substitute a different measurement for %s', async quantity => {
   expect((await submit(false, quantity))?.folderReview?.forecast).toEqual({ status: 'blocked', reason: 'support' })
+})
+
+it.each(['24 小时时效的气温', '6小时预报时效的气温', '时效 18 h 的气温', '24-hour temperature ',
+  '气温提前期一天的', '2 m 气温（时效 +18h）', '12 小时平均气温', '6 和 12 小时时效的气温'])(
+  'withholds an unsupported sample window or lead for %s', async quantity => {
+    expect((await submit(false, quantity))?.folderReview?.forecast).toMatchObject({ status: 'blocked' })
+  })
+
+it.each(['2 米气温', '12 小时时效的气温', 'temperature at 12-hour lead ', '时效 +12h 的气温'])(
+  'accepts explicitly supported levels and leads for %s', async quantity => {
+    expect((await submit(false, quantity))?.folderReview?.forecast).toMatchObject({ status: 'scored' })
+  })
+
+it('an event qualifier restricts even correctly named measurements and leaves independent citations intact', async () => {
+  table.mockImplementation(async (...args: Parameters<typeof read>) => {
+    const bound = read(...args)
+    return { ...bound, text: bound.text.replaceAll('temperature', 'precipitation_rate').replaceAll(',K,', ',mm/h,') }
+  })
+  expect((await submit(true, '强降水'))?.folderReview).toMatchObject({
+    forecast: { status: 'blocked' }, citations: [{ status: 'conflict' }],
+  })
 })
 
 it('keeps the score when only the version of the bibliography changed', async () => {

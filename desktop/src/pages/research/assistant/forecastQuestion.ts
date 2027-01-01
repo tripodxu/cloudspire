@@ -1,0 +1,79 @@
+import { researchSubjects } from '../../../../../src/shared/researchTopics'
+import { numericLevel } from '../../../../../src/tools/ResearchStudyTool/measurements'
+import { sourceTime } from '../../../../../src/tools/ResearchStudyTool/measurementKeys'
+import type { ForecastComparison } from './forecastFiles'
+
+type Scored = Extract<ForecastComparison, { status: 'scored' }>
+
+const levelUnits: Record<string, string> = { '米': 'm', '千米': 'km', '百帕': 'hPa', '帕': 'Pa', hpa: 'hPa', pa: 'Pa' }
+function coordinate(number: string, units: string) {
+  const symbol = levelUnits[units.toLowerCase()] ?? units.toLowerCase()
+  return numericLevel(symbol.endsWith('Pa') ? 'pressure' : 'height', Number(number), symbol)
+}
+
+// Discovering compatible tables proves nothing about whether they answer
+// the question. Match explicit physical quantities and levels as well.
+function matchesField(result: Scored, question: string) {
+  const requested = researchSubjects(question)
+  const variable = result.variable.toLowerCase().replaceAll('_', ' ')
+  const field = /^(?:temp|t2m|t2)$/u.test(variable) ? 'temperature'
+    : /^(?:speed|ws\d*)$/u.test(variable) ? 'wind speed'
+      : /^(?:prcp|precip)$/u.test(variable) ? 'precipitation' : variable
+  const described = researchSubjects(field)
+  if (requested.some(term => !described.includes(term))) return false
+  if (result.support !== 'station' && /[站臺台][点點]|[气氣]象站|[觀观][测測]站|\bstations?\b/iu.test(question)) return false
+  if (result.support !== 'grid' && /[格网網][点點格]|网格|網格|\bgrid(?:s|ded)?\b/iu.test(question)) return false
+  // The accepted statistics do not include extrema or percentiles.
+  if (/最[高低]|[极極最][大小][值风風]|[陣阵][风風]|百分位|\b(?:max(?:imum)?|minimum|(?<!\d\s*)min|gusts?|percentiles?)\b/iu.test(question)) return false
+  for (const match of question.matchAll(/(\d+(?:\.\d+)?)\s*(千米|米|百帕|帕|km|m|hpa|pa)(?![a-z/])/giu)) {
+    const level = result.level?.match(/^(\d+(?:\.\d+)?)\s*(m|hpa|pa)$/iu)
+    if (!level) return false
+    const expected = coordinate(match[1]!, match[2]!)
+    if (!expected || expected !== coordinate(level[1]!, level[2]!)) return false
+  }
+  return true
+}
+
+const duration = /(?<![a-z\d.])(\d+(?:\.\d+)?)\s*[-‐‑–]?\s*((?:[个個]\s*)?小[时時]|分[钟鐘]|天|hours?|hrs?|h|minutes?|mins?|days?|d)(?![a-z])/giu
+const mean = /平均(?!\s*(?:[绝絕][对對])?(?:[误誤]差|偏差))|\b(?:mean|average)\b(?!\s+(?:absolute\s+|squared\s+)?(?:error|bias))/iu
+const accumulation = /累[计計积積]|\b(?:accumulated|accumulation)\b/iu
+
+function matchesTime(result: Scored, question: string) {
+  const end = sourceTime(result.validTime)
+  const issued = sourceTime(result.issuedAt)
+  const start = result.windowStart ? sourceTime(result.windowStart) : null
+  if (issued === null || end === null) return false
+  if (mean.test(question) && result.statistic !== 'mean') return false
+  if (accumulation.test(question) && result.statistic !== 'accumulation') return false
+  if (/(?:瞬[时時]|\binstant(?:aneous)?\b)/iu.test(question) && (result.statistic ?? 'instant') !== 'instant') return false
+  // Do not infer a single lead from written numbers or unresolved units.
+  const unparsed = question.replace(duration, ' ')
+  if (/[一二三四五六七八九十百幾几两兩半]\s*(?:个|個)?(?:小[时時]|分[钟鐘]|天)|\b(?:hours?|minutes?|days?)\b/iu.test(unparsed)) return false
+  for (const shorthand of question.matchAll(/\b(?:T\s*\+\s*|F)(\d{1,3})(?![a-z\d.])/giu)) {
+    if (end - issued !== Number(shorthand[1]) * 3_600_000) return false
+  }
+  for (const match of question.matchAll(duration)) {
+    const before = question.slice(0, match.index).trimEnd()
+    const after = question.slice(match.index + match[0].length).trimStart()
+    if (/\d\s*(?:和|[至、到,~–-]|\b(?:and|to|or)\b)\s*\+?$/iu.test(before) || /(?:负|負|[-−])$/u.test(before)) return false
+    if (/(?:每[隔過过]?|\bevery)$/iu.test(before) || /^(?:一次|一[个個]|间隔|間隔|intervals?\b)/iu.test(after)) return false
+    const unit = match[2]!
+    const ms = Number(match[1]) * (/^(?:分|m)/iu.test(unit) ? 60_000 : /^(?:天|d)/iu.test(unit) ? 86_400_000 : 3_600_000)
+    // A forecast lead is measured from initialization, not the later
+    // decision cutoff. A sampling duration uses the interval boundary.
+    const interval = /^(?:的)?(?:累[计計积積]|降水量|accumulat|window\b)/iu.test(after) ||
+      (/^(?:的)?(?:平均|mean\b|average\b)/iu.test(after) && mean.test(after)) ||
+      /(?:平均|累[计計积積]|窗口|window|accumulated over)$/iu.test(before)
+    const from = interval ? start : issued
+    if (from === null || end - from !== ms) return false
+  }
+  return true
+}
+
+export function checkForecastQuestion(result: ForecastComparison, question: string): ForecastComparison {
+  if (result.status !== 'scored') return result
+  const text = question.normalize('NFKC')
+  if (!matchesField(result, text)) return { status: 'blocked', reason: 'support' }
+  if (!matchesTime(result, text)) return { status: 'blocked', reason: 'timing' }
+  return result
+}

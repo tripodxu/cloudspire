@@ -141,6 +141,15 @@ export function researchConcepts(text: string): string[] {
   return named.length ? named : concepts(value, fallback)
 }
 
+// A verification request may name an event or a second physical quantity
+// alongside a search method. Do not drop the event merely because its
+// broader constituent (e.g. precipitation) also has a dictionary entry.
+export function researchSubjects(text: string): string[] {
+  return concepts(text.normalize('NFKC'), specific).filter(term =>
+    (!methodTerms.has(term) && !general.has(term) && term !== 'weather prediction') ||
+    term === 'radar reflectivity' || term === 'ensemble spread')
+}
+
 // Mask only the separator of an unquoted numeric rate for source detection.
 // Never use this projection as a question, a search term or a path. A second
 // unexplained slash makes the whole input ambiguous, including mixed paths.

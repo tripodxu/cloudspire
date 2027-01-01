@@ -1,5 +1,13 @@
 import { expect, test } from 'bun:test'
-import { hasResearchLiteral, researchConceptAliases, researchConcepts, researchTopics, withoutMeasurementSlash, withoutResearchSourceScope } from './researchTopics.js'
+import { hasResearchLiteral, researchConceptAliases, researchConcepts, researchSubjects, researchTopics, withoutMeasurementSlash, withoutResearchSourceScope } from './researchTopics.js'
+
+test('keeps specific target phenomena separate from methods and generic forecast words', () => {
+  expect(researchSubjects('用卫星资料核对强降水和气温的天气预报')).toEqual(['extreme precipitation', 'temperature'])
+  expect(researchSubjects('ERA5 wind speed and sea ice')).toEqual(['sea ice', 'wind speed'])
+  expect(researchSubjects('forecast verification at weather stations')).toEqual([])
+  expect(researchSubjects('极端降水和一般降雨')).toEqual(['extreme precipitation', 'precipitation'])
+  expect(researchSubjects('核验雷达反射率')).toEqual(['radar reflectivity'])
+})
 
 test('local concept matching expands only known subjects and keeps the original label first', () => {
   expect(researchConcepts('卫星降水')).toEqual(['precipitation', 'satellite'])

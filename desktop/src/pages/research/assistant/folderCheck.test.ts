@@ -10,6 +10,9 @@ function route(text: string, enabled = true, attached = false) {
 
 describe('one local folder and one research question', () => {
   it.each([
+    ['核对文献索引并比较两套预报，列出反例和局限。\n./wind', '/project/wind', true],
+    ['比较候选与基线在共同站点上的预报误差，核对文献索引和原文，保留反例。仅本机。\n./wind', '/project/wind', true],
+    ['Compare the two forecasts and list any limitations.\n./wind', '/project/wind', false],
     ['仅在 fields 目录核对索引文献，比较两份风速预报的共同站点技巧。不要联网或修改文件。', '/project/fields', true],
     ['核对文献索引，比较候选与基线的预报误差，并给出反例。\n./wind', '/project/wind', true],
     ['请在 "./June run" 比较新方案和基线在观测站的预报误差。', '/project/June run', false],
@@ -34,6 +37,7 @@ describe('one local folder and one research question', () => {
   it('never widens a restriction or ordinary request into a whole-directory calculation', () => {
     for (const task of [
       '只列出文件', '只看表头', '禁止读取原表', '仅设计方法', '只算前 3 行', '仅选 2024 年',
+      '列出文件和局限', '列出反例对应的文件名', 'list the files', 'only list any limitations',
       '只看台北站', '只核对资料清单', '不执行', '不要读取论文', '查找文献索引即可', '不要读取观测',
       '再用 ./outside', '把数据发给模型', '使用另一份 secret.csv', '排除异常值', '不要比较',
       'Do not open files', 'Only propose a plan', 'no computation', 'for station A only',

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { compareForecastFiles } from './forecastFiles'
+import { checkForecastQuestion } from './forecastQuestion'
 
 const valid = '2025-07-18T16:00Z'
 const issued = '2025-07-18T04:00Z'
@@ -124,10 +125,31 @@ describe('local comparison of complete forecast files', () => {
     ]) expect(compareForecastFiles(group).status).toBe('blocked')
   })
 
+  it('distinguishes lead from cutoff, window length, frequency and grid support', () => {
+    const result = compareForecastFiles(all)
+    for (const q of [
+      '12 小时时效的 10 米风速', '12-hour wind speed at the common stations',
+      '10 m wind speed, 720 min lead', '比较时效 0.5 天的风速平均绝对误差',
+      'wind speed at 12 hours mean absolute error',
+      'T+12 共同站点风速', 'wind speed for lead 12 h, root mean squared error',
+    ]) expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'scored' })
+    for (const q of [
+      '时效 6 h 风速', '时效 18h 风速', '0.25 天风速', '12 小时平均风速', 'T+24 风速',
+      'grid wind speed', '格点风速', '6 to 12 hours wind speed', 'wind speed at 6 and 12 h',
+      '未来12小时最大风速', 'ten hours wind speed', '12-hour gusts', 'wind speed at 12-hour intervals', '6 至 12 小时的风速',
+      '每12小时风速', '12 个小时的平均风速', 'F024 wind speed', '24 个小时的风速',
+    ]) expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'blocked' })
+  })
+
   it('requires matching explicit interval boundaries and never treats accumulated amounts as instant samples', () => {
     const totals = all.map(f => edit(edit(edit(f, 'wind_speed', 'precipitation_amount'), 'm/s', 'mm'), 'instant', 'accumulation'))
     const window = totals.map(f => add(f, 'window_start', '2025-07-18T12:00Z'))
     expect(compareForecastFiles(window)).toMatchObject({ status: 'scored', statistic: 'accumulation', windowStart: '2025-07-18T12:00Z' })
+    const result = compareForecastFiles(window)
+    for (const q of ['12h 时效的 4 小时累计降水', '4-hour accumulated precipitation at 12-hour lead', '累计 240 分钟降水'])
+      expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'scored' })
+    for (const q of ['4 小时时效的降水', '12 小时累计降水', '6 h accumulated precipitation', '瞬时降水', '平均降水'])
+      expect(checkForecastQuestion(result, q), q).toMatchObject({ status: 'blocked', reason: 'timing' })
     for (const group of [totals, window.map((f, i) => i ? f : edit(f, 'T12:00Z', 'T11:00Z')),
       window.map(f => edit(f, 'accumulation', 'mean')),
       totals.map(f => edit(f, 'accumulation', 'instant')),
@@ -142,6 +164,8 @@ describe('local comparison of complete forecast files', () => {
     const grid = all.map(f => edit(f, 'station_id', 'cell_id'))
     const truth = edit(add(grid[0]!, 'cell_area_km2', '10'), '4,m/s,' + valid + ',10 m,instant,10', '4,m/s,' + valid + ',10 m,instant,1')
     const result = compareForecastFiles([truth, grid[1]!, grid[2]!])
+    expect(checkForecastQuestion(result, '共同站点风速')).toMatchObject({ status: 'blocked', reason: 'support' })
+    expect(checkForecastQuestion(result, '格点风速')).toMatchObject({ status: 'scored' })
     expect(result).toMatchObject({ status: 'scored', support: 'grid',
       triple: { statistics: { byArea: { orderChanged: true, listed: 21, used: 21 } } } })
     const partial = compareForecastFiles([truth, edit(grid[1]!, '004,8', '004,NA'), grid[2]!])
