@@ -158,9 +158,15 @@ The agent can revise just the flagged assessments. If only one quotation in a co
 
 ### Compare observations and forecasts in separate files
 
-> Use the project folder "./forecast". Check the paper index against the actual articles, then compare the baseline and new forecast by station ID and valid time. The notes give the operational cutoff. Use the same valid sample, report both errors and identify the record most likely to reverse the ranking. If a file changes, repeat only the affected checks.
+> Compare the two forecasts against observations and check the bibliography.
+>
+> ./forecast
 
-Replace the folder with your own. Keep a common station or grid cell key and a valid time in each of the three tables. Preserve leading zeros in station IDs. To check whether a forecast was usable at the time, include initialization, issue or arrival times and the decision cutoff. Later observations are useful for scoring but cannot establish that an input was available earlier. Without the required times, limit the comparison to a retrospective assessment.
+Send the question and the folder in one message. For this on-device check, use UTF-8 CSV or TSV files up to 12 KiB each. Distinguish observations, candidate and baseline by file or column name. Each table needs a station or grid cell key, a measured value, `unit` and a `valid_time` with a time zone. Include `init_time`, `available_at` and `decision_time` in both forecasts. Keep leading zeros in station IDs. If availability is unknown, leave it unknown. Initialization does not establish availability. Later observations can verify a forecast.
+
+To check a bibliography in the same step, include up to 32 records in `references.json`. Give each work a `title` and a `doi` or `arxiv` identifier. Use `file` for the TXT or Markdown source path relative to the index. Matching metadata establishes local consistency only. Check the text or figure before citing a finding. Omit the bibliography request to compare data alone.
+
+Expand the source rows to check all three tables in observation order. If a file changes before delivery, the desktop withholds the affected result. Send the question again after replacing the material to check the new version.
 
 If rankings disagree, ask for equal-cell and area-weighted results, the area column and coverage. Use explicitly supplied positive areas. Count each cell once, including at the 0°/360° longitude seam.
 
