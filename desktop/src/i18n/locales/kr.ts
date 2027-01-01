@@ -666,6 +666,7 @@ export const kr: Record<TranslationKey, string> = {
   "research.library.reader.discussion": "논의",
   "research.library.reader.conclusion": "결론",
   "research.library.reader.references": "참고 문헌",
+  "research.library.reader.appendix": "부록 및 보충 자료",
   "research.library.reader.figure": "그림",
   "research.library.reader.table": "표",
   "research.library.reader.formula": "수식",

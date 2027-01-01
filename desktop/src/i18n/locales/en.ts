@@ -664,6 +664,7 @@ export const en = {
   "research.library.reader.discussion": "Discussion",
   "research.library.reader.conclusion": "Conclusion",
   "research.library.reader.references": "References",
+  "research.library.reader.appendix": "Appendix and supplementary material",
   "research.library.reader.figure": "Figures",
   "research.library.reader.table": "Tables",
   "research.library.reader.formula": "Equations",

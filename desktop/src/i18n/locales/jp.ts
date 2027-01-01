@@ -666,6 +666,7 @@ export const jp: Record<TranslationKey, string> = {
   "research.library.reader.discussion": "考察",
   "research.library.reader.conclusion": "結論",
   "research.library.reader.references": "参考文献",
+  "research.library.reader.appendix": "付録・補足資料",
   "research.library.reader.figure": "図",
   "research.library.reader.table": "表",
   "research.library.reader.formula": "数式",

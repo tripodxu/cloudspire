@@ -69,6 +69,7 @@ export function sectionLabel(t: ReturnType<typeof useTranslation>, section: stri
     case 'discussion': return t('research.library.reader.discussion')
     case 'conclusion': return t('research.library.reader.conclusion')
     case 'references': return t('research.library.reader.references')
+    case 'appendix': return t('research.library.reader.appendix')
     case 'figure': return t('research.library.reader.figure')
     case 'table': return t('research.library.reader.table')
     case 'formula': return t('research.library.reader.formula')

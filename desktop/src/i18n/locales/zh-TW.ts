@@ -666,6 +666,7 @@ export const zh: Record<TranslationKey, string> = {
   "research.library.reader.discussion": "討論",
   "research.library.reader.conclusion": "結論",
   "research.library.reader.references": "參考文獻",
+  "research.library.reader.appendix": "附錄與補充資料",
   "research.library.reader.figure": "圖",
   "research.library.reader.table": "表",
   "research.library.reader.formula": "公式",

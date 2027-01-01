@@ -1,8 +1,10 @@
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PaperReader } from '@/components/research/library/PaperReader'
+import { PaperReader, sectionLabel } from '@/components/research/library/PaperReader'
+import { SourceExcerpts } from '@/components/research/library/ComparisonMatrix'
 import type { Attachment, EvidenceRef, LibraryApi, Verified } from '@/components/research/library/libraryApi'
+import { preloadAllLocales, translate } from '@/i18n'
 
 vi.mock('@/i18n', async importOriginal => ({
   ...await importOriginal<typeof import('@/i18n')>(),
@@ -66,6 +68,39 @@ afterEach(() => {
 })
 
 describe('PaperReader', () => {
+  it('names appendices and supplements in every reader language and keeps the fallback for unknown sections', async () => {
+    await preloadAllLocales()
+    for (const [locale, label] of [
+      ['en', 'Appendix and supplementary material'], ['zh', '附录与补充材料'], ['zh-TW', '附錄與補充資料'],
+      ['jp', '付録・補足資料'], ['kr', '부록 및 보충 자료'],
+    ] as const) {
+      expect(sectionLabel(key => translate(locale, key), 'appendix')).toBe(label)
+    }
+    expect(sectionLabel(key => key, 'other-section')).toBe(key('body'))
+  })
+
+  it('filters by the original appendix key and labels both reading and comparison excerpts', async () => {
+    const { props, post } = fixture()
+    const appendix = { ...passage('Additional measurements', 19), section: 'appendix' }
+    post.mockImplementation(async (_action, { section }) => ({
+      records: [section === 'appendix' ? appendix : passage('Main methods')], incomplete: false,
+    }))
+    render(<PaperReader {...props} file={{ ...file, sections: [...file.sections, 'appendix'] }} />)
+    await screen.findByText('Main methods')
+    expect(screen.getByRole('option', { name: key('appendix') })).toHaveValue('appendix')
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'appendix' } })
+    click('apply')
+    await screen.findByText(appendix.quote)
+    expect(screen.getByRole('article')).toHaveTextContent(key('appendix'))
+    expect(post).toHaveBeenLastCalledWith('read', expect.objectContaining({ section: 'appendix' }), expect.anything())
+    render(<SourceExcerpts work={{
+      sourceId: file.sourceId, extracts: [appendix], missing: [], citations: [],
+      annotations: { methods: [], datasets: [], experiments: [], repositories: [], topics: [], questions: [] },
+    }} onOriginal={props.onOpen} />)
+    fireEvent.click(screen.getByRole('button', { name: key('appendix') + ' · 19' }))
+    expect(props.onOpen).toHaveBeenCalledWith(appendix.ref)
+  })
+
   it('opens the verified hit in its page context and returns to the same query without opening a PDF', async () => {
     const { props, post, locate } = fixture()
     const row = { ...passage('Matched text', 6), paragraph: 4 }
