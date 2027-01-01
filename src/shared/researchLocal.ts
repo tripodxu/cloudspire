@@ -1,5 +1,11 @@
 // Both source routing and preflight must honor the same local-only instructions.
 const localDirectives = [
+  // A private network is still outside the scope of public discovery or a
+  // model call. A station on that network alone is not an access instruction.
+  /(?<!不|非|不是)(?:[只仅僅](?:限[于於]?|可|能|允[许許])?|[严嚴]格(?:限[于於]?)?|全程)\s*(?:[在从從]|使用|用|[访訪][问問])?\s*[内內][网網]/gu,
+  /(?<!不|非|不是)(?:[严嚴]格(?:限[于於]?)?|[只仅僅]限[于於]|全程)\s*在?\s*(?:本[机機地]|[离離][线線])/gu,
+  /(?:不(?:要|得|能|可|准|许|允[许許])?|禁止|[严嚴]禁|[请請]勿|勿|[别別])\s*(?:[离離][开開][内內][网網]|出[内內][网網]|(?:[访訪][问問]|[连連]接|使用|上)?公[网網])/gu,
+  /[请請]?保持[离離][线線]|[离離][线線](?=\s*(?:完成|[执執]行|研究|比[较較]|[验驗][证證]))/gu,
   /(?:不(?:要|得|能|可|允许|准|许)?|禁止|请勿|勿|[别別])\s*(?:[离離][开開]本[机機地]|出域|[发發]到[云雲]端)|(?:只|仅|僅)限?\s*(?:用|使用|参考|依[据據])?\s*本[机機地](?=\s*(?:[资資]料|[数數][据據]|[观觀][测測]|文件))/gu,
   /\bonly(?=\s+(?:(?:use|read|access|consider|search)\s+)?(?:from\s+)?(?:(?:the|my|our)\s+)?(?:local|on[ -]device|provided|supplied|attached|existing)\b)/giu,
   /(?:只|仅|僅)(?:在|从|從|限|用|看|查[看找询詢]?|搜索|检索|檢索|使用|扫描|掃描){0,3}(?:这[个個]|這個|该|該|指定的?|当前|當前|本)?(?:目录|目錄|文件夹|資料夾|文件夾|文件中|資料中|本项目|本專案)/gu,
@@ -24,6 +30,7 @@ const localDirectives = [
   /[只仅僅]限?\s*(?:(?:使用|用|看|查[看询詢]?|[从從在]|[读讀]取?)\s*)?(?:本[机機地]|[离離][线線])?(?:已有|[现現]有|已)?(?:[缓緩]存|快取)/gu,
   /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:[访訪][问問]|[连連]接|使用)\s*(?:外[网網]|[网網][络路絡]|互[联聯][网網]|GitHub)/giu,
   // Do not interpret names like team/offline or lab/cache-only as directives.
+  /(?<![\w./\\-])(?<!\b(?:not|never|isn['’]t|aren['’]t)\s+)(?:(?:strictly|exclusively)(?:\s+|-)(?:local(?:ly)?|on[ -]device|offline)|intranet[ -]only)(?![\w/\\-])/giu,
   /(?<![\w./\\-])(?:local[ -]read[ -]?only|read[ -]?only[ -]local)(?![\w/\\-])/giu,
   /\b(?:only (?:work|run|process|analy[sz]e) locally|locally only)\b/giu,
   /(?<![\w./\\-])(?:local|on[ -]device)\s+(?:files?|data(?:sets?)?|observations?|records?|sources?)\s+only\b/giu,
