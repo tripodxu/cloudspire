@@ -5,6 +5,7 @@ import { createResearchFiles } from '../../../desktop/electron/services/research
 import { createSyntheticPdf } from '../../../src/server/services/research/library/pdfFixture'
 
 export const folderName = 'Field Notes'
+export const reviewName = 'Surface wind'
 export const scriptName = 'scripts/precipitation.py'
 export const otherName = 'scripts/temperature.py'
 export const paperName = 'papers/rainfall.pdf'
@@ -24,6 +25,7 @@ export function folderFiles(route: string) {
     return {
       listResearchResources: (...args) => call('list', ...args),
       readResearchResource: (...args) => call('read', ...args),
+      readResearchTableResource: (...args) => call('table', ...args),
       readResearchPaper: () => call('unexpected'),
       readResearchFile: () => call('unexpected'),
       listResearchPapers: () => call('unexpected'),
@@ -52,6 +54,54 @@ export function createFolderProbe(project: string, beforeList: () => Promise<voi
   let lists = 0
   let reads = 0
   let rejected = 0
+  // A second folder deliberately mixes a bad index with usable numbers.
+  // Only the model-free IPC readers can see it. Never serve arbitrary paths.
+  const verification = join(project, reviewName)
+  mkdirSync(verification)
+  function readings(rows: string[], forecast = false) {
+    return ['site,wind_speed,unit,level,statistic,valid_time' + (forecast ? ',init_time,available_at,decision_time' : ''),
+      ...rows.map(row => row + ',m/s,10 m,instant,2023-06-18T12:00Z' +
+        (forecast ? ',2023-06-18T00:00Z,2023-06-18T01:00Z,2023-06-18T06:00Z' : ''))].join('\n')
+  }
+  const tables = {
+    'obs.csv': readings(['009,3', '003,1', '008,4']),
+    'candidate.csv': readings(['008,3', '009,4', '003,1'], true),
+    'baseline.csv': readings(['003,1', '008,6', '009,5'], true),
+  }
+  const documents = {
+    'references.json': JSON.stringify([{ title: 'Offline wind index', doi: '10.5555/offline-index', file: 'methods.md' }]),
+    'methods.md': '# Different work\nDOI: 10.5555/offline-body\n## Methods\nTest fixture.',
+  }
+  const names = Object.keys({ ...tables, ...documents }).sort()
+  for (const [name, content] of Object.entries({ ...tables, ...documents })) {
+    writeFileSync(join(verification, name), content)
+  }
+  const opened = new Set<string>()
+  const versions = new Map<string, string>()
+  let checked = 0
+  async function localCheck(args: unknown[]) {
+    assert.ok(inventorySeen() && reads === 1)
+    const [action, root, name, token] = args
+    if (action === 'list') {
+      assert.deepEqual(args, ['list', verification, 'citations'])
+      assert.ok(++checked <= 2)
+      const listing = await host.listResearchResources({ directory: root, scope: name })
+      assert.ok(listing)
+      assert.deepEqual(listing.resources.map(item => item.name).sort(), names)
+      for (const item of listing.resources) {
+        assert.ok(item.version && (checked === 1 || versions.get(item.name) === item.version))
+        versions.set(item.name, item.version)
+      }
+      return Response.json(listing)
+    }
+    assert.ok(checked === 1 && typeof name === 'string' && names.includes(name) && !opened.has(name))
+    const table = Object.hasOwn(tables, name)
+    assert.deepEqual(args, [table ? 'table' : 'read', verification, name, versions.get(name)])
+    const value = await host.readResearchResource({ directory: root, name, version: token, ...(table && { table: true }) })
+    assert.ok(value && value.version === token && !value.truncated)
+    opened.add(name)
+    return Response.json(value)
+  }
   return {
     route, line,
     async receive(request: Request) {
@@ -62,6 +112,7 @@ export function createFolderProbe(project: string, beforeList: () => Promise<voi
         assert.ok(body.length < 4096)
         const args = JSON.parse(body)
         assert.ok(Array.isArray(args))
+        if (args[1] === verification) return await localCheck(args)
         if (args[0] === 'list') {
           assert.deepEqual(args, ['list', directory])
           assert.equal(++lists, 1)
@@ -86,11 +137,13 @@ export function createFolderProbe(project: string, beforeList: () => Promise<voi
     },
     verify() {
       assert.deepEqual({ lists, reads, rejected }, { lists: 1, reads: 1, rejected: 0 })
+      assert.equal(checked, 2)
+      assert.deepEqual([...opened].sort(), names)
       for (const [name, body] of [[scriptName, line], [otherName, 'temperature = []']] as const) {
         assert.ok(!existsSync(join(directory, name.replace(/\.py$/, '.executed'))), 'A fixture script was executed')
         assert.equal(readFileSync(join(directory, name), 'utf8'), program(body))
       }
-      return { offlineFixture: true, lists, reads, rejected, versionMatched: true, excerptLine: 4, executionMarkers: 0 }
+      return { offlineFixture: true, lists, reads, checked, boundFiles: opened.size, rejected, versionMatched: true, excerptLine: 4, executionMarkers: 0 }
     },
   }
 }

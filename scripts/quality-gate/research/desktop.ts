@@ -377,6 +377,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
         assert.equal(state.requests.length, 0)
         assert.ok(!existsSync(join(sandbox.home, 'folder-network.log')), 'Unexpected public fetch attempt')
         assert.ok(existsSync(join(out, 'folder-reading.png')))
+        assert.ok(existsSync(join(out, 'folder-verified.png')))
         writeFileSync(join(out, 'folder-checks.json'), JSON.stringify(folder.verify()) + '\n')
       } else if (question && upstream) {
         const events = readFileSync(join(sandbox.home, 'question-network.log'), 'utf8').trim().split('\n')

@@ -555,7 +555,7 @@ async function promptHistory() {
 }
 
 async function assistantFolderOnly() {
-  const { folderName, scriptName, otherName, paperName } = await import('./desktopFolder')
+  const { folderName, reviewName, scriptName, otherName, paperName } = await import('./desktopFolder')
   const line = process.env.SMOKE_FOLDER_LINE
   assert.ok(line && /^precipitation = \[\]  # offline sample [a-f0-9]{8}$/.test(line))
   const directory = join(project!, folderName)
@@ -599,6 +599,15 @@ async function assistantFolderOnly() {
   await observe('bound local script excerpt only', active, 0, 'offline')
   assert.deepEqual(await promptHistory(), [], 'Folder requests must stay out of ordinary history')
   await shot('folder-reading')
+  const study = join(project!, reviewName)
+  await submit('请比较两套风速预报在共同站点上的误差，核对文献索引与原文。\n"' + study + '"')
+  const checked = ['candidate.csv', 'baseline.csv', 'MAE', 'RMSE', '0.75', '10.5555/offline-index',
+    '10.5555/offline-body', '不一致'].map(label => contains(ready, label)).join(' && ')
+  await wait(checked + ' && ' + contains(proposed, '共同样本') + ' && ' + composer +
+    ' && !' + one(response + ' [role="alert"]') + ' && !' + contains(ready, study))
+  await observe('mixed sources verified on device', active, 0, 'offline')
+  assert.deepEqual(await promptHistory(), [], 'Calculations and citation identities leaked into ordinary history')
+  await shot('folder-verified')
 }
 
 async function assistantQuestionOnly() {
