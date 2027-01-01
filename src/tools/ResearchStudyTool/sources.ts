@@ -59,6 +59,8 @@ export type StudySource = Omit<StudyReceipt, 'kind'> & {
   /** Replay only. Index of the first receipt that retired this read. */
   supersededAt?: number
   parentDigest?: string
+  /** Original read IDs in reference, estimate, baseline order. Never infer by filename. */
+  tableInputs?: readonly string[]
   /** Extra originals used in a replayed comparison. Never command-line arguments or paths. */
   forecasts?: Pick<StudyReceipt, 'digest' | 'fileKey' | 'artifact'>[]
   observedColumn?: string
@@ -324,6 +326,36 @@ function afterMasthead(line: string) {
   return /^(?:journal\b|proceedings\b|volume\b|vol\.)/iu.test(line) || !!headerDoi([line], true).own || !!headerArxiv([line]).own
 }
 
+// Some article exports put the author list, year and title on one line.
+// Only a complete list of initialled names can introduce this layout.
+function leadingByline(line: string) {
+  if (!line.includes('). ')) return
+  const match = /^(.{1,512}?) \(([1-9]\d{3})\)\. (.+)$/u.exec(line)
+  if (!match) return
+  const byline = match[1]!
+  const names = byline.split(/, (?:and |& )?| (?:and|&) /u)
+  if (!names.every(name => /^(?:\p{Lu}\. ){1,4}\p{Lu}[\p{L}\p{M}'’\-]+$/u.test(name))) return
+  return { byline, names, year: Number(match[2]), title: match[3]! }
+}
+
+// A formatted reference alone is not an article. Require an independent
+// DOI line, optional journal licence and a section heading on its own line.
+function articleOpening(metadata: string[], afterHeading: string, year: number) {
+  const [line, licence, extra] = metadata.filter(Boolean)
+  const standalone = /^[\t #.:：。]*(?:\r\n?|\n)/u.test(afterHeading)
+  // A source export can label a separately delimited excerpt. Ordinary
+  // prose beginning with a section word is not a section marker.
+  const excerpt = /^[ \t]+(?:excerpt|extract|节选|節選|摘录|摘錄)(?:[ \t]*[,.:：、，。—–-][^\n\r]{0,240})?(?:\r\n?|\n)[ \t]*(?:\r\n?|\n)/iu.test(afterHeading)
+  if (!line || extra || (!standalone && !excerpt)) return false
+  const [token] = line.matchAll(identifier)
+  if (!token || !doiLine.test(line.slice(0, token.index).trim()) || token.index + token[0].length !== line.length ||
+      !headerDoi([line], true).own) return false
+  if (!licence) return true
+  const publication = /^(.{1,384}?)https?:\/\/(?:www\.)?creativecommons\.org\/(?:licenses\/by(?:-nc)?(?:-nd|-sa)?|publicdomain\/zero)\/\d\.\d\/?[)>\].]*$/iu.exec(licence)?.[1]
+  return !!publication && /\p{L}/u.test(publication) && !/https?:\/\//iu.test(publication) &&
+    (publication.match(/\d{4}/gu) ?? []).every(value => Number(value) === year)
+}
+
 function titleRange(lines: string[], title: string) {
   // A soft line break inside a title is not a new title. Keep the range
   // so a date or a name in the title cannot double as publication metadata.
@@ -386,6 +418,7 @@ function publicationYear(lines: string[]) {
 // Look for a distinct title / byline / year at a document boundary, even
 // when the next extraction has no section heading or explicit DOI.
 function otherByline(lines: string[], title: string) {
+  if (lines.some(line => leadingByline(line))) return true
   for (let i = 2; i < lines.length; i++) {
     if (!/^\(?\d{4}\)?$/u.test(lines[i]!)) continue
     const previous = lines[i - 3]
@@ -422,10 +455,14 @@ function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: st
     return identityIssue('No opening section heading verified before the quote. Check the header and body in one original read.')
   }
   const lines = throughQuote.slice(0, first.index).trim().split(/\r\n?|\n|\f/u).map(compact)
-  const range = titleRange(lines, title)
+  const lead = leadingByline(lines[0]!)
+  const range = lead ? lead.title === title && { start: 0, end: 1 } : titleRange(lines, title)
   if (!range) return identityIssue('Copy the exact title from this header, retaining case, punctuation and hyphens.')
-  if (otherByline(lines, title)) return identityIssue('The header may include another paper. Use a separate original read.')
   const metadata = [...lines.slice(0, range.start), ...lines.slice(range.end)]
+  if (lead && !articleOpening(metadata, layout.slice(first.index + first[0].length), lead.year)) {
+    return identityIssue('Use the original article with its standalone DOI and opening section, not a reference entry.')
+  }
+  if (otherByline(lead ? metadata : lines, title)) return identityIssue('The header may include another paper. Use a separate original read.')
   const doi = headerDoi(metadata)
   if (doi.ambiguous) return identityIssue('Multiple DOIs in the header. Use an original with one unambiguous article identifier.')
   const preprint = headerArxiv(metadata)
@@ -444,12 +481,29 @@ function checkHeader(input: NonNullable<EvidenceLink['paper']>, throughQuote: st
   } else if (!input.arxiv && (!input.author || !input.year)) {
     return identityIssue('Supply the article DOI, exact arXiv identifier or both author and publication year from this header.')
   }
-  const byline = bylineText(lines.slice(range.end))
-  const date = publicationYear(metadata)
-  if (input.author && !hasField(byline, compact(input.author))) return identityIssue('Check the author against the byline of this paper.')
+  const byline = lead?.byline ?? bylineText(lines.slice(range.end))
+  const date = lead ? { year: lead.year, printed: true } : publicationYear(metadata)
+  const author = input.author && compact(input.author)
+  if (author && author !== byline) {
+    const matches = lead ? lead.names.some(name => name === author || name.split(' ').at(-1) === author) : hasField(byline, author)
+    if (!matches) return identityIssue('Check the author against the byline of this paper.')
+  }
   if (input.year && input.year !== date.year) return identityIssue('Check the publication year in this header. Exclude submission and revision dates.')
   const year = input.year ?? (date.printed ? date.year : undefined)
 
+  // Keep direct header recovery and quote checks on the same document.
+  // Running headers can repeat an ID. Ignore citations in running prose.
+  const rest = throughQuote.slice(first.index + first[0].length)
+  const body = (lead ? rest.replace(/^[^\n\r]*/u, '') : rest).trim().split(/\r\n?|\n|\f/u).map(compact)
+  if (lead && !body.some(line => /\p{L}/u.test(sectionLayout(line).replace(heading, '')))) {
+    return identityIssue('Use an article passage beyond the list of section headings.')
+  }
+  const repeated = headerDoi(body, true)
+  const other = headerArxiv(body)
+  if (other.ambiguous || (other.own && other.own !== preprint.own) ||
+      repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) {
+    return identityIssue('Another paper may start before the quote. Use one original per read.')
+  }
   return { title, layout, first, sections, doi, byline, year, preprint, doiPreprint }
 }
 
@@ -476,15 +530,6 @@ function locatePaper(input: NonNullable<EvidenceLink['paper']>, text: string, st
   const header = checkHeader(input, throughQuote, start)
   if ('code' in header) return header
   const { title, layout, first, sections, doi, preprint, doiPreprint } = header
-  // Running headers may repeat the same DOI. In-prose mentions of other
-  // identifiers are citations, not standalone document identifiers.
-  const body = throughQuote.slice(first.index + first[0].length).trim().split(/\r\n?|\n|\f/u).map(compact)
-  const repeated = headerDoi(body, true)
-  const other = headerArxiv(body)
-  if (other.ambiguous || (other.own && other.own !== preprint.own) ||
-      repeated.ambiguous || (repeated.own && repeated.own !== doi.own) || otherByline(body, title)) {
-    return identityIssue('Another paper may start before the quote. Use one original per read.')
-  }
   const section = passageSection(layout, start, first, sections)
   if (typeof section !== 'string') return section
   // Group using the actual document even when the model cites only a byline.

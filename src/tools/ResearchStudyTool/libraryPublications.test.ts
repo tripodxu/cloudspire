@@ -39,8 +39,12 @@ test('an isolated paper chat verifies catalog fields against the selected origin
   expect(s.apply(citation)).not.toContain(paper.doi)
   s.catalog()
   expect(s.apply(citation)).not.toContain(paper.title)
+  const byline = 'Analyst, M. (2021) reported one finding.'
+  expect(s.apply(byline)).not.toContain('Analyst')
   s.read()
   expect(s.apply(citation)).toBe(citation)
+  expect(s.apply(byline)).toBe(byline)
+  expect(s.apply(byline.replace('M.', 'J. M.'))).toBe('〔unverified citation〕 reported one finding.')
   expect(s.apply(statement)).not.toContain(quote)
   const block = { ...passage(quote, 2), section: 'results' }
   s.call({ action: 'resolve', ref: block.ref }, { ...block, status: 'verified' })

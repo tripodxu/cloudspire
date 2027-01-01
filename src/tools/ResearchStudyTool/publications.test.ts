@@ -25,9 +25,10 @@ function turn() {
     add('ResearchStudy', input, result)
     return result
   }
-  function read(paper: typeof first, abstract = false, date = String(paper.year), extra: string[] = []) {
+  function read(paper: typeof first, abstract = false, date = String(paper.year), extra: string[] = [],
+    heading = [paper.title, paper.author, date]) {
     const quote = 'A distinct body finding in ' + paper.title + '.'
-    const text = [paper.title, paper.author, date, paper.doi, abstract ? 'Abstract' : 'Results', quote, ...extra].join('\n')
+    const text = [...heading, paper.doi, abstract ? 'Abstract' : 'Results', quote, ...extra].join('\n')
     const name = paper.title + '.txt'
     const lines = text.split('\n')
     add('Read', { file_path: name }, {
@@ -105,6 +106,8 @@ test('a read-back report cannot pass review with a made-up DOI, a swapped quotat
   publish(valid)
   expect(s.run(review)).toMatchObject({ status: 'reviewed', readBack: 2 })
   for (const bad of [valid + '\n\nDOI: 10.0000/unknown', valid.replace(basis.quote, check.quote),
+    'M. A. Fixture (2020) reports “' + basis.quote + '”',
+    'Fixture, M. A. (2020) reports a change.',
     valid + '\n\nThe methods differ (p. 82).',
     valid + '\n\nThe samples overlap (pp. 93, 95–99).',
     valid + '\n\nThis estimate is disputed. 〔reviewed body L94〕',
@@ -917,6 +920,132 @@ test('a located DOI can verify names from an unambiguous byline and year without
     'Fixture et al. (2019, p. 4)', 'Fixture 等（2019，摘要）', 'Fixture (2019, §2) reported a change.',
     '[Fixture 等（2019，§2）](https://example.invalid/file)']) {
     expect(filter(text)).toMatch(/未核验|unverified/u)
+  }
+})
+
+function authorReview(author: string, supplied?: string, heading?: string[]) {
+  const s = turn()
+  s.run(s.plan)
+  const read = s.read({ ...first, author }, false, String(first.year), [], heading)
+  const basis = { ...read, paper: { title: first.title, doi: first.doi, author: supplied } }
+  expect(s.run({ action: 'review', assessments: [{ id: 'a', verdict: 'inconclusive', basis,
+    claim: 'One result.', limitation: 'No independent result.' }] }).status).toBe('partial')
+  return { ...s, quote: read.quote, filter: studyPublicationFilter(s.rows)! }
+}
+
+test('author initials belong to one printed name in order, even when only one author was submitted', () => {
+  const { filter } = authorReview('Quinn May Rivera and E. Patel', 'Quinn May Rivera')
+  for (const byline of ['Q. M. Rivera', 'Quinn May Rivera', 'Rivera, Q. M. & Patel, E.',
+    'Quinn May Rivera and E. Patel', 'Rivera & Patel', 'Rivera 等人', '**Q. M. Rivera**']) {
+    const text = byline + ' (2020) reported a change.'
+    expect(filter(text)).toBe(text)
+  }
+  for (const byline of ['E. Q. M. Rivera', 'M. Q. Rivera', 'Q. M. Rivera and Erin Patel',
+    'Rivera, Q. E. & Patel, M.', 'Patel, E. & Rivera, Q. M.', 'Quinn May Rivera and Ellis Patel',
+    '**E. Q. M. Rivera**', '_Rivera, E. M. & Patel, Q._']) {
+    const out = filter(byline + ' (2020) reported a change.')
+    expect(out).toBe('〔unverified citation〕 reported a change.')
+    expect(filter(out)).toBe(out)
+  }
+})
+
+test('a labelled bibliography keeps the one reviewed original without copying unsupported author or journal details', () => {
+  const author = 'Q. Rivera and E. Patel'
+  const s = authorReview(author, undefined, [author + ' (2020). ' + first.title])
+  const item = 'Rivera, M. Q. & Patel, E. (2020), *' + first.title + '*, Unchecked Journal, 42.'
+  for (const prefix of ['**来源：** ', '- **出处**：', 'Source: ', '']) {
+    const safe = s.filter(prefix + item)
+    expect(safe).toContain(first.title)
+    expect(safe).toContain(first.doi)
+    expect(safe).toContain(author)
+    expect(safe).toContain('L4')
+    expect(safe).not.toMatch(/M\.|Unchecked|42/u)
+    expect(s.filter(safe)).toBe(safe)
+  }
+  const undated = s.filter('**来源：** ' + item.replace(' (2020)', ''))
+  expect(undated).toContain(first.doi)
+  expect(undated).not.toMatch(/M\.|Unchecked/u)
+  for (const bad of [item.replace('2020', '2021'), item + ' DOI: ' + other.doi, item.replace(first.title, 'Another title')]) {
+    expect(s.filter('**来源：** ' + bad)).not.toMatch(/Rivera|Patel|Unchecked|fixture|test-|L4|Another/u)
+  }
+  s.read({ ...first, doi: '10.0000/updated' })
+  expect(studyPublicationFilter(s.rows)!('**来源：** ' + item)).not.toMatch(/Rivera|Patel|Unchecked|fixture|test-|L4/u)
+})
+
+test('a blocked assessment with no linked papers cannot vouch for a source label or a bare byline', () => {
+  const s = turn()
+  const ids = ['a', 'b', 'c']
+  s.run({ ...s.plan, objectives: ids.map(id => ({ ...s.objective, id })) })
+  s.read({ ...first, author: 'Q. Rivera and E. Patel' })
+  expect(s.run({ action: 'review', assessments: ids.map(id => ({
+    id, verdict: 'blocked', claim: 'No verified result.', limitation: 'Missing evidence.',
+  })) })).toMatchObject({ status: 'partial', blocked: 3 })
+  const filter = studyPublicationFilter(s.rows)!
+  const following = '\n其余测量仍需复查。'
+  for (const text of [
+    '**来源：** Rivera, M. Q. & Patel, E. (2020), *First fixture study*, Unchecked Journal.',
+    'Source: Rivera, M. Q. & Patel, E. — First fixture study. DOI: ' + first.doi,
+    '来源：M. Q. Rivera and E. Patel，《First fixture study》。',
+    '出处：Q. Rivera and E. Patel（2020），《First fixture study》。',
+    '来源：张三、李四（2020），《未知题名》，期刊。',
+    'Rivera, Q. & Patel, E. (2020) reported a change.',
+  ]) {
+    const safe = filter(text + following)
+    expect(safe).not.toMatch(/Rivera|Patel|Unchecked|fixture|张三|李四|期刊|2020|L6/u)
+    expect(safe).toContain('未核验')
+    expect(safe).toContain(following)
+  }
+})
+
+test('an exact passage can retain its source after removing bad initials, without licensing a different paper', () => {
+  const { filter, quote } = authorReview('Q. Rivera and E. Patel')
+  const citation = 'Rivera, M. Q. & Patel, E.'
+  for (const text of [citation + ' (2020) reported “' + quote + '”', '“' + quote + '” (' + citation + ', 2020)',
+    '“' + quote + '” (' + citation + ', 2020, p. 953)', 'M. Q. Rivera (2020), p. 953: “' + quote + '”']) {
+    const safe = filter(text)
+    expect(safe).toContain(quote)
+    expect(safe.replace(quote, '')).toContain(first.title)
+    expect(safe).not.toMatch(/M\. Q\.|953/u)
+    expect(filter(safe)).toBe(safe)
+  }
+  expect(filter('M. Q. Rivera (2020) reported “An unavailable body passage.”')).not.toMatch(/M\.|Rivera|unavailable/u)
+  expect(filter('M. Q. Rivera (2019) reported “' + quote + '”')).not.toContain(quote)
+  for (const anchor of ['《' + first.title + '》', 'https://doi.org/' + first.doi]) {
+    const safe = filter('可复核 ' + citation + ' (2020) ' + anchor + '。')
+    expect(safe).not.toContain('M. Q.')
+    expect(safe).toContain(anchor)
+    expect(filter(safe)).toBe(safe)
+  }
+})
+
+test('full-width double quotes bind the same exact titles and passages without changing verified punctuation', () => {
+  const { rows, assessment } = reviewed()
+  const filter = studyPublicationFilter(rows)!
+  for (const text of ['文献＂' + first.title + '＂ DOI: ' + first.doi,
+    'Fixture 等（2020）报告＂' + assessment.basis.quote + '＂。']) expect(filter(text)).toBe(text)
+  for (const text of ['文献＂' + first.title + '＂ DOI: ' + other.doi,
+    'Fixture 等（2020）报告＂' + assessment.check.quote + '＂。', '文献＂Unknown title＂']) {
+    const safe = filter(text)
+    expect(safe).toMatch(/未核验/u)
+    expect(safe).not.toMatch(/test-b|Second fixture|Unknown/u)
+  }
+})
+
+test('same-surname abbreviations must identify the lead, and Chinese lists keep the printed name order', () => {
+  const { filter } = authorReview('Amelia Chen and Adam Chen')
+  for (const name of ['A. Chen', 'Chen et al.', 'Adam Chen']) {
+    expect(filter(name + ' (2020) reported an effect.')).not.toContain('Chen')
+  }
+  const complete = 'Amelia Chen and Adam Chen (2020) reported an effect.'
+  expect(filter(complete)).toBe(complete)
+  const chinese = authorReview('张明、李云', '张明').filter
+  const valid = '张明、李云（2020）指出结果需复查。'
+  expect(chinese(valid)).toBe(valid)
+  expect(chinese('李云、张明（2020）指出结果需复查。')).toBe('〔文献未核验〕指出结果需复查。')
+  for (const text of ['来源：气象站 A（2020），原始逐时数据。', 'A. Set the baseline (2020) before comparison.',
+    'The North and South (2020) groups were balanced.', '方法版本（2020）与窗口（2021）不同。',
+    '气温、降水（2020）与风速（2021）均缺测。', 'Check the stations in Paris, London (2020) and Vienna (2019).']) {
+    expect(chinese(text)).toBe(text)
   }
 })
 

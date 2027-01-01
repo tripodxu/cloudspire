@@ -5,6 +5,7 @@ import { authorYearCitation, narrativeCitation, reportingCitation } from '../../
 import { collectStudyReceipts, STUDY_TOOL_NAME } from './receipts.js'
 import { libraryPapers } from './libraryPublications.js'
 import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
+import { authorLists, bylineMatch, printedAuthors } from './authors.js'
 import { rowReferenceIssues, type RowAnchor } from './rowReferences.js'
 import { paperConflicts, paperFacts } from './paperScope.js'
 import { auditLink, calculationReads, paperHeader, studySources, usable, type EvidenceLink } from './sources.js'
@@ -23,20 +24,6 @@ type Paper = NonNullable<EvidenceLink['paper']> & {
 type History = ReturnType<typeof collectStudyReceipts>
 const compact = (value: string) => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
 const envelope = /^<research-brainstorm-request>\r?\nResearch Brainstorm mode\.[\s\S]{0,4096}?\r?\n<\/research-brainstorm-request>\r?\n\r?\n\s*\S/u
-
-// If a DOI-based review omitted a byline, only infer the leading printed
-// name in an unambiguous list. A standalone heading might be an institution.
-function leadName(byline: string) {
-  if (!/\s(?:and|&)\s|\b\p{Lu}\.\s/u.test(byline) ||
-      /\b(?:university|institute|college|department|laboratory|cent(?:er|re)|press|journal)\b/iu.test(byline)) return
-  const people = byline.split(/,\s*(?:and\s+)?|;\s*|\s+(?:and|&)\s+/u)
-  if (people.length < 2 || people.some(name =>
-    !/^(?:\p{Lu}(?:[\p{Ll}\p{M}'’\-]+|\.)\s+){1,3}\p{Lu}[\p{Ll}\p{M}'’\-]+$/u.test(name))) return
-  const [first, ...others] = people
-  const family = first!.split(' ').at(-1)
-  if (others.some(name => name.split(' ').at(-1) === family)) return
-  return first
-}
 
 export function verifiedStudyPlan(entry: History['checkpoints'][number]) {
   const result = entry.result as { action?: string; status?: string; objectives?: unknown }
@@ -108,9 +95,8 @@ function linkedPapers(
         // A verified record may still be misquoted. Keep this local to the
         // request, without copying passages into tool output or messages.
         const checked = new Map<string, boolean | ReceiptLines>()
-        const header = (!link.paper.author || !link.paper.year || !link.paper.doi) &&
-          paperHeader(link.paper, source.text.slice(0, proof.end), proof.start)
-        const author = link.paper.author ?? (header ? leadName(header.byline) : undefined)
+        const header = paperHeader(link.paper, source.text.slice(0, proof.end), proof.start)
+        const author = header ? printedAuthors(header.byline, link.paper.author) : link.paper.author
         const year = link.paper.year ?? (header ? header.year : undefined)
         const doi = link.paper.doi ?? (header ? header.doi.printed : undefined)
         const { line, endLine, scope } = proof
@@ -207,19 +193,6 @@ function pageWarning(notice: string) {
     .replace('出典', 'ページ').replace('문헌', '페이지')
 }
 
-function sameByline(paper: Paper, fragment: string) {
-  if (!paper.author || !paper.year) return false
-  const names = compact(fragment).replace(/[()]/gu, '').replace(/,?\s*\d{4}[a-z]?$/u, '')
-    .replace(/(?:\s+et al\.?|\s*等人?)$/iu, '')
-  const author = compact(paper.author)
-  const parts = author.split(' ')
-  if (!fragment.replace(/[()]/gu, '').endsWith(String(paper.year))) return false
-  if (names === author) return true
-  if (/[,，、;&]|\band\b/u.test(author)) return false
-  return names === parts.at(-1) || (parts.length === 2 && /^\p{Lu}\p{Ll}+$/u.test(parts[0]!) &&
-    names === parts[0]![0] + '. ' + parts[1])
-}
-
 function citationUrl(raw: string) {
   if (raw.startsWith('//')) return paperUrl('https:' + raw)
   return paperUrl(/^https?:\/\//iu.test(raw) ? raw : 'https://' + raw)
@@ -246,7 +219,13 @@ function matchingIdentifier(raw: string, paper: Paper) {
 }
 
 type Range = { start: number; end: number }
-type Span = Range & { kind: string; matches?: Paper[]; quote?: { phrase: string; pages: Range[] } }
+type Span = Range & {
+  kind: string
+  matches?: Paper[]
+  related?: Paper[]
+  replacement?: string
+  quote?: { phrase: string; pages: Range[] }
+}
 
 // A location belongs to the actual words in the report. Distinct findings
 // can cite the same read. Two different reads with the same words are
@@ -284,6 +263,7 @@ function adjacentFields(gap: string) {
 
 type DisplayOptions = {
   literature?: boolean
+  reference?: boolean
   showLines?: boolean
   analysis?: boolean
   descriptive?: boolean
@@ -308,7 +288,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
   const { literature, showLines, descriptive } = options
   // Normalize for recognition only. Rebuild with original offsets so that
   // prose, paths, units, line endings and approved citations stay unchanged.
-  const plain = raw.replace(/[０-９Ａ-Ｚａ-ｚ．／：]/gu, c => c.normalize('NFKC'))
+  const plain = raw.replace(/[０-９Ａ-Ｚａ-ｚ．／：＂]/gu, c => c.normalize('NFKC'))
   const positions: number[] = []
   const identifiersText = plain.replace(/\p{Cf}/gu, '')
   // Keep full-width parenthetical commentary out of bare DOI and URL suffixes.
@@ -320,7 +300,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
     }
   }
   const spans: Span[] = []
-  const pages = new Map<Span, { start: number, end: number, matches: Paper[] }>()
+  const pages = new Map<Span, Range & { matches: Paper[] }>()
   const changes: { start: number, end: number, replacement: string }[] = []
   if (options.analysis) {
     const replacement = notice === '〔文献未核验〕' ? '〔证据不足〕' : notice === '〔文獻未核驗〕' ? '〔證據不足〕'
@@ -337,39 +317,53 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
   if (literature) {
     for (const m of text.matchAll(new RegExp(bodyMarker, 'gu'))) mark(m.index, m[0], 'locator', [])
   }
-  const bylines = [authorYearCitation, narrativeCitation, reportingCitation]
-  if (literature) bylines.push(shortPageCitation)
-  for (const pattern of bylines) {
-    for (const m of text.matchAll(pattern)) {
-      mark(m.index, m[0], 'author', papers.filter(p => sameByline(p, m[0])))
-    }
+  function* bylines(value: string) {
+    yield* authorLists(value)
+    for (const pattern of [authorYearCitation, narrativeCitation, reportingCitation]) yield* value.matchAll(pattern)
+    if (literature) yield* value.matchAll(shortPageCitation)
   }
+  function markByline(start: number, value: string, fragment = value) {
+    const names = compact(fragment)
+    const matches: Paper[] = [], related: Paper[] = []
+    for (const paper of papers) {
+      const match = bylineMatch(paper, names)
+      // Reference items are rebuilt from the exact title's record. The
+      // supplied author text is never displayed in that path.
+      if (match === 'exact' || (options.reference && match === 'family')) matches.push(paper)
+      else if (match === 'family') related.push(paper)
+    }
+    const author = mark(start, value, 'author', matches)
+    if (literature && showLines && !matches.length && related.length) author.related = related
+    return author
+  }
+  for (const m of bylines(text)) markByline(m.index, m[0])
   // Recognize the very same citation grammar when the year is followed
   // by a page/section note. Do not license another identifier inside it.
   for (const note of text.matchAll(/(\d{4}[a-z]?)([,，;；][^()\r\n]*)\)/gu)) {
-    const start = Math.max(0, note.index - 128)
+    const start = Math.max(0, note.index - 256)
     const end = note.index + note[0].length
     const prefix = text.slice(start, note.index) + note[1] + ')'
     const sample = prefix + text.slice(end, end + 40)
-    for (const pattern of bylines) {
-      for (const m of sample.matchAll(pattern)) {
-        if (m.index + m[0].length !== prefix.length) continue
-        const from = start + m.index
-        const safe = note[2]!.slice(1).trim() === unverifiedPage ||
-          (/^[,，;；][\p{L}\p{M}\p{N}§. ,，:：–—\-]{1,96}$/u.test(note[2]!) &&
-           !/\d{4}|(?:doi|arxiv|pmc?id)\b/iu.test(note[2]!))
-        const records = papers.filter(p => sameByline(p, m[0]))
-        const byline = mark(from, text.slice(from, end), 'author', safe ? records : [])
-        // Resolve four-digit locators separately from a second year only
-        // when the citation actually introduces or follows a quotation.
-        const page = literature && note[2]!.length <= 96 && notePage.exec(note[2]!)
-        if (page) {
-          const start = note.index + note[1]!.length + page[1]!.length
-          pages.set(byline, { start, end: start + page[2]!.length, matches: records })
-        }
+    for (const m of bylines(sample)) {
+      if (m.index + m[0].length !== prefix.length) continue
+      const from = start + m.index
+      const safe = note[2]!.slice(1).trim() === unverifiedPage ||
+        (/^[,，;；][\p{L}\p{M}\p{N}§. ,，:：–—\-]{1,96}$/u.test(note[2]!) &&
+         !/\d{4}|(?:doi|arxiv|pmc?id)\b/iu.test(note[2]!))
+      const byline = markByline(from, text.slice(from, end), m[0])
+      // Resolve four-digit locators separately from a second year only
+      // when the citation actually introduces or follows a quotation.
+      const page = literature && note[2]!.length <= 96 && notePage.exec(note[2]!)
+      if (page) {
+        const start = note.index + note[1]!.length + page[1]!.length
+        pages.set(byline, { start, end: start + page[2]!.length, matches: byline.matches! })
       }
+      if (!safe) byline.matches = []
+      if (!page) byline.related = undefined
     }
   }
+  // Prefer the complete list over a shorter citation ending at the same year.
+  const authors = spans.filter(s => s.kind === 'author').sort((a, b) => a.end - b.end || b.start - a.start)
   for (const m of text.matchAll(markdown)) {
     const label = compact(m[1]!)
     const url = m[2]!.startsWith('//') ? citationUrl(m[2]!) : paperUrl(m[2]!)
@@ -382,7 +376,7 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
       continue
     }
     const matches = papers.filter(p => matchingIdentifier(m[2]!, p) &&
-      (compact(p.title) === label || sameByline(p, label) || referenceLabel.test(label) || matchingIdentifier(label, p) ||
+      (compact(p.title) === label || bylineMatch(p, label) === 'exact' || referenceLabel.test(label) || matchingIdentifier(label, p) ||
         byline.some(s => s.matches?.includes(p) && compact(text.slice(s.start, s.end)) === label)))
     mark(m.index, m[0], 'link', matches)
   }
@@ -420,15 +414,30 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
     const markQuote = () => {
       const attached: Range[] = []
       if (literature) {
-        const leading = spans.findLast(s => s.kind === 'author' && s.end <= m.index && m.index - s.end <= 48 &&
-          (adjacentFields(text.slice(s.end, m.index)) || attribution.test(text.slice(s.end, m.index))))
+        const leading = authors.findLast(s => {
+          if (s.end > m.index || m.index - s.end > 96) return false
+          const gap = text.slice(s.end, m.index)
+          return adjacentFields(gap) || pageAttribution.test(gap) || (gap.length < 48 && attribution.test(gap))
+        })
         for (const author of [leading, trailing]) {
           if (!author) continue
           const page = pages.get(author)
-          if (!page) continue
-          author.matches = page.matches
-          pages.delete(author)
-          attached.push(page)
+          if (page) {
+            author.matches = page.matches
+            pages.delete(author)
+            attached.push(page)
+          }
+          // Never assign a quote on the strength of initials alone. A
+          // uniquely located passage can stand under its checked title
+          // when only the initials in the adjacent attribution were wrong.
+          if (!author.matches?.length && author.related) {
+            const located = author.related.filter(p => p.locates(phrase))
+            const title = located[0]?.title
+            if (title && locatedLines(phrase, located) && !/[\r\n<>|\u0060《》]|\]\s*\(/u.test(title)) {
+              author.matches = located
+              author.replacement = '《' + title + '》'
+            }
+          }
         }
       }
       const matches = (trailing?.matches ?? papers).filter(p => p.locates(phrase))
@@ -501,12 +510,17 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
     const linkedQuote = span.kind === 'quote' && ((previous?.kind === 'author' && (gap.length <= 4 || (gap.length <= 96 && pageAttribution.test(gap)))) ||
       (gap.length < 48 && attribution.test(gap)))
     if (previous?.matches && span.matches && previous.kind !== span.kind && (adjacentFields(gap) || linkedQuote)) {
-      const candidates = previous.matches
+      // A rejected byline stays rejected. An independently matched title
+      // or resolver can still identify that same original.
+      const candidates = !previous.matches.length && previous.related && ['title', 'identifier', 'link'].includes(span.kind)
+        ? previous.related : previous.matches
       span.matches = span.matches.filter(p => candidates.includes(p))
     }
     previous = span
     if (span.matches?.length === 0) {
       changes.push({ start: span.start, end: span.end, replacement: span.kind === 'quote' ? quoteWarning(notice) : notice })
+    } else if (span.replacement) {
+      changes.push({ start: span.start, end: span.end, replacement: span.replacement })
     }
     if (literature && span.quote) {
       // A rejected quotation must not leave its page claim behind. A
@@ -568,8 +582,9 @@ function filterProse(raw: string, papers: Paper[], notice: string, options: Disp
 
 const referencesHeading = /^(?:#{1,6}\s*)?(?:references|bibliography|literature cited|参考文献|參考文獻|引用文献|참고문헌)\s*[:：]?\s*$/iu
 const listItem = /^([ \t]*(?:[-*+]|\[\d+\]|\d+[.)])\s+)/u
-const bylineEntry = /^[\p{L}\p{M}.,&'’ -]{2,100}[（(]\d{4}[）)][.,，。]\s*\S/u
-const invertedByline = /^\p{Lu}[\p{L}\p{M}'’ -]{0,64},\s*\p{Lu}\./u
+const sourceLabel = /^(?:[来來]源|出[处處]|文[献獻]|sources?|references?)\s*[:：]\s*/iu
+const bylineEntry = /^[\p{L}\p{M}.,，、&'’ -]{2,200}[（(]\d{4}[）)][.,，。]\s*\S/u
+const invertedByline = /^\p{Lu}[\p{L}\p{M}'’ -]{0,64}[,，]\s*\p{Lu}\./u
 const referenceTable = /[|][^|\r\n]*[|]/u
 const bodyLabels: Record<string, string> = {
   '〔文献未核验〕': '复核正文', '〔文獻未核驗〕': '經核驗的正文', '〔出典未確認〕': '照合済みの本文',
@@ -624,7 +639,7 @@ function referenceItem(raw: string, papers: Paper[], notice: string, showLines: 
     matches.add(entry)
     records.push(paper)
   }
-  const approved = matches.size === 1 && filterProse(text, papers, notice) === text
+  const approved = matches.size === 1 && filterProse(text, records, notice, { reference: true }) === text
     ? matches.values().next().value : undefined
   const locations = approved && (showLines || bodyMarker.test(raw)) ? reviewedLocations(records, notice) : ''
   return prefix + (approved ?? notice) + locations + suffix
@@ -632,12 +647,16 @@ function referenceItem(raw: string, papers: Paper[], notice: string, showLines: 
 
 function startsReference(line: string, inList: boolean) {
   const item = listItem.exec(line)?.[0]
-  const plain = line.slice(item?.length ?? 0).replace(/[*_\u0060]/gu, '').trim()
+  const clean = line.slice(item?.length ?? 0).replace(/[*_\u0060]/gu, '').trim()
+  const plain = clean.replace(sourceLabel, '')
   if (inList && (item || /\d{4}|[《『]/u.test(plain))) return true
   if (item?.includes('[') && /\b\d{4}\b/u.test(plain)) return true
   if (plain.includes('《') && bodyMarker.test(plain)) return true
+  if (plain !== clean && (invertedByline.test(plain) || (/^\p{Lu}\.\s*\p{Lu}/u.test(plain) &&
+      (/[《『]/u.test(plain) || plain.search(bareDoi) >= 0 || plain.search(identifiers) >= 0)))) return true
   if (item && invertedByline.test(plain) && (plain.search(bareDoi) >= 0 || plain.search(identifiers) >= 0)) return true
-  if (bylineEntry.test(plain) && (/,\s*\p{Lu}\./u.test(plain) || (item && plain.search(bareDoi) >= 0))) return true
+  if (bylineEntry.test(plain) && (/[,，]\s*\p{Lu}\./u.test(plain) || (item && plain.search(bareDoi) >= 0) ||
+      (plain !== clean && /\p{Lu}\.|[&、《『]|\band\b/u.test(plain)))) return true
   // Consecutive Markdown cells in the same bibliographic row are one
   // record even if an unverified journal name interrupts the fields.
   return referenceTable.test(plain) && (plain.search(bareDoi) >= 0 || plain.search(identifiers) >= 0) &&
