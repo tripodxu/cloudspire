@@ -68,7 +68,9 @@ if (process.platform === 'win32') {
 writeFileSync(env.AGENT_BROWSER_CONFIG, '{}')
 const port = await getPort()
 const runStep = (args: string[], allowFailure = false) => runLoggedCommand(agentBrowserCommand(['--cdp', String(port), ...args]), {
-  cwd: root, env, logPath: log, timeoutMs: 20_000, maxLogChars: 2400, allowFailure,
+  // The first navigation includes a cold Vite dependency build in a new
+  // sandbox. Keep ordinary actions short and never replay the navigation.
+  cwd: root, env, logPath: log, timeoutMs: args[0] === 'open' ? 65_000 : 20_000, maxLogChars: 2400, allowFailure,
 })
 const step = (...args: string[]) => runStep(args)
 const shot = (name: string) => step('screenshot', join(out, name + '.png'))
