@@ -20,12 +20,14 @@ test('private-network and local execution instructions withhold both public sear
   for (const question of [
     'Exclusively local. Compare precipitation forecasts.', 'Run exclusively on-device. Assess rainfall.',
     'Intranet only. Assess precipitation.', '仅限内网，比较降水预报。', '只允许在内网分析气温。',
+    '严禁上传资料，核对气温。', '站点资料不出本机，核对气温。', '不要用外部模型，评估气温。',
+    'No cloud calls. Assess rainfall.', 'Keep data local. Compare rainfall.', '请勿将数据传出，评估气温。',
     '不得离开内网。研究气温。', '请勿访问公网，核对风速。', '保持离线，研究降水。',
     '请离线完成降水分析。', '嚴格限於本機，檢查降水。', '僅限內網，查找降水論文。',
   ]) expect(researchTopics(question), question).toEqual({ status: 'restricted' })
   for (const question of [
     'Precipitation is not exclusively local to this basin.', '内网站点的降水预报有什么特点？',
-    '不局限于内网的气温预报研究。', '如何开展气温预报的离线评估？',
+    'No cloud cover. Assess rainfall.', '不局限于内网的气温预报研究。', '如何开展气温预报的离线评估？',
   ]) expect(researchTopics(question).status, question).toBe('ready')
 })
 

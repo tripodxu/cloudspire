@@ -19,6 +19,8 @@ it.each([
   'Compare to secret/site.nc or /mnt/cache', 'Do not send this, local only',
   '只在本机核对选集图 2', '请核对资料.xlsx里这一列', 'Check a.pdf', 'file:///p',
   '资料保密，仅检查分母', 'private data, compare the table', 'No model calls, check this article',
+  '请勿将数据传出，核对表 3', '资料不出本机，检查图号', '不得使用在线模型，复查表 1',
+  'No cloud calls, review Table 1', 'Keep data local. Check Figure 2',
   'Do not send this externally', 'Don’t share this with a provider', '请不要外发这部分资料。',
   '0.25 kg/m2/s/site', '10.1234/report.pdf', 'Q:folder', 'Q:20mm/h',
   'see 1/2/site', '/paper-library /btw read it', 'private\u200b/file', 'Check lab/mm/h',

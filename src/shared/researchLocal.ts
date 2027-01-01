@@ -1,4 +1,8 @@
 // Both source routing and preflight must honor the same local-only instructions.
+const refusal = /(?:不(?:要|得|能|可|准|[许許]|允[许許]|需要|用)?|禁止|[严嚴]禁|[请請切]勿|勿|[别別])/.source
+const service = /(?:外部|外[网網]|[远遠]程|[线線]上|在[线線]|[云雲]端|第三方)/.source
+const transfer = /(?:上[传傳]|外[发發传傳]|向外[传傳]|[传傳]出)/.source
+const material = /(?:(?:把|[将將])?\s*(?:(?:[这這]些?|本|全部|所有|原始|研究|私有|我的)\s*){0,2}(?:[档檔]案|文件|[数數][据據]|[资資]料|[记記][录錄]|[论論]文|[内內]容|[报報]告|[结結]果|附件|消息|[问問][题題]))/.source
 const localDirectives = [
   // A private network is still outside the scope of public discovery or a
   // model call. A station on that network alone is not an access instruction.
@@ -22,16 +26,23 @@ const localDirectives = [
   /(?<![\w./\\-])(?:offline|local)(?=\s+(?:papers?|pdfs?|articles?|sources?|documents?|(?:literature\s+)?search)\b)|(?<=\bsearch\s)offline(?![\w/\\-])/giu,
   /(?<=\bsearch\s+(?:(?:the|my|our)\s+)?)local(?=\s+library\b)/giu,
   /(?:请|請)?(?:勿|禁止|不(?:许|准|得|可|要|允许|需要|用)?)\s*(?:对外|對外|向外|外)(?:[传傳][输輸]?|[发發]送?|分享)|(?:请|請)?[离離][线線](?=\s*(?:分析|处理|處理|[统統][计計]|[计計]算|[检檢]查|[读讀]取))/gu,
-  /\b(?:analy[sz]e|process|check|summari[sz]e)\s+offline\b|\bkeep (?:it|this|the data|the file|everything) (?:local|on[ -]device|on (?:this|my|our) (?:machine|device|computer))\b/giu,
+  /\b(?:analy[sz]e|process|check|summari[sz]e)\s+offline\b|\bkeep\s+(?:it|this|everything|(?:(?:the|my|our|all|these|this)\s+){0,2}(?:raw\s+)?(?:data(?:sets?)?|files?|documents?|records?|materials?|inputs?))\s+(?:local(?:ly)?|offline|on[ -]device|on (?:this|my|our|the) (?:machine|device|computer))\b/giu,
   /(?:请|請)?(?:帮我|幫我)?(?:仅|僅|只)(?:限|在)?(?:本[机機地]|离线|離線)(?:处理|處理)?|(?:^|[\s，。；;：:,])(?:请|請)?(?:帮我|幫我)?在?本[机機地](?:处理|處理|试算|試算|计算|計算)|不出域|ローカルのみ|로컬에서만/gu,
-  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿|[别別])\s*(?:上[传傳]|[上联聯连連][网網]|[调調]用(?:大|外部)?模型)/gu,
-  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:把|将|將)?[^，。；,\n]{0,24}?[发發传傳提交](?:送|交)?[给給到至](?:外部|远程|雲端|云端)?(?:大?模型|AI|API)/giu,
+  // A restriction can name the destination, the action or the data to withhold.
+  // Leave separate instructions such as “do not read” for the local router.
+  new RegExp(String.raw`${refusal}\s*(?:[上联聯连連][网網]|[调調]用(?:大|外部)?模型|(?:[调調]用|使用|用|接入|[访訪][问問])\s*${service}\s*(?:大?模型|服[务務]|接口|AI|API|LLM))`, 'giu'),
+  new RegExp(String.raw`${refusal}(?:${material})?\s*(?:${transfer}|出(?:本[机機]|域|本地(?![区區]|[范範][围圍]))|[发發传傳](?:送|[输輸])?(?:[给給到至]|往)\s*${service})`, 'giu'),
+  new RegExp(String.raw`${refusal}\s*(?:把|[将將])?[^，。；,;\n]{0,24}?[发發传傳提交](?:送|交)?[给給到至]\s*(?:${service}\s*)?(?:大?模型|AI|API|LLM)`, 'giu'),
   /[离離][线線](?:模式下?)?(?=\s*(?:查[看询詢]?|[检檢][视視]|[浏瀏][览覽]|[阅閱][读讀]|[总總][结結]|[对對]比|[，。；：,:;]|https?:\/\/|github\b|$))/giu,
   /[只仅僅]限?\s*(?:(?:使用|用|看|查[看询詢]?|[从從在]|[读讀]取?)\s*)?(?:本[机機地]|[离離][线線])?(?:已有|[现現]有|已)?(?:[缓緩]存|快取)/gu,
-  /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:[访訪][问問]|[连連]接|使用)\s*(?:外[网網]|[网網][络路絡]|互[联聯][网網]|GitHub)/giu,
+  new RegExp(String.raw`${refusal}\s*(?:[访訪][问問]|[连連]接|使用)\s*(?:外[网網]|[网網][络路絡]|互[联聯][网網]|GitHub)`, 'giu'),
   /(?:不(?:要|得|用|允许|需要|能|准)?|禁止|严禁|嚴禁|请勿|請勿|勿|[别別])\s*(?:对外[发發]送|對外發送|外[发發传傳]|(?:上[传傳]|[发發]送)到?(?:外部|云端|雲端))/gu,
-  /\b(?:do not|don['’]t|never)\s+(?:send|transmit|forward|post)\b[^.,;\n]{0,48}\b(?:externally|outside|online|off[ -]site|to (?:the )?cloud|to (?:a |the )?provider)\b/giu,
-  /\bno\s+(?:(?:external|remote|online)\s+)?(?:llm|model|api)(?:\s+(?:calls?|requests?)\b|(?=\s*(?:[;,:.!?]|$)))/giu,
+  /(?:[请請]保密|(?:[数數][据據]|[资資]料|文件|[内內]容|附件)(?:必[须須]|需要?|[请請])?保密)(?=\s*(?:[，。；;：:,！!]|$))/gu,
+  /\bkeep\s+(?:this|it|everything|(?:these|the|my|our) (?:files?|data|records?))\s+(?:private|confidential)\b/giu,
+  /\bno\s+(?:data|files?|records?)\s+(?:(?:may|can|should|must)\s+)?leaves?\s+(?:this|my|our|the)\s+(?:machine|device|computer|network)\b/giu,
+  /\b(?:do not|don['’]t|never)\s+(?:send|transmit|forward|post)\b[^.,;\n]{0,48}\b(?:externally|outside|online|off[ -]site|to (?:the )?cloud|to (?:a |the )?(?:(?:remote|external|online|cloud) )?(?:provider|model|llm|api))\b/giu,
+  /\b(?:no|without)\s+(?:(?:external|remote|online|cloud)\s+)?(?:uploads?|(?:llm|model|api)(?:\s+(?:calls?|requests?)\b|(?=\s*(?:[;,:.!?，。；：！？]|$))))\b/giu,
+  /\b(?:no|without)\s+(?:external|remote|online|cloud)\s+(?:calls?|requests?|services?)\b/giu,
   // Do not interpret names like team/offline or lab/cache-only as directives.
   /(?<![\w./\\-])(?<!\b(?:not|never|isn['’]t|aren['’]t)\s+)(?:(?:strictly|exclusively)(?:\s+|-)(?:local(?:ly)?|on[ -]device|offline)|intranet[ -]only)(?![\w/\\-])/giu,
   /(?<![\w./\\-])(?:local[ -]read[ -]?only|read[ -]?only[ -]local)(?![\w/\\-])/giu,
