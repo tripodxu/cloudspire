@@ -29,6 +29,9 @@ const localDirectives = [
   /[离離][线線](?:模式下?)?(?=\s*(?:查[看询詢]?|[检檢][视視]|[浏瀏][览覽]|[阅閱][读讀]|[总總][结結]|[对對]比|[，。；：,:;]|https?:\/\/|github\b|$))/giu,
   /[只仅僅]限?\s*(?:(?:使用|用|看|查[看询詢]?|[从從在]|[读讀]取?)\s*)?(?:本[机機地]|[离離][线線])?(?:已有|[现現]有|已)?(?:[缓緩]存|快取)/gu,
   /(?:不(?:要|得|用|允许|需要)?|禁止|请勿|勿)\s*(?:[访訪][问問]|[连連]接|使用)\s*(?:外[网網]|[网網][络路絡]|互[联聯][网網]|GitHub)/giu,
+  /(?:不(?:要|得|用|允许|需要|能|准)?|禁止|严禁|嚴禁|请勿|請勿|勿|[别別])\s*(?:对外[发發]送|對外發送|外[发發传傳]|(?:上[传傳]|[发發]送)到?(?:外部|云端|雲端))/gu,
+  /\b(?:do not|don['’]t|never)\s+(?:send|transmit|forward|post)\b[^.,;\n]{0,48}\b(?:externally|outside|online|off[ -]site|to (?:the )?cloud|to (?:a |the )?provider)\b/giu,
+  /\bno\s+(?:(?:external|remote|online)\s+)?(?:llm|model|api)(?:\s+(?:calls?|requests?)\b|(?=\s*(?:[;,:.!?]|$)))/giu,
   // Do not interpret names like team/offline or lab/cache-only as directives.
   /(?<![\w./\\-])(?<!\b(?:not|never|isn['’]t|aren['’]t)\s+)(?:(?:strictly|exclusively)(?:\s+|-)(?:local(?:ly)?|on[ -]device|offline)|intranet[ -]only)(?![\w/\\-])/giu,
   /(?<![\w./\\-])(?:local[ -]read[ -]?only|read[ -]?only[ -]local)(?![\w/\\-])/giu,

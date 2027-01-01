@@ -125,6 +125,8 @@ test('an explicit measured rate leaves the public topic intact, without exportin
 
 test('a measured rate never overrides restrictions or turns a possible path into public search terms', () => {
   for (const input of [
+    'Do not send this externally. Check wind speed', 'No model calls, check 20 mm/h rainfall',
+    '请不要外发，核对降水记录', '禁止外发风速观测', '别上传，核对降水量',
     '仅本机研究 20 mm/h 降水', '风速 5 m/s，不联网', '风速 5 m/s，资料在 /mnt/reports',
     '降水强度 20 mm/h，见 https://example.org/rain', '降水 ./20mm/h', '风速 C:\\data\\5 m/s',
     '降水 \\\\server\\share\\20mm/h', '降水 20mm/h.pdf', '降水 archive-20mm/h',
