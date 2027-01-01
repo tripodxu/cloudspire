@@ -570,6 +570,27 @@ test('figures prefer a printed caption to unmarked mentions without losing lone,
   })
 })
 
+test('appendix evidence after the bibliography can be read without crediting its dataset DOI as a citation', async () => {
+  using l = library()
+  const paper = await l.add('appendices', undefined, createSyntheticPdf([
+    ['Results', 'No hypothesis was confirmed.', '参考文献', '10.1234/actual',
+      'Supplementary data: a catalog entry. 10.1234/also-cited'],
+    ['附录 B', '留一复核用的数据是 10.1234/data。'],
+    ['图 B2：删站后误差变化', '表 B3：观测站'],
+  ]))
+  const sourceIds = l.pick(paper)
+  const cited = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'references', sourceIds }))
+  if (!('references' in cited)) throw Error('Missing bibliography')
+  expect(cited.references[0]!.citations.map(c => c.identifier)).toEqual(['10.1234/actual', '10.1234/also-cited'])
+  const section = await readSection(l.op, { sourceId: sourceIds[0]!, section: 'appendix' })
+  expect(section.records.map(c => c.quote)).toEqual(['附录 B', '留一复核用的数据是 10.1234/data。'])
+  const answer = await executePaperTool(l.op, paperToolRequestSchema.parse({ action: 'figures', sourceIds }))
+  if (!('figures' in answer)) throw Error('Missing captions')
+  expect(answer.figures.map(f => f.label.quote)).toEqual(['图 B2', '表 B3'])
+  const ref = answer.figures[0]!.caption.ref
+  expect(await resolveWithAnchor(l.op, ref)).toMatchObject({ status: 'verified', anchor: { page: 3, paragraph: 1 } })
+})
+
 test('a period at the end of a wrapped reference does not compete with a separately printed figure', async () => {
   using l = library()
   const lead = 'the anomaly in each season is compared with'

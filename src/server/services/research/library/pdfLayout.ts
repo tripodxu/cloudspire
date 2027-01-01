@@ -47,15 +47,31 @@ function withoutSectionNumber(text: string) {
   return text.replace(/^(?:\d+(?:\.\d+)*|[IVX]+|[一二三四五六七八九十]+)[.、)\s]+/i, '')
 }
 
+// A bibliography may be followed by supporting data, figures or methods.
+// Match the entire heading. In particular, a reference title beginning
+// "Supplementary data: ..." must not end the bibliography.
+function appendixHeading(text: string) {
+  if (text.length > 80) return false
+  const title = withoutSectionNumber(text.trim()).replace(/[:：—]$/u, '').trim()
+  return /^(?:appendix|appendices|supplement)(?:\s+(?:[a-z]|\d{1,3}|[IVX]{1,6}))?$/iu.test(title) ||
+    /^(?:supplement(?:al|ary)|supporting)\s+(?:materials?|information|data|methods|figures|tables|results)$/iu.test(title) ||
+    /^(?:附[录錄]|付録|부록|[补補]充(?:材料|[资資]料|信息|[数數][据據]))(?:\s*(?:[a-z]|\d{1,3}|[一二三四五六七八九十]{1,3}))?$/iu.test(title)
+}
+
 // A heading with inline content starts a section, but still carries evidence.
 export function isSectionHeading(text: string) {
   const title = withoutSectionNumber(text.trim()).replace(/[:：—]$/u, '').trim()
-  return headings.some(([, pattern]) => pattern.test(title))
+  return appendixHeading(text) || headings.some(([, pattern]) => pattern.test(title))
 }
 
 function classify(text: string, current: string) {
   const line = text.trim()
+  if (appendixHeading(line)) return { section: 'appendix', current: 'appendix' }
   const prefix = line.slice(0, 120)
+  if (current === 'appendix') {
+    const [label] = printedLabels(prefix)
+    if (label?.start === 0 && /^[.:：。|—–]/u.test(prefix.slice(label.end).trimStart())) return { section: label.kind, current }
+  }
   if (/^(?:fig(?:ure)?\.?|图)\s*\d/i.test(prefix)) return { section: 'figure', current }
   if (tableCaption.test(prefix)) return { section: 'table', current }
   if (/^(?:(?:equation|eq\.?|公式)\s*\(?\d|[\p{L}0-9_+*/^().-]{1,24}\s*(?:=|≡|≈|∝|≤|≥)\s*\S)/iu.test(prefix)) {

@@ -60,6 +60,20 @@ describe('local PDF extraction', () => {
     ])
   })
 
+  test('keeps a bibliography bounded by standalone appendix headings and accepts a later reference list', async () => {
+    for (const heading of ['Appendices', 'Appendix B', 'SUPPLEMENT', 'Supplementary materials', 'Supporting Information',
+      '补充资料', '附录 A', '附錄二', '補充材料', '付録', '부록']) {
+      const parsed = await parsePaperPdf(createSyntheticPdf([
+        ['References', 'Supplementary information about the method.', 'Appendix to the regional report.'],
+        [heading, 'Independent checks on a second dataset.'],
+        ['Additional estimates in Figure A3.', 'Bibliography', '10.1234/further'],
+      ]), {}, signal)
+      expect(parsed.units.map(u => u.section), heading).toEqual([
+        'references', 'references', 'references', 'appendix', 'appendix', 'appendix', 'references', 'references',
+      ])
+    }
+  })
+
   test('recovers a widely justified caption without inventing numbers across columns or numeric cells', async () => {
     const bytes = createPositionedPdf([
       [40, 720, 'Table'], [92, 720, '7.'], [126, 720, 'Mean'], [172, 720, 'bias'],
