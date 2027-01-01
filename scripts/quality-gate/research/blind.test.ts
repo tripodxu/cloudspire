@@ -160,7 +160,12 @@ test('missing-evidence tasks, plan-only answers and omissions have independent d
 test('blind summaries preserve scientific readings and project only numeric evidence in phase two', () => {
   const answer = 'Model control C:\\Users\\alias\\data.csv 20261030 4 mm https://example.org/paper'
   const calls = [{ action: 'series', status: 'computed', failed: false, sourceHash: hash('material t1').slice(0, 12),
-    statistics: { mean: 3, text: 'forbidden', token: 'private' }, details: 'raw input' }]
+    scope: 'diagnostic', statistics: { mean: 3, text: 'forbidden', token: 'private',
+      max: { value: 5, count: 2, first: { utc: '2024-03-01T00:10:00.000Z', row: 2, label: 'private' } },
+      threshold: { matches: 4, equal: 2 }, change: { delta: 3, elapsedMinutes: 180, expression: 'private' },
+    }, details: 'raw input' }, { action: 'analyze', status: 'computed', failed: false,
+    sourceHash: hash('material t1').slice(0, 12), statistics: { byArea: { coverage: 0.75, orderChanged: true,
+      column: 'forbidden', mseSkill: -0.35, estimate: { mae: 1.75, label: 'private' } } } }]
   const run = normalize({ ...study('t1'), answerSha256: hash(answer), calls }, answer,
     { task: 't1', side: 'control', commit: sides[0]!.commit })
   const batch = pair(freeze(protocol()), [run])
@@ -169,6 +174,10 @@ test('blind summaries preserve scientific readings and project only numeric evid
   expect(visible.answer).not.toContain('alias')
   const receipts = reveal(batch, []).receipts
   expect(JSON.stringify(receipts)).toContain('"mean":3')
+  const [series, grid] = receipts.find(item => item.calculations?.length)!.calculations!
+  expect(series).toMatchObject({ scope: 'diagnostic', statistics: { max: { value: 5, first: { row: 2 } },
+    change: { delta: 3 }, threshold: { equal: 2 } } })
+  expect(grid).toMatchObject({ statistics: { byArea: { coverage: 0.75, orderChanged: true, estimate: { mae: 1.75 } } } })
   expect(JSON.stringify(receipts)).not.toMatch(/forbidden|private|raw input/)
 })
 

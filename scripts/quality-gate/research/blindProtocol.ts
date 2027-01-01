@@ -102,10 +102,24 @@ const quantities = z.object({
   mean: z.number(), minimum: z.number(), maximum: z.number(), mseSkill: z.number(),
 }).partial()
 const errors = z.object({ biasCompareMinusColumn: z.number(), mae: z.number(), rmse: z.number() }).partial()
+// Only fixed, numeric measurements and UTC/row locators appear after the
+// anonymous first pass. Do not expose column names, generated text or paths.
+const point = z.object({ row: count.positive(), utc: stamp, value: z.number() }).partial()
+const extreme = z.object({ value: z.number(), count, first: point, last: point }).partial()
+const grid = z.object({
+  listed: z.number(), used: z.number(), coverage: z.number().min(0).max(1), orderChanged: z.boolean(),
+  mseSkill: z.number().nullable(), estimate: errors, baseline: errors,
+}).partial()
 const calculation = z.object({
   action: z.enum(['series', 'analyze']), status: z.literal('computed'), failed: z.literal(false),
   sourceHash: z.string().regex(/^[a-f0-9]{12}(?:[a-f0-9]{52})?$/),
-  statistics: quantities.extend({ paired: errors.optional(), baseline: errors.optional(), aggregate: quantities.optional() }),
+  scope: z.literal('diagnostic').optional(),
+  statistics: quantities.extend({
+    paired: errors.optional(), baseline: errors.optional(), aggregate: quantities.optional(), byArea: grid.optional(),
+    min: extreme.optional(), max: extreme.optional(), first: point.optional(), last: point.optional(),
+    threshold: z.object({ matches: count, equal: count, first: point, last: point }).partial().optional(),
+    change: z.object({ delta: z.number(), elapsedMinutes: count, from: point, to: point }).partial().optional(),
+  }),
 })
 const record = z.object({
   calls: z.array(z.unknown()).default([]),
@@ -135,9 +149,9 @@ export function normalize(summary: unknown, answer: string, info: unknown) {
   const calculations = calls.flatMap(call => {
     const result = calculation.safeParse(call)
     if (!result.success) return []
-    const { action, sourceHash, statistics } = result.data
+    const { action, sourceHash, scope, statistics } = result.data
     const sources = shared.materials.flatMap((sha, i) => sha.startsWith(sourceHash) ? [i + 1] : [])
-    return sources.length === 1 ? [{ action, source: sources[0], statistics }] : []
+    return sources.length === 1 ? [{ action, source: sources[0], ...(scope && { scope }), statistics }] : []
   })
   return {
     ...originInfo, shared, profile, model, permission: permissions.mode, answer, status, evidence, calculations,

@@ -102,9 +102,11 @@ export function deadlineReport(home: string, raw: string, prompt: string, prompt
       DISABLE_ERROR_REPORTING: '1', CLAUDE_CODE_MANAGED_SETTINGS_PATH: join(cwd, 'managed'),
       BUN_CONFIG_AUTO_INSTALL: 'disable', BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(cwd, 'transpiler'),
     })
+    // The provider and CLI are already closed. This independent limit includes
+    // a fresh Bun module cache and the full review imports on a cold host.
     const result = Bun.spawnSync({
       cmd: [process.execPath, '--no-env-file', '--no-install', import.meta.path],
-      cwd, env, stdin: new TextEncoder().encode(JSON.stringify(rows)), stdout: 'pipe', stderr: 'ignore', timeout: 4000,
+      cwd, env, stdin: new TextEncoder().encode(JSON.stringify(rows)), stdout: 'pipe', stderr: 'ignore', timeout: 10_000,
     })
     if (!result.success) return
     const report = JSON.parse(result.stdout.toString())

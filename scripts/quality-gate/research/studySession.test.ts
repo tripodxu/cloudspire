@@ -347,6 +347,19 @@ test('research diagnostics keep tested event scores and attempts separate from a
   expect(JSON.stringify([summary(data), summary(run), claim, look])).not.toContain('private')
 })
 
+test('review records retain area coverage and diagnostic scope without grid labels or re-counting a re-open', () => {
+  const byArea = { listed: 16, used: 12, coverage: 0.75, orderChanged: true, mseSkill: -0.45,
+    estimate: { mae: 2, rmse: 3 }, baseline: { mae: 1, rmse: 2 } }
+  const stats = { byArea: { ...byArea, column: 'secret-header', coordinates: [2, 3] } }
+  const result = { action: 'analyze', status: 'computed', statistics: stats, scope: 'diagnostic' }
+  const record = summarizeStudyResult('analyze', JSON.stringify(result), false, result)
+  expect(record.scope).toBe('diagnostic')
+  expect(record.statistics).toEqual({ byArea })
+  const recovery = { action: 'inspect', status: 'working', calculation: { statistics: stats } }
+  expect(summarizeStudyResult('inspect', JSON.stringify(recovery), false, recovery)).not.toHaveProperty('statistics')
+  expect(summarizeStudyResult('analyze', JSON.stringify(result), false, { ...result, scope: '' })).not.toHaveProperty('statistics')
+})
+
 test('only fixed issue codes survive, including repeated diagnoses and an unknown code with private content', () => {
   const result = summarizeStudyResult('review', JSON.stringify({
     action: 'review', status: 'revise', statistics: { mean: 100 }, sourceHash: 'abcde1234567',
@@ -1142,7 +1155,10 @@ test('a hard deadline can preserve a verified paper receipt without answering or
     writeFileSync(f.question, '这项降水观测结果能否独立复现？')
     writeFileSync(join(f.source, 'paper.txt'),
       [paper.title, 'A. Fixture', '2021', paper.doi, 'Results', quote, 'Private appendix.'].join('\n'))
-    const options = parseStudyArgs([...f.args, '--allow-live', '--deadline-report', '--max-turns', '7', '--seconds', '7'])
+    // The timer starts before CLI initialization. Allow a cold Windows runner
+    // to reach the sixth (deliberately stalled) response before cutting it.
+    const seconds = process.platform === 'win32' ? '12' : '7'
+    const options = parseStudyArgs([...f.args, '--allow-live', '--deadline-report', '--max-turns', '7', '--seconds', seconds])
     const record = await runStudy(options, async () => ({
       model: 'mock-model', close() {},
       async send(body, signal) {
@@ -1180,7 +1196,7 @@ test('a hard deadline can preserve a verified paper receipt without answering or
     await mock.stop()
     f.cleanup()
   }
-}, 20_000)
+}, 30_000)
 
 test('real CLI can recover an interrupted literature review before the reserved report turn', async () => {
   const f = fixture()

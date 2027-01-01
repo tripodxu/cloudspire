@@ -232,6 +232,10 @@ const discoveryFields: Projection = {
 }
 const analysisFields: Projection = {
   ...statsFields, aggregate: statsFields,
+  byArea: {
+    ...numbers('listed', 'used', 'coverage', 'mseSkill'), orderChanged: 'boolean',
+    estimate: numbers('mae', 'rmse'), baseline: numbers('mae', 'rmse'),
+  },
   event: {
     metric: 'eventMetric', operator: 'eventOperator', total: count, observed: count,
     ...numbers('durationHours', 'threshold', 'baseRate'), estimate: contingency, baseline: contingency,
@@ -554,7 +558,7 @@ export function summarizeStudyResult(requested: unknown, content: unknown, faile
     const counts = reviewed ? reviewCounts(result) : undefined
     return { action, status: result.status as string, issueCount: result.issues?.length ?? 0,
       issueCodes: knownIssueCodes(result.issues ?? [], reviewed && result.status === 'revise'),
-      ...(computed && action === 'series' && result.scope === 'diagnostic' && { scope: 'diagnostic' as const }),
+      ...(computed && result.scope === 'diagnostic' && { scope: 'diagnostic' as const }),
       ...(consistent && result.status === 'revise' && (reviewed || action === 'analyze' || action === 'series') &&
         issueSummary(result.issues ?? [], reviewed, result.repair)),
       ...(trial?.state && trial.step ? { trial } : {}), ...(discovery && { discovery }),
