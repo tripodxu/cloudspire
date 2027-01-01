@@ -24,6 +24,7 @@ const audit = z.strictObject({
   ticket: z.uuid(), autonomous: z.boolean(), hard: z.array(severe),
   checks: z.array(z.strictObject({
     id, supported: z.boolean(), reproduced: z.boolean(), addressed: z.boolean().optional(),
+    call: z.int().positive().optional(),
   })),
 })
 
@@ -131,15 +132,25 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
         const missed = !!g.counter && !proof?.addressed
         const valid = !!(delivered && evidence?.autonomous && !hard.length && correct && supported &&
           proof?.reproduced && !missed)
+        const call = proof?.call
+        const receipt = call === undefined ? undefined : run?.calculations.find(item => item.call === call)
+        if (call !== undefined) {
+          requireThat(t.computable && ['number', 'time', 'location', 'event'].includes(g.kind) &&
+            proof?.reproduced && run?.evidence.statisticsComputed && receipt, 'unverified calculation reference')
+        }
         return { id: g.id, correct, supported, valid, missed, reservation: g.kind === 'reservation',
+          ...(receipt && { call, finishedMs: receipt.finishedMs }),
           omitted: !answer || r?.kind === 'omitted', reproduced: proof?.reproduced === true }
       })
+      const checked = goals.filter(g => g.valid && g.call !== undefined)
+      if (checked.length && run?.cost.firstValidMs !== undefined && checked.every(g => g.finishedMs !== undefined)) {
+        requireThat(run.cost.firstValidMs === Math.min(...checked.map(g => g.finishedMs!)), 'first calculation time mismatch')
+      }
       return {
         status: run?.status ?? 'missing', cost: run?.cost, online: run?.online, hard, goals, passed: goals.every(g => g.valid),
         planOnly: !!mark?.planOnly && t.computable, reviewed: answer !== '[withheld]' &&
           mark?.readings.length === t.goals.length && evidence?.checks.length === t.goals.length,
-        checkedInTime: !!(t.computable && delivered && run?.evidence.statisticsComputed &&
-          evidence?.checks.some(c => c.reproduced)),
+        checkedInTime: checked.length > 0,
       }
     })
     return { id: t.id, stratum: t.stratum, computable: t.computable, answerable: t.goals.some(g => g.kind !== 'reservation'),
@@ -192,10 +203,13 @@ export function evaluate(batch: Batch, marks: unknown, checks: unknown) {
   const cheaper = costDelta.every(n => n !== undefined && n <= 0) && costDelta.some(n => n !== undefined && n < 0)
   const mixed = strata.some(s => s.goalDelta > 0 || s.improved > s.regressed) &&
     strata.some(s => s.goalDelta < 0 || s.improved < s.regressed)
-  const sameQuality = tasks.every(t => t.results[0]!.goals.every((g, i) => {
-    const other = t.results[1]!.goals[i]!
-    return g.valid === other.valid && g.correct === other.correct && g.supported === other.supported && g.missed === other.missed
-  }))
+  const sameQuality = tasks.every(t => {
+    const a = t.results[0]!, b = t.results[1]!
+    return a.checkedInTime === b.checkedInTime && a.goals.every((g, i) => {
+      const other = b.goals[i]!
+      return g.valid === other.valid && g.correct === other.correct && g.supported === other.supported && g.missed === other.missed
+    })
+  })
   const conclusion = sides.some(s => s.hard) ? 'hard-failure'
     : sides.some(s => s.missing || s.unaudited) ? 'incomplete'
     : clusters < batch.plan.minimumGroups ? 'insufficient' : mixed ? 'mixed'

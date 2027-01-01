@@ -123,7 +123,10 @@ test('numerical units, UTC offsets, station IDs, dates and event equality are ev
 
 test('cost reductions require equal valid outcomes and measured costs across the full batch', () => {
   const plan = freeze(protocol())
-  const build = (unknown: boolean) => pair(plan, ['t1', 't2'].flatMap(id => [run(id, 0),
+  const build = (unknown: boolean) => pair(plan, ['t1', 't2'].flatMap(id => [run(id, 0, {
+    calls: [{ tool: 'ResearchStudy', action: 'analyze', status: 'computed', failed: false,
+      sourceHash: hash('material ' + id), statistics: { rows: 3, valid: 2, sum: 4 } }],
+  }),
     run(id, 1, { elapsedMs: 400, ...(unknown && { usage: undefined }) })]))
   for (const missing of [false, true]) {
     const batch = build(missing)
@@ -132,6 +135,10 @@ test('cost reductions require equal valid outcomes and measured costs across the
     expect(evaluate(batch, first, audit)).toMatchObject({
       conclusion: missing ? 'inconclusive' : 'lower-cost', pairs: { both: 2 },
     })
+    const verified = audit.map((row, i) => batch.rows[i]!.side ? row :
+      { ...row, checks: row.checks.map(check => ({ ...check, call: 1 })) })
+    expect(evaluate(batch, first, verified)).toMatchObject({ conclusion: 'inconclusive',
+      sides: [{ checkedInTime: 2 }, { checkedInTime: 0 }] })
     audit[0]!.checks[0]!.addressed = false
     expect(evaluate(batch, first, audit).sides.reduce((n, side) => n + side.missed, 0)).toBe(1)
     first[0]!.readings.length = 0
@@ -155,6 +162,62 @@ test('missing-evidence tasks, plan-only answers and omissions have independent d
     { answerable: 1, reserved: 1, answered: 1, appropriate: 1 },
   ] })
   expect(() => reveal(batch, first)).toThrow()
+})
+
+test('a reproduced caveat does not prove that the numeric target was computed in time', () => {
+  const sample = task('t1')
+  const goals = [...sample.goals, { kind: 'reservation', id: 'boundary', question: 'Limit?',
+    evidence: 'One station', rubric: 'No claim about the whole region' }]
+  const analysis = { tool: 'ResearchStudy', action: 'analyze', status: 'computed', failed: false,
+    sourceHash: hash('material t1'), statistics: { rows: 3, valid: 2, sum: 4 } }
+  const calls = [{ ...analysis, scope: 'diagnostic' }, { ...analysis, failed: true }, analysis]
+  const timing = { calculations: [{ call: 1, finishedMs: 30 }, { call: 3, finishedMs: 300 }] }
+  const batch = pair(freeze({ ...protocol(), heldout: [{ ...sample, goals }] }), [run('t1', 1, { calls, timing })])
+  const ticket = batch.rows.find(row => row.run)!.ticket
+  const first = [{ ticket, complete: true, planOnly: false, readings: [
+    { id: 'g1', kind: 'number', value: 4, unit: 'mm' }, { id: 'g2', kind: 'reservation', correct: true },
+  ] }]
+  const audit = [{ ticket, autonomous: true, hard: [], checks: [
+    { id: 'g1', supported: true, reproduced: false, addressed: true },
+    { id: 'g2', supported: true, reproduced: true },
+  ] }]
+  expect(evaluate(batch, first, audit).sides[1]).toMatchObject({ valid: 1, checkedInTime: 0 })
+  const [number, caveat] = audit[0]!.checks
+  const check = (call?: number, onCaveat = false) => evaluate(batch, first, [{
+    ...audit[0], checks: [{ ...number, reproduced: true, call: onCaveat ? undefined : call },
+      { ...caveat, call: onCaveat ? call : undefined }],
+  }])
+  // Old reviews can establish scientific correctness but lack a receipt link.
+  expect(check().sides[1]).toMatchObject({ passed: 1, checkedInTime: 0 })
+  for (const call of [1, 2, 4]) expect(() => check(call)).toThrow('unverified calculation')
+  expect(() => check(3, true)).toThrow('unverified calculation')
+  expect(check(3).sides[1]).toMatchObject({ checkedInTime: 1 })
+  expect(check(3).tasks[0]!.results[1]!.goals[0]).toMatchObject({ call: 3, finishedMs: 300 })
+  const result = batch.rows.find(row => row.run)!.run!
+  result.cost.firstValidMs = 30
+  expect(() => check(3)).toThrow('time mismatch')
+  result.cost.firstValidMs = undefined
+  first[0]!.readings[0]!.value = 8
+  expect(check(3).sides[1]).toMatchObject({ checkedInTime: 0 })
+  first[0]!.readings[0]!.value = 4
+  result.cost.elapsedMs = 20001
+  expect(check(3).sides[1]).toMatchObject({ checkedInTime: 0 })
+})
+
+test('summary receipts link only an unambiguous measured source and never invent missing clocks', () => {
+  const call = { tool: 'mcp__study__summarize', failed: false }
+  const calls = [{ tool: 'mcp__study__read', failed: false }, call]
+  const result = { name: 'private.csv', sha256: hash('material t1'), columnIndex: 3, rows: 12, valid: 12, minimum: -4 }
+  const receipt = { tool: 'summarize', status: 'ok', result }
+  const project = (override: object) => normalize({ ...study('t1'), calls, tools: [receipt], ...override },
+    answer, { task: 't1', side: 'variant', commit: sides[1]!.commit })
+  const historical = project({})
+  expect(historical.calculations).toEqual([{ call: 2, action: 'summarize', source: 1,
+    statistics: { columnIndex: 3, rows: 12, valid: 12, minimum: -4 } }])
+  expect(historical.cost.firstValidMs).toBeUndefined()
+  expect(project({ calls: [...calls, call] }).calculations).toEqual([])
+  expect(project({ tools: [receipt, receipt] }).calculations).toEqual([])
+  expect(project({ tools: [{ ...receipt, result: { ...result, sha256: hash('unrelated') } }] }).calculations).toEqual([])
 })
 
 test('blind summaries preserve scientific readings and project only numeric evidence in phase two', () => {

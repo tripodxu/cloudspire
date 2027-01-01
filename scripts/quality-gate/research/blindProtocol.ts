@@ -111,6 +111,7 @@ const grid = z.object({
   mseSkill: z.number().nullable(), estimate: errors, baseline: errors,
 }).partial()
 const calculation = z.object({
+  tool: z.literal('ResearchStudy').optional(),
   action: z.enum(['series', 'analyze']), status: z.literal('computed'), failed: z.literal(false),
   sourceHash: z.string().regex(/^[a-f0-9]{12}(?:[a-f0-9]{52})?$/),
   scope: z.literal('diagnostic').optional(),
@@ -121,8 +122,19 @@ const calculation = z.object({
     change: z.object({ delta: z.number(), elapsedMinutes: count, from: point, to: point }).partial().optional(),
   }),
 })
+const summaryCall = z.object({ tool: z.literal('mcp__study__summarize'), failed: z.literal(false) })
+const summaryReceipt = z.object({
+  tool: z.literal('summarize'), status: z.literal('ok'),
+  result: quantities.extend({
+    sha256: digest, columnIndex: count.positive(), compareIndex: count.positive().optional(), paired: errors.optional(),
+  }),
+})
 const record = z.object({
   calls: z.array(z.unknown()).default([]),
+  tools: z.array(z.unknown()).default([]),
+  timing: z.object({
+    calculations: z.array(z.object({ call: count.positive(), finishedMs: count.optional() })),
+  }).optional(),
   status: z.enum(['completed', 'blocked', 'failed', 'timeout']), answerSha256: digest,
   model: text, permissions: z.object({ mode: text, available: tools }), elapsedMs: count,
   requests: z.array(z.object({ maxTokens: count.optional() })),
@@ -134,9 +146,42 @@ const record = z.object({
   }),
 })
 
+function projectCalculations(run: z.infer<typeof record>, materials: string[]) {
+  // MCP stores the call and its measurements separately without a common ID.
+  // Parallel summaries cannot be joined by position.
+  const summaryCalls = run.calls.flatMap((call, i) => summaryCall.safeParse(call).success ? [i] : [])
+  const receipts = run.tools.flatMap(tool => {
+    const parsed = summaryReceipt.safeParse(tool)
+    if (!parsed.success) return []
+    const { sha256, ...statistics } = parsed.data.result
+    return [{ action: 'summarize', sourceHash: sha256, statistics }]
+  })
+  const summary = summaryCalls.length === 1 && receipts.length === 1 ? receipts[0] : undefined
+  return run.calls.flatMap((call, i) => {
+    const native = calculation.safeParse(call).data
+    const measurement = native ?? (summaryCalls[0] === i ? summary : undefined)
+    if (!measurement) return []
+    const { action, sourceHash, statistics } = measurement
+    const sources = materials.flatMap((sha, j) => sha.startsWith(sourceHash) ? [j + 1] : [])
+    if (sources.length !== 1) return []
+    const { rows, valid } = statistics
+    const reviewable = (!native || native.tool) && !native?.scope && rows !== undefined && valid !== undefined &&
+      Number.isSafeInteger(rows) && Number.isSafeInteger(valid) && rows >= valid && valid > 0
+    const clocks = run.timing?.calculations.filter(row => row.call === i + 1)
+    const finishedMs = clocks?.length === 1 ? clocks[0]!.finishedMs : undefined
+    return [{
+      action, source: sources[0]!, statistics,
+      ...(native?.scope && { scope: native.scope }),
+      ...(reviewable && { call: i + 1 }),
+      ...(reviewable && finishedMs !== undefined && finishedMs <= run.elapsedMs && { finishedMs }),
+    }]
+  })
+}
+
 export function normalize(summary: unknown, answer: string, info: unknown) {
   const originInfo = origin.parse(info)
-  const { status, model, permissions, elapsedMs, requests, usage, evidence, answerSha256, calls } = record.parse(summary)
+  const run = record.parse(summary)
+  const { status, model, permissions, elapsedMs, requests, usage, evidence, answerSha256 } = run
   const { shared, profile } = manifest(summary)
   requireThat(hash(answer) === answerSha256, 'answer does not match receipt')
   requireThat(originInfo.firstValidMs === undefined || originInfo.firstValidMs <= elapsedMs, 'invalid timing')
@@ -146,13 +191,7 @@ export function normalize(summary: unknown, answer: string, info: unknown) {
     status !== 'completed' && !permissions.available.length, 'tool exposure mismatch')
   const inputTokens = usage?.input_tokens === undefined ? undefined
     : usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0)
-  const calculations = calls.flatMap(call => {
-    const result = calculation.safeParse(call)
-    if (!result.success) return []
-    const { action, sourceHash, scope, statistics } = result.data
-    const sources = shared.materials.flatMap((sha, i) => sha.startsWith(sourceHash) ? [i + 1] : [])
-    return sources.length === 1 ? [{ action, source: sources[0], ...(scope && { scope }), statistics }] : []
-  })
+  const calculations = projectCalculations(run, shared.materials)
   return {
     ...originInfo, shared, profile, model, permission: permissions.mode, answer, status, evidence, calculations,
     cost: { elapsedMs, requests: requests.length, inputTokens, outputTokens: usage?.output_tokens,
