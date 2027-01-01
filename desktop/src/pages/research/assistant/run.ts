@@ -9,7 +9,7 @@ import { AssistantSourceError, openAssistantGitHub, openAssistantPapers, type As
 import { folderPaperName, headerVersion, listFolderData, readFolder, readInventory, type FolderInventory } from './folderInventory'
 import { discoverFolder, focusFolder, listedResources } from './folderDiscovery'
 import { readFolderSelection, type FolderSelection } from './folderReading'
-import type { FolderReview } from './folderReview'
+import type { FolderReview, FolderReviewMemory } from './folderReview'
 import { headerPair } from './localTable'
 import { AssistantTrialError, prepareAssistantTrials, summarizeTables, tableReportSource, tableVersion, type LocalTable, type TableMemory } from './trials'
 import { folderCheckScope, folderReadingScope, openTableStudy, paperSearch, requestsFolderRows, requestsTrial, sourceReadingScope, tableReportRequest, validTreeRequest, type ResearchRequest } from './intent'
@@ -99,6 +99,7 @@ function waitForProgress(signal: AbortSignal) {
 export class ResearchSession {
   private readonly controller = new AbortController()
   private readonly tables: TableMemory = new Map()
+  private readonly checked: FolderReviewMemory = {}
   private paperOverview?: BoundRun
   private release?: Promise<void>
   private papers?: Papers
@@ -182,6 +183,7 @@ export class ResearchSession {
       this.proposal = undefined
       this.mixed = undefined
       this.tables.clear()
+      this.checked.previous = undefined
       this.paperOverview = undefined
       this.release = this.dispose()
     }
@@ -338,7 +340,7 @@ export class ResearchSession {
         if (!scope || !request.innovate || !request.localOnly || request.resourceFollowUp ||
             scope.forecast !== request.folderCheck.forecast || scope.citations !== request.folderCheck.citations) changed()
         const { reviewFolder } = await import('./folderReview')
-        const folderReview = await reviewFolder(root, scope, request.question, signal)
+        const folderReview = await reviewFolder(root, scope, request.question, signal, this.checked)
         signal.throwIfAborted()
         return report({ stage: 'ready', runs, folderReview })
       }

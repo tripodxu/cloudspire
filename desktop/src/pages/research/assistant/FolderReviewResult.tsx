@@ -46,10 +46,12 @@ export function FolderReviewResult({ review, question }: { review: FolderReview,
   const t = useResearchTranslation(useResearchLanguage(question))
   return (
     <div className="space-y-3 text-[13px] leading-5">
+      {review.scoreReplaced && <p>{t('research.review.scoreReplaced')}</p>}
       {review.forecast && <ForecastResult result={review.forecast} t={t} />}
       {review.citations && <section className="space-y-1">
         <h3 className="font-medium">{t('research.review.bibliography')}</h3>
         {!review.citations.length && <p>{t(review.citationsChanged ? 'research.review.changed' : 'research.review.noIndex')}</p>}
+        {review.citationsReplaced && <p>{t('research.review.citationsReplaced')}</p>}
         {review.citations.map(({ index, entry, status, claimed, original }) =>
           <div key={JSON.stringify([index, entry])} className="space-y-1 border-s-2 border-[var(--color-border)] ps-3">
             <p><strong>{t(`research.review.${status}`)}</strong> · <bdi>{index}</bdi> · {entry}</p>

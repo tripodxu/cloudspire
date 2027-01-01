@@ -199,6 +199,8 @@ export const kr: Record<TranslationKey, string> = {
   "research.review.timing": "두 예보의 초기 시각과 검증 기간, 마감 전 이용 가능 여부를 확인하세요.",
   "research.review.values": "결측값, 품질 표시 또는 재계산을 확인할 수 없어 순위를 표시하지 않습니다.",
   "research.review.changed": "같은 버전을 다시 읽을 수 없어 관련 결과를 철회했습니다. 폴더를 다시 확인하세요.",
+  "research.review.scoreReplaced": "입력 표가 변경되어 이전 점수를 철회했습니다.",
+  "research.review.citationsReplaced": "문헌 목록이나 원문이 변경되어 이전 대조 결과를 철회했습니다.",
   "research.review.observations": "관측",
   "research.review.times": "초기 {start} · 마감 {cutoff} · 검증 {end}",
   "research.review.limited": "현재 표본의 오차만 표시합니다. 고도, 통계 방식, 격자 범위와 유효 비율을 확인하세요.",

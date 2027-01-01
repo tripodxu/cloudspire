@@ -199,6 +199,8 @@ export const jp: Record<TranslationKey, string> = {
   "research.review.timing": "初期時刻と検証期間、および両予報が締切までに利用できたかを確認してください。",
   "research.review.values": "欠測、品質フラグまたは再計算に問題があるため、順位を表示しません。",
   "research.review.changed": "同じ版を再確認できないため、関連する結果を取り下げました。フォルダーを再確認してください。",
+  "research.review.scoreReplaced": "入力表が変わったため、前のスコアを取り下げました。",
+  "research.review.citationsReplaced": "文献索引または原文が変わったため、前の照合結果を取り下げました。",
   "research.review.observations": "観測",
   "research.review.times": "初期 {start} · 締切 {cutoff} · 検証 {end}",
   "research.review.limited": "現在の標本の誤差のみを表示します。高度、統計方法、格子範囲、有効範囲を確認してください。",

@@ -199,6 +199,8 @@ export const zh: Record<TranslationKey, string> = {
   "research.review.timing": "无法确认两份预报在截止前均可用，或起报与检验时段不一致。",
   "research.review.values": "缺测、质量标记或数值复算未通过，未给出排名。",
   "research.review.changed": "无法重读同一版本，已撤回相关结果。请重新核对目录。",
+  "research.review.scoreReplaced": "输入表有变动，已撤回旧评分。",
+  "research.review.citationsReplaced": "文献索引或原文有变动，已撤回上次核对结果。",
   "research.review.observations": "观测",
   "research.review.times": "起报 {start} · 截止 {cutoff} · 检验 {end}",
   "research.review.limited": "仅报告当前样本的误差。层次、统计口径、网格范围或有效覆盖仍需核实。",

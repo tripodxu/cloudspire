@@ -40,9 +40,9 @@ function listing(check = true, truncated = false) {
 }
 const read = (_root: string, name: keyof typeof texts, version: string) => ({ version, text: texts[name], truncated: false })
 const active = () => useResearchChannel.getState().active
-async function submit(citations = true, quantity = '气温') {
+async function submit(citations = true, quantity = '气温', folder = './temperatures') {
   const request = planResearch({ enabled: true, attachments: [], reuse: false, workDir: '/project',
-    text: '请比较两套' + quantity + '预报在共同站点上的误差' + (citations ? '，核对文献索引与原文' : '') + '。\n./temperatures' })
+    text: '请比较两套' + quantity + '预报在共同站点上的误差' + (citations ? '，核对文献索引与原文' : '') + '。\n' + folder })
   if (request?.type !== 'local') throw Error('Local route expected')
   expect(startResearch(id, { request, language: 'zh' })).toBe(true)
   await waitFor(() => expect(active()?.busy).toBe(false), { timeout: 6000 })
@@ -110,6 +110,68 @@ it('an event qualifier restricts even correctly named measurements and leaves in
   expect((await submit(true, '强降水'))?.folderReview).toMatchObject({
     forecast: { status: 'blocked' }, citations: [{ status: 'conflict' }],
   })
+})
+
+it('replaces the previous calculation but keeps independently revalidated citations across explicit checks', async () => {
+  const old = (await submit())?.folderReview
+  expect(old?.forecast).toMatchObject({ status: 'scored', triple: { statistics: { mseSkill: -0.5 } } })
+  const updated = resources.map(row => row.name === 'obs.csv' ? { ...row, version: 'a'.repeat(64) } : row)
+  list.mockResolvedValue({ ...listing(), resources: updated })
+  table.mockImplementation(async (...args: Parameters<typeof read>) => {
+    const item = read(...args)
+    return item.version === 'a'.repeat(64) ? { ...item, text: item.text.replace('012,283', '012,286') } : item
+  })
+  const fresh = (await submit())?.folderReview
+  expect(fresh).toMatchObject({ forecast: { status: 'scored', triple: { statistics: { mseSkill: 1 } } },
+    citations: [{ status: 'conflict' }] })
+  expect(list).toHaveBeenCalledTimes(4)
+  expect(table).toHaveBeenCalledTimes(6)
+  expect(preview).toHaveBeenCalledTimes(2)
+  render(<ResearchResponse sessionId={id} />)
+  expect(screen.getByTestId('research-assistant-response')).toHaveTextContent('已撤回旧评分')
+})
+
+it('rechecks the bibliography alone, applies new constraints, then forgets both groups on close', async () => {
+  await submit()
+  const updated = resources.map(row => row.name === 'paper.md' ? { ...row, version: 'd'.repeat(64) } : row)
+  list.mockResolvedValue({ ...listing(), resources: updated })
+  preview.mockImplementation(async (...args: Parameters<typeof read>) => {
+    const item = read(...args)
+    return item.version === 'd'.repeat(64) ? { ...item, text: '# Boundary layer\nDOI: 10.5555/first\n## Results\nUpdated.' } : item
+  })
+  expect((await submit())?.folderReview).toMatchObject({ citations: [{ status: 'match' }], forecast: { status: 'scored' } })
+  expect(table).toHaveBeenCalledTimes(3)
+  expect(preview).toHaveBeenCalledTimes(4)
+  const revised = (await submit(true, '24 小时时效的气温'))?.folderReview
+  expect(revised?.forecast).toMatchObject({ status: 'blocked', reason: 'timing' })
+  expect(preview).toHaveBeenCalledTimes(4)
+  clearResearch(id)
+  table.mockClear()
+  await submit()
+  expect(table).toHaveBeenCalledTimes(3)
+  expect(preview).toHaveBeenCalledTimes(6)
+})
+
+it('does not keep scores from an incomplete or expanded directory, including a dataset added during the final check', async () => {
+  await submit()
+  const expanded = [...resources, { name: 'more.nc', kind: 'dataset', version: 'c'.repeat(64), size: 8 }]
+  list.mockResolvedValueOnce(listing()).mockResolvedValueOnce({ resources: expanded,
+    coverage: { ...listing().coverage, scanned: 6, candidates: 6 } })
+  expect((await submit())?.folderReview).toMatchObject({
+    forecast: { status: 'blocked', reason: 'changed' }, citations: [{ status: 'conflict' }],
+  })
+  list.mockResolvedValue(listing(true, true))
+  expect((await submit())?.folderReview).toMatchObject({ incomplete: true, forecast: { status: 'blocked' } })
+  list.mockResolvedValue(listing())
+  await submit()
+  expect(table).toHaveBeenCalledTimes(6)
+})
+
+it('does not use an earlier score when the same versions appear under another explicit directory', async () => {
+  await submit()
+  await submit(true, '气温', './another')
+  expect(table).toHaveBeenCalledTimes(6)
+  expect(preview).toHaveBeenCalledTimes(4)
 })
 
 it('keeps the score when only the version of the bibliography changed', async () => {

@@ -197,6 +197,8 @@ export const en = {
   "research.review.timing": "Check issue and verification times and whether both forecasts were available before the cutoff.",
   "research.review.values": "No ranking. Check missing values, quality flags and arithmetic.",
   "research.review.changed": "The same version could not be read back. The affected results were withdrawn. Check the folder again.",
+  "research.review.scoreReplaced": "The input tables changed. The previous score was withdrawn.",
+  "research.review.citationsReplaced": "The bibliography or a source changed. The previous citation check was withdrawn.",
   "research.review.observations": "Observations",
   "research.review.times": "Issued {start} · Cutoff {cutoff} · Valid {end}",
   "research.review.limited": "Sample errors only. Verify the level, statistic, grid extent and coverage before comparing skill.",

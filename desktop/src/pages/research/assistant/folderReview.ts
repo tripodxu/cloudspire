@@ -14,6 +14,8 @@ export type FolderReview = {
   forecast?: Forecast
   citations?: FolderCitation[]
   citationsChanged?: boolean
+  scoreReplaced?: boolean
+  citationsReplaced?: boolean
   incomplete: boolean
 }
 
@@ -42,35 +44,69 @@ async function verifyTables(root: string, found: FolderDiscovery, question: stri
   return checkForecastQuestion(compareForecastFiles(inputs), question)
 }
 
-// Revalidate the exact group before delivery. A replacement is a new
-// permission decision. Never open it through a path-only fallback.
-function stable(before: FolderDiscovery, after: FolderDiscovery | null, kind: typeof isTable) {
-  if (!after) return false
-  const group = before.resources.filter(kind)
-  const current = after.resources.filter(kind)
-  return group.length === current.length && group.every(({ name }, index) =>
-    current[index]?.name === name && before.versions.has(name) && before.versions.get(name) === after.versions.get(name))
+// Only the current local session owns this receipt. It contains no raw
+// table or document text and cannot grant a future read.
+export type FolderReviewMemory = {
+  previous?: {
+    root: string
+    tables?: string
+    notes?: string
+    answer: FolderReview
+  }
 }
 
-export async function reviewFolder(root: string, check: Check, question: string, signal: AbortSignal): Promise<FolderReview> {
+function fingerprint(found: FolderDiscovery, kind: typeof isTable) {
+  const group = found.resources.filter(kind)
+  if (group.some(row => row.fallback || !found.versions.has(row.name))) return
+  return JSON.stringify(group.map(row => [row.name, row.size, found.versions.get(row.name)]))
+}
+
+const isData = (row: FolderResource) => isTable(row) || row.kind === 'dataset'
+
+export async function reviewFolder(
+  root: string, check: Check, question: string, signal: AbortSignal, memory: FolderReviewMemory,
+): Promise<FolderReview> {
+  const prior = memory.previous?.root === root ? memory.previous : undefined
+  memory.previous = undefined
   // These are whole-directory requests. Do not rank by words in the question
   // and silently compare only high scoring filenames.
   const list = () => discoverFolder(root, '', signal, check.citations ? 'citations' : 'data')
   const found = await list()
   if (!found) throw new AssistantSourceError('research.assistant.pathError')
+  const tables = check.forecast && found.tablesOnly && !found.more ? fingerprint(found, isData) : undefined
+  const notes = check.citations ? fingerprint(found, isNote) : undefined
+  const files = getDesktopHost().files
+  const reuse = !found.coverage.truncated ? prior : undefined
+  const score = reuse && tables && tables === reuse.tables && files.readResearchTableResource
+    ? reuse.answer.forecast : undefined
+  const matched = reuse && notes && notes === reuse.notes && files.readResearchResource
+    ? reuse.answer.citations : undefined
   const [forecast, citations] = await Promise.all([
-    check.forecast ? verifyTables(root, found, question, signal) : undefined,
-    check.citations ? checkFolderCitations(root, found, signal) : undefined,
+    score?.status === 'scored' ? checkForecastQuestion(score, question)
+      : check.forecast ? verifyTables(root, found, question, signal) : undefined,
+    matched ?? (check.citations ? checkFolderCitations(root, found, signal) : undefined),
   ])
   signal.throwIfAborted()
   const current = await list().catch(() => null)
   signal.throwIfAborted()
   const incomplete = found.coverage.truncated || !current || current.coverage.truncated
-  const citationsChanged = !!citations && !stable(found, current, isNote)
-  const stale = forecast?.status === 'scored' && (current?.more || !stable(found, current, isTable))
-  return {
+  // Revalidate even reused results. A replacement is a new permission
+  // decision, not an invitation to open the replacement automatically.
+  const citationsChanged = !!citations && (!current || !notes || notes !== fingerprint(current, isNote))
+  const stale = forecast?.status === 'scored' &&
+    (!current || current.more || !current.tablesOnly || !tables || tables !== fingerprint(current, isData))
+  const answer: FolderReview = {
     ...(forecast && { forecast: stale ? changed : forecast }),
     ...(citations && { citations: citationsChanged ? [] : citations, citationsChanged }),
+    ...(check.forecast && prior?.tables && prior.tables !== tables && { scoreReplaced: true }),
+    ...(check.citations && prior?.notes && prior.notes !== notes && { citationsReplaced: true }),
     incomplete,
   }
+  if (!incomplete) {
+    memory.previous = { root, answer,
+      tables: answer.forecast?.status === 'scored' ? tables : undefined,
+      notes: !citationsChanged && citations?.length && !citations.some(row => row.status === 'unavailable') ? notes : undefined,
+    }
+  }
+  return answer
 }

@@ -207,7 +207,10 @@ export function startResearch(sessionId: string, turn: Turn) {
     useResearchChannel.setState({ active: { ...active, turn } })
     return true
   }
-  const previous = (request.reuse || request.tableFollowUp || request.resourceFollowUp || request.atNode) &&
+  const recheck = request.localOnly && request.innovate && request.folderCheck && active?.enabled &&
+    active.turn?.request.folderCheck && active.turn.request.folders[0] === request.folders[0] &&
+    active.progress?.folderReview && !active.progress.error && !active.worker?.closed
+  const previous = (request.reuse || request.tableFollowUp || request.resourceFollowUp || request.atNode || recheck) &&
     active?.sessionId === sessionId ? active.worker : undefined
   const { atNode } = request
   if (atNode && (!active?.enabled || active.sessionId !== sessionId || active.agent?.recording ||
