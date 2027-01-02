@@ -121,6 +121,35 @@ describe('search content migrations', () => {
     }
   })
 
+  it('opens an earlier v2 projection that already had a persistent vocabulary', async () => {
+    const path = await databasePath()
+    const previous = new Database(path)
+    try {
+      migrateSearchContentDatabase(previous)
+      previous.exec(`
+        CREATE VIRTUAL TABLE main.search_document_terms USING fts5vocab(search_documents_fts, instance);
+        INSERT INTO search_sources VALUES (
+          'a', 'p', 'owner', 'a', 10, 100, 10, NULL, 'v2', 100, 1, 1, 'ready', NULL, 10
+        );
+        INSERT INTO search_documents VALUES
+          (19, 'a', 1, 0, 50, 0, 'user', NULL, NULL, '风切变', '风切变');
+      `)
+    } finally {
+      previous.close(true)
+    }
+    const current = new Database(path)
+    try {
+      migrateSearchContentDatabase(current)
+      assertSearchContentSchemaHealthy(current)
+      for (const schema of ['main', 'temp']) {
+        expect(current.query(`SELECT doc FROM ${schema}.search_document_terms WHERE term = '风切变'`).all())
+          .toEqual([{ doc: 19 }])
+      }
+    } finally {
+      current.close(true)
+    }
+  })
+
   it('rolls back a failed upgrade without changing the old version, text, or readiness', async () => {
     const database = new Database(await databasePath())
     try {

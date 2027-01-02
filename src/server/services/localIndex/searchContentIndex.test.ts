@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { openSearchContentDatabase } from './searchContentDatabase.js'
+import { openSearchContentDatabase, type SearchContentBinding } from './searchContentDatabase.js'
 import {
   createSearchContentIndex,
   normalizeSearchContent,
@@ -114,6 +114,12 @@ describe('search content index', () => {
       const plans: string[][] = []
       const inspected = createSearchContentIndex({ ...database,
         read: operation => database.read(reader => operation({ ...reader,
+          get: (sql, ...bindings) => {
+            if (sql.includes('FROM search_document_terms')) {
+              plans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
+            }
+            return reader.get(sql, ...bindings)
+          },
           all: (sql, ...bindings) => {
             plans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
             return reader.all(sql, ...bindings)
@@ -124,12 +130,9 @@ describe('search content index', () => {
       const hits = inspected.query('气象', { matchesPerSession: 20 })?.sessions[0]
       expect(hits?.matchCount).toBe(6)
       expect(hits?.matches.map(hit => hit.lineNumber)).toEqual([1, 2, 3, 4, 5, 6])
-      expect(plans).toHaveLength(2)
-      for (const plan of plans) {
-        expect(plan.some(step => step.includes('search_document_terms'))).toBe(true)
-        expect(plan.some(step => step.includes('search_documents_tail_idx'))).toBe(true)
-        expect(plan.some(step => step.startsWith('SCAN document'))).toBe(false)
-      }
+      expect(plans.filter(plan => plan.some(step => step.includes('search_document_terms')))).toHaveLength(2)
+      expect(plans.filter(plan => plan.some(step => step.includes('search_documents_tail_idx')))).toHaveLength(2)
+      expect(plans.flat().some(step => step.startsWith('SCAN document'))).toBe(false)
       for (const query of ['A站', 'カナ', '한글', 'é文', 'αβ', '京・', '𠀀雨', '雨', 'en', '无关']) {
         const expected = docs.filter(body => body.toLowerCase().includes(query.toLowerCase()))
         const result = index.query(query, { matchesPerSession: 20 })
@@ -141,6 +144,11 @@ describe('search content index', () => {
       index.appendSource(owner, items(['气象站'], docs.length + 1))
       expect(index.query('气象')?.sessions[0]?.matchCount).toBe(7)
       index.replaceSource(owner, items(['替换通过']))
+      plans.length = 0
+      expect(inspected.query('缺失')?.sessions).toEqual([])
+      expect(inspected.querySessionSuggestions('缺失')?.sessions).toEqual([])
+      expect(plans).toHaveLength(2)
+      expect(plans.flat().some(step => step.includes('GROUP BY'))).toBe(false)
       expect(index.querySessionSuggestions('气象')?.sessions).toHaveLength(0)
       expect(index.query('替换')?.sessions[0]?.matchCount).toBe(1)
       index.deleteSource(owner.path)
@@ -151,6 +159,40 @@ describe('search content index', () => {
       expect(index.query('高温')?.sessions).toHaveLength(0)
       expect(index.querySessionSuggestions('降水')?.sessions).toHaveLength(1)
     } finally {
+      database.close()
+    }
+  })
+
+  it('reads candidates and payloads in one snapshot when a worker replaces a matching document', async () => {
+    const { database, index } = await setup()
+    const second = openSearchContentDatabase({ path: database.path! })
+    const docs = (body: string) => [{
+      jsonlLine: 1, byteStart: 0, byteLength: 100, segmentIndex: 0, role: 'user' as const,
+      messageId: null, timestamp: null, body, normalizedBody: normalizeSearchContent(body),
+    }]
+    try {
+      index.replaceSource(source(), docs('风云观测'))
+      index.setReadiness({ state: 'ready', discovered: 1, indexed: 1 })
+      const scope = index.getReadiness()!.scope
+      const worker = createSearchContentIndex(second, { scope })
+      let replaced = false
+      const inspected = createSearchContentIndex({ ...database,
+        read: operation => database.read(reader => operation({ ...reader,
+          get<T>(sql: string, ...bindings: SearchContentBinding[]) {
+            const value = reader.get<T>(sql, ...bindings)
+            if (!replaced && sql.includes('FROM search_document_terms')) {
+              worker.replaceSource(source(), docs('更正后的风云观测'))
+              replaced = true
+            }
+            return value
+          },
+        })),
+      }, { scope })
+      expect(inspected.query('风云')?.sessions[0]?.matches[0]?.body).toBe('风云观测')
+      expect(replaced).toBe(true)
+      expect(inspected.query('风云')?.sessions[0]?.matches[0]?.body).toBe('更正后的风云观测')
+    } finally {
+      second.close()
       database.close()
     }
   })

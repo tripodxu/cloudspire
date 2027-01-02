@@ -49,6 +49,7 @@ export type SearchContentStorageStats = {
 export type SearchContentDatabase = {
   readonly path?: string
   read<T>(operation: (database: SearchContentReadOperation) => T): T
+  readSnapshot?<T>(operation: () => T): T
   write<T>(operation: (database: SearchContentWriteOperation) => T): T
   transaction<T>(operation: (database: SearchContentWriteOperation) => T): T
   checkpointPassive(): SearchContentCheckpointResult
@@ -190,6 +191,17 @@ export function openSearchContentDatabase(options?: {
     read(operation) {
       assertOpen()
       return operation(createReadOperation())
+    },
+    readSnapshot<T>(operation: () => T): T {
+      assertOpen()
+      const read = () => {
+        const result = operation()
+        if (isThenable(result)) throw new Error(ASYNC_TRANSACTION_ERROR)
+        return result
+      }
+      // A deferred read in WAL mode pins the observed rows without taking
+      // the commit worker's write lock. Never commit a caller's transaction.
+      return database.inTransaction ? read() : database.transaction(read).deferred()
     },
     write(operation) {
       assertOpen()

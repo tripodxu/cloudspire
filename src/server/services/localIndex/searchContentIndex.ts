@@ -335,11 +335,24 @@ function ftsPhrase(value: string): string {
   return `"${value.replace(/"/g, '""')}"`
 }
 
+// Keep the number of postings bounded before serialization, including
+// repeated terms within a document. JSON preserves SQLite's 64-bit rowids.
 const SHORT_POSTINGS = `
-  SELECT doc FROM search_document_terms WHERE term >= ? AND term <= ?
-  UNION ALL
-  SELECT id FROM search_documents WHERE ${SEARCH_DOCUMENT_TAIL} IN (?, '')
+  SELECT count(*) AS total, json_group_array(doc) AS ids FROM (
+    SELECT doc FROM search_document_terms WHERE term >= ? AND term <= ?
+    UNION ALL
+    SELECT id FROM search_documents WHERE ${SEARCH_DOCUMENT_TAIL} = ?
+    UNION ALL
+    SELECT id FROM search_documents WHERE ${SEARCH_DOCUMENT_TAIL} = ''
+    LIMIT ?
+  )
 `
+
+type QuerySelection = {
+  indexed: { from: string; filter: string; bindings: SearchContentBinding[] } | null
+  normalized: string
+  literal: string
+}
 
 export function createSearchContentIndex(
   database: SearchContentDatabase,
@@ -352,41 +365,57 @@ export function createSearchContentIndex(
   let denseHint: { term: string; generation: number; updatedAt: number } | undefined
   let hasVocabulary: boolean | undefined
 
-  // For sparse pairs seek the existing trigram postings and the final two
-  // characters separately. IN deduplicates repeated postings before ranking.
-  // Recheck the literal in SQL, in the same snapshot as the candidate lookup.
-  function indexedSelection(normalized: string, ready: ReadinessRow) {
-    if (Array.from(normalized).length >= 3) {
-      return {
-        from: `search_documents_fts
-          JOIN search_documents AS document ON document.id = search_documents_fts.rowid`,
-        filter: 'search_documents_fts MATCH ?',
-        bindings: [ftsPhrase(normalized)],
+  function planQuery<Options, Result>(
+    execute: (selection: QuerySelection, queryOptions?: Options) => Result,
+  ) {
+    return (input: string, queryOptions?: Options) => {
+      const literal = input.trim()
+      const normalized = normalizeSearchContent(literal)
+      if (!normalized) return { sessions: [], truncated: false }
+      // Only use pair ranges whose lowercase forms are stable in SQLite's tokenizer.
+      const pair = /^[a-z0-9\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\uf900-\ufaff]{2}$/.test(normalized)
+      const run = () => {
+        const ready = database.read(reader => reader.get<ReadinessRow>(
+          'SELECT * FROM search_backfill_state WHERE scope = ?', options.scope,
+        ))
+        if (ready?.state !== 'ready') return null
+        const select = (indexed: QuerySelection['indexed']) =>
+          execute({ indexed, normalized, literal }, queryOptions)
+        if (!pair) {
+          if (Array.from(normalized).length < 3) return select(null)
+          return select({
+            from: 'search_documents_fts JOIN search_documents AS document ON document.id = search_documents_fts.rowid',
+            filter: 'search_documents_fts MATCH ?',
+            bindings: [ftsPhrase(normalized)],
+          })
+        }
+        if (!database.readSnapshot) return select(null)
+        hasVocabulary ??= database.read(reader => !!reader.get(
+          "SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'search_document_terms'",
+        ))
+        if (!hasVocabulary) return select(null)
+        if (denseHint?.term === normalized && denseHint.generation === ready.generation &&
+            denseHint.updatedAt === ready.updated_at_ms) return select(null)
+
+        // A common pair can have millions of occurrences. Read postings once
+        // and reuse their IDs for ranking in the same deferred WAL snapshot.
+        const cap = Math.min(2048, Math.max(64, ready.indexed * 2))
+        const hits = database.read(reader => reader.get<{ total: number; ids: string }>(
+          SHORT_POSTINGS, normalized, normalized + '\u{10ffff}', normalized, cap + 1,
+        ))
+        if (!hits) return select(null)
+        if (!hits.total) return { sessions: [], truncated: false }
+        if (hits.total > cap) {
+          denseHint = { term: normalized, generation: ready.generation, updatedAt: ready.updated_at_ms }
+          return select(null)
+        }
+        return select({
+          from: 'search_documents AS document',
+          filter: 'document.id IN (SELECT value FROM json_each(?))',
+          bindings: [hits.ids],
+        })
       }
-    }
-    // Only use ranges whose lowercase forms are stable in SQLite's tokenizer.
-    if (!/^[a-z0-9\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3\uf900-\ufaff]{2}$/.test(normalized)) return null
-    hasVocabulary ??= database.read(reader => !!reader.get(
-      "SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'search_document_terms'",
-    ))
-    if (!hasVocabulary) return null
-    if (denseHint?.term === normalized && denseHint.generation === ready.generation &&
-        denseHint.updatedAt === ready.updated_at_ms) return null
-    const bounds = [normalized, normalized + '\u{10ffff}', normalized]
-    // A common pair can have millions of occurrences. A bounded probe lets
-    // suggestions keep stopping at each source's first match on dense input.
-    const frequent = database.read(reader => reader.get(
-      `SELECT 1 FROM (${SHORT_POSTINGS}) LIMIT 1 OFFSET ?`,
-      ...bounds, Math.min(2048, Math.max(64, ready.indexed * 2)),
-    ))
-    if (frequent) {
-      denseHint = { term: normalized, generation: ready.generation, updatedAt: ready.updated_at_ms }
-      return null
-    }
-    return {
-      from: 'search_documents AS document',
-      filter: `document.id IN (${SHORT_POSTINGS})`,
-      bindings: bounds,
+      return pair && database.readSnapshot ? database.readSnapshot(run) : run()
     }
   }
 
@@ -486,15 +515,8 @@ export function createSearchContentIndex(
         readiness.updatedAtMs ?? now())
       })
     },
-    querySessionSuggestions(query, requestedLimit) {
-      const normalized = normalizeSearchContent(query.trim())
-      if (!normalized) return { sessions: [], truncated: false }
-      const ready = database.read(reader => reader.get<ReadinessRow>(
-        'SELECT * FROM search_backfill_state WHERE scope = ?', options.scope,
-      ))
-      if (ready?.state !== 'ready') return null
+    querySessionSuggestions: planQuery(({ indexed, normalized }, requestedLimit?: number) => {
       const limit = clampInteger(requestedLimit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT)
-      const indexed = indexedSelection(normalized, ready)
       const selection = indexed
         ? `FROM ${indexed.from}
            JOIN search_sources AS source ON source.path = document.source_path
@@ -520,16 +542,10 @@ export function createSearchContentIndex(
           ownerTranscriptPath: row.owner_transcript_path, projectPath: row.project_path, modifiedAtMs: row.modified_at_ms })),
         truncated: rows.length > limit,
       }
-    },
-    query(query, queryOptions = {}) {
-      const literalQuery = query.trim()
-      const normalizedQuery = normalizeSearchContent(literalQuery)
-      if (!normalizedQuery) return { sessions: [], truncated: false }
-      const readinessRow = database.read(reader => reader.get<ReadinessRow>(
-        'SELECT * FROM search_backfill_state WHERE scope = ?',
-        options.scope,
-      ))
-      if (readinessRow?.state !== 'ready') return null
+    }),
+    query: planQuery(({
+      indexed, normalized: normalizedQuery, literal: literalQuery,
+    }, queryOptions: SearchContentQueryOptions = {}) => {
 
       const limit = clampInteger(
         queryOptions.limit,
@@ -547,7 +563,6 @@ export function createSearchContentIndex(
           ? 'instr(document.body, ?) > 0'
           : 'instr(document.normalized_body, ?) > 0',
       ]
-      const indexed = indexedSelection(normalizedQuery, readinessRow)
       const bindings: SearchContentBinding[] = indexed?.bindings ?? []
       if (indexed) filters.unshift(indexed.filter)
       bindings.push(queryOptions.caseSensitive ? literalQuery : normalizedQuery)
@@ -687,6 +702,6 @@ export function createSearchContentIndex(
         sessions: sessions.slice(0, limit),
         truncated: sessions.length > limit,
       }
-    },
+    }),
   }
 }

@@ -53,6 +53,22 @@ describe('search content database', () => {
     }
   })
 
+  it('releases failed read snapshots and never commits an enclosing transaction', () => {
+    const db = openSearchContentDatabase({ path: ':memory:' })
+    try {
+      const count = () => db.read(reader => reader.get('SELECT count(*) AS n FROM search_backfill_state'))
+      expect(() => db.readSnapshot!(() => Promise.resolve())).toThrow('synchronous')
+      expect(() => db.transaction(writer => {
+        writer.exec("INSERT INTO search_backfill_state VALUES ('a', 'ready', 1, 0, 0, 0, NULL, 1)")
+        expect(db.readSnapshot!(count)).toEqual({ n: 1 })
+        throw new Error('abort outer writer')
+      })).toThrow('abort outer writer')
+      expect(db.readSnapshot!(count)).toEqual({ n: 0 })
+    } finally {
+      db.close()
+    }
+  })
+
   it('classifies a partially missing current schema as confirmed corruption', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cloudspire-search-database-corrupt-'))
     tempDirs.push(root)
