@@ -1,6 +1,7 @@
 /**
- * Same-commit CLI comparison, with a real stream-json process on each side.
+ * Pinned CLI comparison, with a real stream-json process on each side.
  * Usage: bun --no-env-file scripts/quality-gate/research/cli.ts --smoke retry
+ *        bun --no-env-file scripts/quality-gate/research/cli.ts --smoke ordinary --against=1cbf360d
  *        bun --no-env-file scripts/quality-gate/research/cli.ts --full [mode]
  */
 import { existsSync } from 'node:fs'
@@ -8,7 +9,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { cpus, tmpdir, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { removeSandboxDirectory } from '../sandbox'
-import { RESEARCH_BASE, researchEvidenceDirectory, withBaseline } from './baseline'
+import { RESEARCH_BASE, STUDY_BASE, type ResearchBaseline, researchEvidenceDirectory, withBaseline } from './baseline'
 import { differences, gate, hash, modes, summarize, turnDifferences, unexpectedImports, type Mode } from './cliReport'
 import { fixtureName, fixtureText, startLane, type Lane } from './cliRuntime'
 
@@ -42,7 +43,7 @@ function compare(a: Lane, b: Lane, full: boolean) {
   return { failures, baseline, candidate, performance }
 }
 
-async function pairing(base: string, next: string, mode: Mode, full: boolean, dir: string) {
+async function pairing(base: string, next: string, mode: Mode, full: boolean, dir: string, ref: ResearchBaseline) {
   const root = await mkdtemp(join(tmpdir(), 'cs-cli-pair-'))
   const a: { process?: Awaited<ReturnType<typeof startLane>>; result?: Lane } = {}
   const b: typeof a = {}
@@ -82,7 +83,7 @@ async function pairing(base: string, next: string, mode: Mode, full: boolean, di
     const comparison = a.result && b.result ? compare(a.result, b.result, full) : null
     const failures = [...errors, ...(comparison?.failures ?? ['missing observation'])]
     const report = {
-      mode, full, baseline: RESEARCH_BASE, built: 'Bun TypeScript source',
+      mode, full, baseline: ref, built: 'Bun TypeScript source',
       environment: { os: process.platform, arch: process.arch, cpu: cpus()[0]?.model, ram: totalmem(), bun: Bun.version },
       seed: { mathRandom: full ? 7 : null, projectFile: hash(fixtureText), model: 'mock-model', outputReservation: 8000, warmups: full ? 10 : 0, hot: full ? 50 : 0 },
       failures, comparison, lanes: { baseline: a.result, candidate: b.result },
@@ -98,14 +99,23 @@ async function pairing(base: string, next: string, mode: Mode, full: boolean, di
   }
 }
 
-if (import.meta.main) {
-  const [flag, requested, ...extra] = process.argv.slice(2)
-  if ((flag !== '--smoke' && flag !== '--full') || extra.length ||
+// The incremental comparison is a separate diagnostic. The historical
+// baseline, gate, warmup count and required full lanes remain unchanged.
+export function comparisonArgs(args: string[]) {
+  const [flag, requested, against] = args
+  const incremental = flag === '--smoke' && against === '--against=1cbf360d'
+  if ((flag !== '--smoke' && flag !== '--full') || args.length > (incremental ? 3 : 2) ||
     (requested !== undefined && ![...modes, 'fallback'].includes(requested))) {
-    throw Error('Usage: cli.ts --smoke|--full [ordinary|temporary|bare|tool|retry|fallback]')
+    throw Error('Usage: cli.ts --smoke|--full [ordinary|temporary|bare|tool|retry|fallback] [--against=1cbf360d for smoke only]')
   }
   const full = flag === '--full'
   const chosen = requested ? [requested as Mode] : full ? modes : ['retry' as const]
+  const baseline: ResearchBaseline = incremental ? STUDY_BASE : RESEARCH_BASE
+  return { baseline, chosen, full }
+}
+
+if (import.meta.main) {
+  const { baseline: ref, chosen, full } = comparisonArgs(process.argv.slice(2))
   const evidence = await researchEvidenceDirectory()
   const directory = process.env.CLOUDSPIRE_RESEARCH_EVIDENCE ? evidence : await mkdtemp(join(evidence, 'cli-'))
   if (chosen.some(mode => existsSync(join(directory, 'cli-' + mode + '.json')))) {
@@ -114,7 +124,7 @@ if (import.meta.main) {
   console.log('CLI evidence', directory)
   await withBaseline(async (baseline, candidate) => {
     for (const mode of chosen) {
-      if (!await pairing(baseline, candidate, mode, full, directory)) process.exitCode = 1
+      if (!await pairing(baseline, candidate, mode, full, directory, ref)) process.exitCode = 1
     }
-  })
+  }, ref)
 }

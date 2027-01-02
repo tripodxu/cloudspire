@@ -13,6 +13,32 @@ function request(side: string): Wire {
   }
 }
 
+test('an incremental comparison stays opt-in, pinned and separate from the historical gate', async () => {
+  const { comparisonArgs } = await import('./cli')
+  const old = '137d22aef81f8be1f52b02f00799e8a86703d6c6'
+  const increment = '1cbf360dadbd0dd53e0347eb04c7abe46cfbc38a'
+  expect(comparisonArgs(['--smoke'])).toEqual({ baseline: old, full: false, chosen: ['retry'] })
+  expect(comparisonArgs(['--full'])).toEqual({ baseline: old, full: true,
+    chosen: ['ordinary', 'temporary', 'bare', 'tool', 'retry'] })
+  expect(comparisonArgs(['--smoke', 'ordinary', '--against=1cbf360d'])).toEqual({
+    baseline: increment, full: false, chosen: ['ordinary'],
+  })
+  for (const args of [
+    ['--full', 'ordinary', '--against=1cbf360d'], ['--smoke', 'ordinary', '--against=HEAD'],
+    ['--smoke', 'ordinary', '--against=1cbf360d', '--extra'], ['--smoke', 'invalid'],
+  ]) expect(() => comparisonArgs(args)).toThrow()
+})
+
+test('reports the UTF-8 byte contributions of each wire tool in order without copying its contents', () => {
+  const tool = { name: 'ResearchStudy', description: '核对来源', input_schema: { properties: { action: { enum: ['plan'] } } } }
+  const row = capture({ ...request('a'), tools: [tool, { name: 'Read' }, tool] }, 'C:\\fixture\\a', 'main', 200, 8, 0)
+  const expected = { name: tool.name, bytes: Buffer.byteLength(JSON.stringify(tool)),
+    schemaBytes: Buffer.byteLength(JSON.stringify(tool.input_schema)), descriptionBytes: Buffer.byteLength(JSON.stringify(tool.description)) }
+  expect(row.toolBytes).toEqual([expected, { name: 'Read', bytes: 15, schemaBytes: 0, descriptionBytes: 0 }, expected])
+  expect(row.fields.tools.bytes).toBe(row.toolBytes.reduce((n, t) => n + t.bytes, 0) + 4)
+  expect(JSON.stringify(row.toolBytes)).not.toContain('核对来源')
+})
+
 test('wire comparison ignores only paired homes, billing checksum and mock device IDs', () => {
   const a = request('a')
   const b = request('b')

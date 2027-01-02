@@ -78,7 +78,7 @@ if (process.env.CLOUDSPIRE_RESEARCH_CLI_PROBE === '1' && process.send) {
       sample.moduleCount = files.length
       sample.loaded = files.flatMap(file => {
         const path = file.slice(file.lastIndexOf('/src/') + 1)
-        return /^src\/(?:.*\/research\/|tools\/(?:GitHubIntelligenceTool|Research(?:Context|Library|Brainstorm)Tool)\/)/.test(path)
+        return /^src\/(?:.*\/research\/|tools\/(?:GitHubIntelligenceTool|Research(?:Context|Library|Brainstorm|Study)Tool)\/|query\/study|skills\/bundled\/extremeWeather)/.test(path)
           ? [path] : []
       }).sort()
     }

@@ -80,6 +80,14 @@ export function capture(
   return {
     phase, status, stream: !!body.stream, atMs, fields, prefixBytes, cache: markers(body),
     tools: body.tools?.map(tool => tool.name) ?? [],
+    // Count the bytes actually serialized, including quoted strings and
+    // escaping. Keep order and duplicates. Do not keep the schema or prose.
+    toolBytes: body.tools?.map(tool => ({
+      name: tool.name, bytes: Buffer.byteLength(JSON.stringify(tool)),
+      schemaBytes: tool.input_schema ? Buffer.byteLength(JSON.stringify(tool.input_schema)) : 0,
+      descriptionBytes: 'description' in tool && typeof tool.description === 'string'
+        ? Buffer.byteLength(JSON.stringify(tool.description)) : 0,
+    })) ?? [],
     estimatedInput: Math.ceil(JSON.stringify(body).length / 4),
     estimatedOutput: reply?.kind === 'message' ? Math.ceil(JSON.stringify(reply.content).length / 4) : null,
     mockUsage: status === 200 ? { input: 12, output: 8, cacheRead: 0, cacheWrite: 0 } : null,

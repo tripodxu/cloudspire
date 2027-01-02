@@ -4,6 +4,8 @@ import { createSandboxedTestEnvironment } from '../../pr/test-environment.js'
 import { removeSandboxDirectory } from '../sandbox.js'
 
 export const RESEARCH_BASE = '137d22aef81f8be1f52b02f00799e8a86703d6c6'
+export const STUDY_BASE = '1cbf360dadbd0dd53e0347eb04c7abe46cfbc38a'
+export type ResearchBaseline = typeof RESEARCH_BASE | typeof STUDY_BASE
 export const candidateRoot = resolve(import.meta.dir, '../../..')
 
 async function artifactsRoot() {
@@ -33,7 +35,10 @@ export async function researchEvidenceDirectory() {
 
 /** Export only tracked runtime inputs. Both sides resolve the same local
  * dependencies. No index, checkout, sibling worktree or symlink is modified. */
-export async function withBaseline<T>(run: (baseline: string, candidate: string) => Promise<T>): Promise<T> {
+export async function withBaseline<T>(
+  run: (baseline: string, candidate: string) => Promise<T>, ref: ResearchBaseline = RESEARCH_BASE,
+): Promise<T> {
+  if (ref !== RESEARCH_BASE && ref !== STUDY_BASE) throw Error('Unknown research baseline')
   const parent = await artifactsRoot()
   await access(join(candidateRoot, 'node_modules/zod/package.json'))
   const directory = await mkdtemp(join(parent, 'research-base-'))
@@ -52,7 +57,7 @@ export async function withBaseline<T>(run: (baseline: string, candidate: string)
       if (code !== 0) throw new Error(cmd[0] + ' exited ' + code)
     }
     const archive = join(directory, 'source.tar')
-    await check(['git', 'archive', '--format=tar', '--output=' + archive, RESEARCH_BASE, '--',
+    await check(['git', 'archive', '--format=tar', '--output=' + archive, ref, '--',
       'bin', 'src', 'stubs', 'scripts', 'runtime', 'adapters', 'package.json', 'preload.ts', 'tsconfig.json', 'bunfig.toml'])
     await check(['tar', '-xf', archive, '-C', baseline])
     await access(join(baseline, 'src/entrypoints/cli.tsx'))
