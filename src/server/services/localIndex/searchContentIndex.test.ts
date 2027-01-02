@@ -379,6 +379,61 @@ describe('search content index', () => {
     }
   })
 
+  it('limits dense searches by eligible owners before ranking exact matches across their sources', async () => {
+    const { database, index } = await setup()
+    try {
+      const docs = (term: string) => Array.from({ length: 12 }, (_, i) => ({
+        jsonlLine: i + 1, byteStart: i * 20, byteLength: 20, segmentIndex: 0, role: 'user' as const,
+        messageId: null, timestamp: null, body: term, normalizedBody: normalizeSearchContent(term),
+      }))
+      const add = (owner: string, path: string, time: number, term = '风A模式', project = '-repo') =>
+        index.replaceSource(source({
+          path, ownerSessionId: owner, ownerTranscriptPath: owner,
+          modifiedAtMs: time, projectPath: project,
+        }), docs(term))
+      add('older', 'old', 10)
+      add('b', 'main-b', 12)
+      add('a', 'main-a', 11)
+      add('a', 'sub-a', 12)
+      add('a', 'ignored-a', 14, '风a模式')
+      add('outside', 'project', 15, '风A模式', '-excluded')
+      add('recent', 'recent', 16)
+      add('empty', 'unmatched', 20, '晴天')
+      index.setReadiness({ state: 'ready', discovered: 8, indexed: 8 })
+      const plans: string[][] = []
+      const inspected = createSearchContentIndex({ ...database,
+        read: operation => database.read(reader => operation({ ...reader,
+          all: (sql, ...bindings) => {
+            if (sql.includes('ranked_matches')) {
+              plans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
+            }
+            return reader.all(sql, ...bindings)
+          },
+        })),
+      }, { scope: index.getReadiness()!.scope })
+      const filtered = inspected.query('风A', {
+        limit: 2, matchesPerSession: 1, caseSensitive: true, project: '-repo',
+        modifiedAfterMs: 10, modifiedBeforeMs: 15,
+      })
+      expect(filtered?.truncated).toBe(true)
+      expect(filtered?.sessions.map(row => [row.ownerSessionId, row.modifiedAtMs, row.matchCount]))
+        .toEqual([['a', 12, 24], ['b', 12, 12]])
+      expect(filtered?.sessions[0]?.matches.map(match => match.sourcePath)).toEqual(['sub-a'])
+      expect(inspected.query('风A', { limit: 2 })?.sessions.map(row => row.ownerSessionId))
+        .toEqual(['recent', 'outside'])
+      expect(inspected.query('风A', { modifiedAfterMs: 17, limit: 2 })?.sessions).toEqual([])
+      expect(plans).toHaveLength(2)
+      expect(plans[1]!.some(step => step.includes('search_sources_owner_idx'))).toBe(true)
+      for (const plan of plans) {
+        expect(plan.some(step => step.startsWith('SEARCH source USING INDEX search_sources_'))).toBe(true)
+        expect(plan.some(step => step.includes('SEARCH document USING INDEX') && step.includes('source_path=?'))).toBe(true)
+        expect(plan.some(step => step.startsWith('SCAN document'))).toBe(false)
+      }
+    } finally {
+      database.close()
+    }
+  })
+
   it('rolls back source replacement if any document violates the schema', async () => {
     const { database, index } = await setup()
     try {

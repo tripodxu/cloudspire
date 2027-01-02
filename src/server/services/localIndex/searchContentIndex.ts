@@ -352,6 +352,37 @@ type QuerySelection = {
   indexed: { from: string; filter: string; bindings: SearchContentBinding[] } | null
   normalized: string
   literal: string
+  denseSourceCount: number
+}
+
+type OwnerRow = {
+  owner_session_id: string
+  owner_transcript_path: string
+  project_path: string
+  modified_at_ms: number
+}
+
+function matchConditions(selection: QuerySelection, options: SearchContentQueryOptions) {
+  const filters = ["source.state = 'ready'"]
+  const bindings: SearchContentBinding[] = []
+  if (options.project !== undefined) {
+    filters.push('source.project_path = ?')
+    bindings.push(options.project)
+  }
+  if (options.modifiedAfterMs !== undefined) {
+    filters.push('source.modified_at_ms >= ?')
+    bindings.push(options.modifiedAfterMs)
+  }
+  if (options.modifiedBeforeMs !== undefined) {
+    filters.push('source.modified_at_ms <= ?')
+    bindings.push(options.modifiedBeforeMs)
+  }
+  bindings.push(options.caseSensitive ? selection.literal : selection.normalized)
+  return {
+    source: filters.join(' AND '),
+    document: options.caseSensitive ? 'instr(document.body, ?) > 0' : 'instr(document.normalized_body, ?) > 0',
+    bindings,
+  }
 }
 
 export function createSearchContentIndex(
@@ -379,8 +410,8 @@ export function createSearchContentIndex(
           'SELECT * FROM search_backfill_state WHERE scope = ?', options.scope,
         ))
         if (ready?.state !== 'ready') return null
-        const select = (indexed: QuerySelection['indexed']) =>
-          execute({ indexed, normalized, literal }, queryOptions)
+        const select = (indexed: QuerySelection['indexed'], denseSourceCount = 0) =>
+          execute({ indexed, normalized, literal, denseSourceCount }, queryOptions)
         if (!pair) {
           if (Array.from(normalized).length < 3) return select(null)
           return select({
@@ -395,7 +426,7 @@ export function createSearchContentIndex(
         ))
         if (!hasVocabulary) return select(null)
         if (denseHint?.term === normalized && denseHint.generation === ready.generation &&
-            denseHint.updatedAt === ready.updated_at_ms) return select(null)
+            denseHint.updatedAt === ready.updated_at_ms) return select(null, ready.indexed)
 
         // A common pair can have millions of occurrences. Read postings once
         // and reuse their IDs for ranking in the same deferred WAL snapshot.
@@ -407,7 +438,7 @@ export function createSearchContentIndex(
         if (!hits.total) return { sessions: [], truncated: false }
         if (hits.total > cap) {
           denseHint = { term: normalized, generation: ready.generation, updatedAt: ready.updated_at_ms }
-          return select(null)
+          return select(null, ready.indexed)
         }
         return select({
           from: 'search_documents AS document',
@@ -417,6 +448,30 @@ export function createSearchContentIndex(
       }
       return pair && database.readSnapshot ? database.readSnapshot(run) : run()
     }
+  }
+
+  function findOwners(
+    { indexed }: QuerySelection,
+    conditions: ReturnType<typeof matchConditions>,
+    limit: number,
+  ): OwnerRow[] {
+    const selection = indexed
+      ? `FROM ${indexed.from}
+         JOIN search_sources AS source ON source.path = document.source_path
+         WHERE ${indexed.filter} AND ${conditions.source} AND ${conditions.document}`
+      : `FROM search_sources AS source
+         WHERE ${conditions.source} AND EXISTS (
+           SELECT 1 FROM search_documents AS document
+           WHERE document.source_path = source.path AND ${conditions.document}
+         )`
+    return database.read(reader => reader.all<OwnerRow>(`
+      SELECT source.owner_session_id, source.owner_transcript_path,
+        source.project_path, MAX(source.modified_at_ms) AS modified_at_ms
+      ${selection}
+      GROUP BY source.owner_transcript_path
+      ORDER BY modified_at_ms DESC, source.owner_transcript_path
+      LIMIT ?
+    `, ...(indexed?.bindings ?? []), ...conditions.bindings, limit + 1))
   }
 
   return {
@@ -515,37 +570,17 @@ export function createSearchContentIndex(
         readiness.updatedAtMs ?? now())
       })
     },
-    querySessionSuggestions: planQuery(({ indexed, normalized }, requestedLimit?: number) => {
+    querySessionSuggestions: planQuery((selection, requestedLimit?: number) => {
       const limit = clampInteger(requestedLimit, DEFAULT_SESSION_LIMIT, MAX_SESSION_LIMIT)
-      const selection = indexed
-        ? `FROM ${indexed.from}
-           JOIN search_sources AS source ON source.path = document.source_path
-           WHERE ${indexed.filter} AND source.state = 'ready'
-             AND instr(document.normalized_body, ?) > 0`
-        : `FROM search_sources AS source
-           WHERE source.state = 'ready' AND EXISTS (
-             SELECT 1 FROM search_documents AS document
-             WHERE document.source_path = source.path AND instr(document.normalized_body, ?) > 0
-           )`
-      const rows = database.read(reader => reader.all<{
-        owner_session_id: string; owner_transcript_path: string; project_path: string; modified_at_ms: number
-      }>(`
-        SELECT source.owner_session_id, source.owner_transcript_path,
-          source.project_path, MAX(source.modified_at_ms) AS modified_at_ms
-        ${selection}
-        GROUP BY source.owner_transcript_path
-        ORDER BY modified_at_ms DESC, source.owner_transcript_path
-        LIMIT ?
-      `, ...(indexed?.bindings ?? []), normalized, limit + 1))
+      const rows = findOwners(selection, matchConditions(selection, {}), limit)
       return {
         sessions: rows.slice(0, limit).map(row => ({ ownerSessionId: row.owner_session_id,
           ownerTranscriptPath: row.owner_transcript_path, projectPath: row.project_path, modifiedAtMs: row.modified_at_ms })),
         truncated: rows.length > limit,
       }
     }),
-    query: planQuery(({
-      indexed, normalized: normalizedQuery, literal: literalQuery,
-    }, queryOptions: SearchContentQueryOptions = {}) => {
+    query: planQuery((selection, queryOptions: SearchContentQueryOptions = {}) => {
+      const { indexed, denseSourceCount } = selection
 
       const limit = clampInteger(
         queryOptions.limit,
@@ -557,31 +592,24 @@ export function createSearchContentIndex(
         DEFAULT_MATCHES_PER_SESSION,
         MAX_MATCHES_PER_SESSION,
       )
-      const filters: string[] = [
-        "source.state = 'ready'",
-        queryOptions.caseSensitive
-          ? 'instr(document.body, ?) > 0'
-          : 'instr(document.normalized_body, ?) > 0',
-      ]
-      const bindings: SearchContentBinding[] = indexed?.bindings ?? []
-      if (indexed) filters.unshift(indexed.filter)
-      bindings.push(queryOptions.caseSensitive ? literalQuery : normalizedQuery)
-      if (queryOptions.project !== undefined) {
-        filters.push('source.project_path = ?')
-        bindings.push(queryOptions.project)
-      }
-      if (queryOptions.modifiedAfterMs !== undefined) {
-        filters.push('source.modified_at_ms >= ?')
-        bindings.push(queryOptions.modifiedAfterMs)
-      }
-      if (queryOptions.modifiedBeforeMs !== undefined) {
-        filters.push('source.modified_at_ms <= ?')
-        bindings.push(queryOptions.modifiedBeforeMs)
-      }
-      bindings.push(limit + 1, matchesPerSession)
-
-      const fromClause = `${indexed?.from ?? 'search_documents AS document'}
-        JOIN search_sources AS source ON source.path = document.source_path`
+      const conditions = matchConditions(selection, queryOptions)
+      // For dense terms the first hit in a source is sufficient to establish
+      // owner ordering. Count and rank all matching documents only for the
+      // visible owners and the extra owner used to determine truncation.
+      const owners = denseSourceCount > limit + 1 ? findOwners(selection, conditions, limit) : null
+      if (owners?.length === 0) return { sessions: [], truncated: false }
+      const bindings: SearchContentBinding[] = owners
+        ? [JSON.stringify(owners.map(row => row.owner_transcript_path))]
+        : indexed?.bindings ?? []
+      bindings.push(...conditions.bindings, limit + 1, matchesPerSession)
+      const fromClause = owners
+        ? `search_sources AS source
+           CROSS JOIN search_documents AS document ON document.source_path = source.path`
+        : `${indexed?.from ?? 'search_documents AS document'}
+           JOIN search_sources AS source ON source.path = document.source_path`
+      const predicate = owners
+        ? 'source.owner_transcript_path IN (SELECT value FROM json_each(?)) AND '
+        : indexed ? indexed.filter + ' AND ' : ''
       // Rank narrow locators before looking up payloads. A broad match can
       // otherwise spill every body and source fingerprint to temporary storage
       // multiple times, even for a page showing only a handful of segments.
@@ -595,7 +623,7 @@ export function createSearchContentIndex(
             document.jsonl_line,
             document.segment_index
           FROM ${fromClause}
-          WHERE ${filters.join(' AND ')}
+          WHERE ${predicate}${conditions.source} AND ${conditions.document}
         ),
         owner_counts AS (
           SELECT
