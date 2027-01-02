@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { WebContents } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createIdlePowerHost, installIdlePowerLifecycle } from './idlePowerHost'
+import { createIdlePowerHost, installIdlePowerLifecycle, readDeferredIdlePowerStartupState } from './idlePowerHost'
 import { IDLE_POWER_STRINGS } from './idlePowerStrings'
-import { readIdlePowerPreferences } from './idlePowerPersistence'
+import { readIdlePowerPreferences, writeIdlePowerPreferences } from './idlePowerPersistence'
 import type { IdlePowerService } from './idlePower'
 import { en } from '../../src/i18n/locales/en'
 import { zh } from '../../src/i18n/locales/zh'
@@ -124,5 +124,33 @@ describe('native idle-power integration with mocked OS and notification boundary
         expect(value, `${locale}:${key}`).toBe((source as Record<string, string>)[key])
       }
     }
+  })
+
+  it('defers OS capability detection on startup when action is none while honoring active actions', () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'idle-power-deferred-'))
+    homes.push(home)
+    const app = { getPath: (_name: 'userData') => home }
+
+    const defaultState = readDeferredIdlePowerStartupState(app)
+    expect(defaultState).not.toBeNull()
+    expect(defaultState?.settings.action).toBe('none')
+    expect(defaultState?.lastAction).toBeNull()
+
+    const lastAction = {
+      action: 'sleep' as const,
+      requestedAt: 1_700_000_000_000,
+      result: 'accepted' as const,
+    }
+    writeIdlePowerPreferences(app, {
+      settings: { action: 'none', scope: 'any', countdownSeconds: 60 },
+      lastAction,
+    })
+    expect(readDeferredIdlePowerStartupState(app)?.lastAction).toEqual(lastAction)
+
+    writeIdlePowerPreferences(app, {
+      settings: { action: 'sleep', scope: 'any', countdownSeconds: 60 },
+      lastAction,
+    })
+    expect(readDeferredIdlePowerStartupState(app)).toBeNull()
   })
 })

@@ -4,10 +4,12 @@ import { homedir } from 'node:os'
 import { countExternalMigrationProcesses } from '../../../src/server/migrationInventory'
 import {
   appendHostDiagnostic,
+  appendHostDiagnosticBuffered,
   clearProxyEnv,
   createAdapterPlan,
   createServerPlan,
   ELECTRON_DIAGNOSTICS_FILE_ENV,
+  flushHostDiagnosticsSync,
   formatStartupError,
   killSidecar,
   POWERSHELL_PATH_OVERRIDE_ENV,
@@ -70,7 +72,7 @@ type ServerRuntimeDeps = {
 const DEFAULT_SERVER_RUNTIME_DEPS: ServerRuntimeDeps = {
   fetch: (...args) => fetch(...args),
   killSidecar,
-  appendHostDiagnostic,
+  appendHostDiagnostic: appendHostDiagnosticBuffered,
   now: Date.now,
   preferredServerPorts,
   reserveServerPort,
@@ -493,6 +495,9 @@ export class ElectronServerRuntime {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.deps.appendHostDiagnostic(this.diagnosticsFile, `[claude-server] [startup-error] ${message}`)
+      if (this.deps.appendHostDiagnostic === appendHostDiagnosticBuffered) {
+        flushHostDiagnosticsSync(this.diagnosticsFile)
+      }
       this.startupError = formatStartupError(message, logs)
       throw new Error(this.startupError)
     }
@@ -558,6 +563,9 @@ export class ElectronServerRuntime {
       }
       const message = error instanceof Error ? error.message : String(error)
       this.deps.appendHostDiagnostic(this.diagnosticsFile, `[claude-server] [startup-error] ${message}`)
+      if (this.deps.appendHostDiagnostic === appendHostDiagnosticBuffered) {
+        flushHostDiagnosticsSync(this.diagnosticsFile)
+      }
       this.startupError = formatStartupError(message, logs)
       throw new Error(this.startupError)
     }

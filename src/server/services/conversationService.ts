@@ -139,6 +139,8 @@ import {
   killWindowsProcessTree,
   type WindowsTaskkillSpawn,
 } from '../../utils/windowsProcessTree.js'
+import { CliStandbyPool } from './cliStandbyPool.js'
+import { CLI_STANDBY_FLAG } from '../../entrypoints/cliStandbyProtocol.js'
 import { logError } from '../../utils/log.js'
 import { normalizeAutoQuestionSettings } from '../../shared/autoQuestionSettings.js'
 import { decideAutoQuestionAnswers, type AutoQuestion } from './autoQuestionDecisionService.js'
@@ -558,10 +560,51 @@ export class ConversationService {
   private promptSuggestionsSettingEnabled = false
   // Retired runtimes keep ownership until their actual process exits.
   private promptSuggestionWorkOwners = new Set<SessionProcess>()
+  private standbyPool: CliStandbyPool | null = null
   private readonly processDeps: ConversationServiceProcessDeps
 
   constructor(processDeps: ConversationServiceProcessDeps = {}) {
     this.processDeps = processDeps
+  }
+
+  private isStandbyPoolEnabled(): boolean {
+    if (this.processDeps.env) return false
+    const enabled = process.env.NODE_ENV === 'test'
+      ? process.env.CLOUDSPIRE_ENABLE_CLI_ZYGOTE_IN_TEST
+      : process.env.CLOUDSPIRE_ENABLE_CLI_ZYGOTE
+    if (enabled !== '1') return false
+    if (CliStandbyPool.isDisabledByEnv()) return false
+    if (process.env.CLAUDE_CODE_FORCE_RECOVERY_CLI === '1') return false
+    // Only our own CLI understands this private activation protocol.
+    const launcher = resolveClaudeCliLauncher({ cliPath: process.env.CLAUDE_CLI_PATH })
+    return !launcher || launcher.kind === 'sidecar'
+  }
+
+  /** Pre-warm a standby CLI worker alongside session preparation. */
+  warmStandbyWorker(): CliStandbyPool | null {
+    if (!this.isStandbyPoolEnabled()) {
+      this.disposeStandbyPool()
+      return null
+    }
+    if (!this.standbyPool) {
+      this.standbyPool = new CliStandbyPool({
+        buildStandbyArgs: () => this.resolveCliArgs([CLI_STANDBY_FLAG]),
+        standbyCwd: () => os.tmpdir(),
+        standbyEnv: () => ({
+          ...process.env,
+          CALLER_DIR: os.tmpdir(),
+          CLOUDSPIRE_SKIP_DOTENV: '1',
+          CLOUDSPIRE_PREFETCHED_MDM_JSON: undefined,
+        }),
+      })
+    }
+    this.standbyPool.warm()
+    return this.standbyPool
+  }
+
+  private disposeStandbyPool(): void {
+    this.standbyPool?.dispose()
+    this.standbyPool = null
   }
 
   private clearAutoAnswerWait(request: TrackedPermissionRequest | undefined): void {
@@ -815,7 +858,7 @@ export class ConversationService {
           ]
         : []
 
-    return this.resolveCliArgs([
+    return [
       '--print',
       '--agent-profile', agentProfile,
       '--verbose',
@@ -858,7 +901,7 @@ export class ConversationService {
       '--replay-user-messages',
       ...this.getRuntimeArgs(options),
       ...(isGitHubAgent(sessionId) ? gitHubAgentArgs : this.getPermissionArgs(options?.permissionMode, dangerousMode)),
-    ])
+    ]
   }
 
   async startSession(
@@ -884,6 +927,11 @@ export class ConversationService {
     if (options?.teamWorker && isGitHubAgent(options.teamWorker.parentSessionId)) {
       throw new ConversationStartupError('Team workers are unavailable in GitHub reviews', 'CLI_START_FAILED')
     }
+    // Overlap the optional runtime launch with session preparation. No idle
+    // process is started merely by importing this service or booting a server.
+    const standbyPool = options?.providerId !== ANTIGRAVITY_PROVIDER_ID
+      ? this.warmStandbyWorker()
+      : null
     // Both snapshots are independent. A worker must inherit permissions and
     // directories from the same parent revision, even during a concurrent edit.
     const [suggestionsEnabled, launchSnapshot] = await Promise.all([
@@ -1152,6 +1200,28 @@ export class ConversationService {
     if (papers !== paperLaunch(sessionId) || papers && !bindPaperLaunch(args, sessionId, launchWorkDir)) {
       throw new ConversationStartupError('Paper selection changed during startup.', 'CLI_SESSION_CONFLICT')
     }
+    const claimed = standbyPool
+      ? await standbyPool.claim(args, cliCwd, childEnv)
+      : null
+    if (standbyPool) {
+      // Activation may suspend on a pipe. Recheck ownership before registering
+      // the worker or falling back to cold spawn after a failed handoff.
+      try {
+        migrationMaintenance.assertAvailable()
+        if (this.deletedSessions.has(sessionId) || side?.closed) {
+          throw new ConversationStartupError('Session was deleted during CLI activation', 'SESSION_DELETED')
+        }
+        if (papers !== paperLaunch(sessionId)) {
+          throw new ConversationStartupError('Paper selection changed during startup.', 'CLI_SESSION_CONFLICT')
+        }
+        if (this.standbyPool !== standbyPool) {
+          throw new ConversationStartupError('CLI activation was cancelled', 'CLI_START_FAILED')
+        }
+      } catch (error) {
+        claimed?.kill()
+        throw error
+      }
+    }
     // Another start registered a CLI for this session while this one was
     // awaiting. Overwriting the entry would leave that process running with
     // no owner, so retire it the way a runtime restart does (approved team
@@ -1164,7 +1234,9 @@ export class ConversationService {
       this.stopSession(sessionId, { keepTeamWorkers: true })
     }
     try {
-      proc = Bun.spawn(args, buildConversationCliSpawnOptions(cliCwd, childEnv))
+      proc =
+        claimed ??
+        Bun.spawn(this.resolveCliArgs(args), buildConversationCliSpawnOptions(cliCwd, childEnv))
       if (side) side.started = true
     } catch (spawnErr) {
       void diagnosticsService.recordEvent({
@@ -2968,6 +3040,18 @@ export class ConversationService {
     return Boolean(this.sessions.get(sessionId)?.antigravity)
   }
 
+  hasPendingControlRequests(sessionId: string): boolean {
+    return (this.sessions.get(sessionId)?.pendingControlRequests?.size ?? 0) > 0
+  }
+
+  isProcessStartupPending(sessionId: string): boolean {
+    return Boolean(this.sessions.get(sessionId)?.startupPending)
+  }
+
+  hasActivePromptSuggestionForSession(sessionId: string): boolean {
+    return (this.sessions.get(sessionId)?.promptSuggestionGenerations?.size ?? 0) > 0
+  }
+
   /** Team workers report through their lead: their requests already count there. */
   isTeamWorkerSession(sessionId: string): boolean {
     return Boolean(this.sessions.get(sessionId)?.teamWorker)
@@ -3645,6 +3729,7 @@ export class ConversationService {
   }
 
   stopAllSessions(): void {
+    this.disposeStandbyPool()
     for (const sessionId of this.getActiveSessions()) {
       this.stopSession(sessionId)
     }
@@ -3654,6 +3739,7 @@ export class ConversationService {
   async stopAllSessionsAndWait(
     timeoutMs = DESKTOP_CLI_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
   ): Promise<void> {
+    this.disposeStandbyPool()
     const activeSessions = Array.from(this.sessions.entries())
     if (activeSessions.length === 0) {
       await antigravityAuxSessionManager.disposeAll()
@@ -3796,6 +3882,7 @@ export class ConversationService {
   }
 
   async stopForMigration(): Promise<void> {
+    this.disposeStandbyPool()
     const sessions = [...this.sessions.entries()]
     await Promise.all(sessions.map(async ([sessionId, session]) => {
       if (session.antigravity) {
@@ -4066,6 +4153,7 @@ export class ConversationService {
     delete cleanEnv.CLOUDSPIRE_BROWSER_BRIDGE_TOKEN
     delete cleanEnv.CLOUDSPIRE_BROWSER_BRIDGE_URL
     delete cleanEnv.CLOUDSPIRE_SESSION_ID
+    delete cleanEnv.CLOUDSPIRE_PREFETCHED_MDM_JSON
     delete cleanEnv.CLAUDE_CODE_OAUTH_TOKEN
     delete cleanEnv.CLAUDE_CODE_ACCOUNT_UUID
     delete cleanEnv.CLOUDSPIRE_OPENAI_FAST_MODE

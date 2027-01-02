@@ -549,4 +549,49 @@ describe('Electron terminal service', () => {
     expect(() => fakePty.emitExit({ exitCode: 0 })).not.toThrow()
     expect(send).not.toHaveBeenCalled()
   })
+
+  it('delivers leading PTY output immediately and coalesces rapid burst chunks into one IPC frame', async () => {
+    vi.useFakeTimers()
+    try {
+      const dir = tempDir()
+      const fakePty = new FakePty()
+      const sent: Array<{ channel: string, payload: unknown }> = []
+      const service = new ElectronTerminalService({
+        env: { HOME: dir, SHELL: '/bin/test-shell' },
+        platform: 'linux',
+        ptyFactory: { spawn: vi.fn(() => fakePty) },
+      })
+      const owner = new FakeWebContents()
+      owner.send.mockImplementation((channel, payload) => sent.push({ channel, payload }))
+
+      await service.spawn({ cols: 80, rows: 24, cwd: dir }, owner)
+
+      // Leading chunk delivers immediately with zero latency.
+      fakePty.emitData('chunk-0|')
+      expect(sent).toHaveLength(1)
+      expect(sent[0]?.payload).toEqual({ session_id: 1, data: 'chunk-0|' })
+
+      // Rapid follow-up chunks coalesce into a single trailing frame.
+      for (let i = 1; i <= 15; i++) {
+        fakePty.emitData(`chunk-${i}|`)
+      }
+      expect(sent).toHaveLength(1)
+
+      vi.advanceTimersByTime(10)
+      expect(sent).toHaveLength(2)
+      expect((sent[1]?.payload as { data: string }).data).toBe(
+        Array.from({ length: 15 }, (_, idx) => `chunk-${idx + 1}|`).join(''),
+      )
+
+      // Any buffered output flushes before terminalExit.
+      fakePty.emitData('a')
+      fakePty.emitData('b')
+      fakePty.emitExit({ exitCode: 0 })
+      expect(sent.at(-2)?.channel).toBe(ELECTRON_EVENT_CHANNELS.terminalOutput)
+      expect((sent.at(-2)?.payload as { data: string }).data).toBe('b')
+      expect(sent.at(-1)?.channel).toBe(ELECTRON_EVENT_CHANNELS.terminalExit)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

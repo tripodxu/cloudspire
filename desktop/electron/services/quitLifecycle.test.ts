@@ -57,7 +57,7 @@ function quitFixture(failingStep?: string, rejectServer = false, rejectPublicAcc
       cleanup('server')()
       return { stopAllAndWait: () => serverDone }
     },
-    killOrphanSidecars: vi.fn(() => 0),
+    killOrphanSidecarsAsync: vi.fn(async () => 0),
     unpackedRoot: () => '/fixture/desktop',
     appendHostDiagnostic: vi.fn(),
     electronHostDiagnosticsFile: () => '/fixture/electron-host.log',
@@ -91,6 +91,8 @@ describe('Electron quit lifecycle', () => {
 
   it('waits for server cleanup, coalesces repeated quits, then allows the final quit', async () => {
     const fixture = quitFixture()
+    let finishSweep!: (count: number) => void
+    fixture.context.killOrphanSidecarsAsync.mockReturnValueOnce(new Promise(resolve => { finishSweep = resolve }))
     expect(fixture.requestQuit().preventDefault).toHaveBeenCalledOnce()
     expect(fixture.context.isQuitting).toBe(true)
     expect(fixture.requestQuit().preventDefault).toHaveBeenCalledOnce()
@@ -101,9 +103,12 @@ describe('Electron quit lifecycle', () => {
 
     fixture.finishServer()
     await settle()
+    expect(fixture.context.killOrphanSidecarsAsync).toHaveBeenCalledExactlyOnceWith('/fixture/desktop', { includeOwnChildren: true })
+    expect(fixture.exit).not.toHaveBeenCalled()
+    finishSweep(0)
+    await settle()
     expect(fixture.app.quit).toHaveBeenCalledOnce()
     expect(fixture.exit).toHaveBeenCalledOnce()
-    expect(fixture.context.killOrphanSidecars).toHaveBeenCalledOnce()
   })
 
   it.each(['idlePower', 'window', 'tray', 'terminal', 'preview', 'pet', 'p2p', 'publicAccess'])(

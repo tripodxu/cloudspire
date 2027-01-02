@@ -77,6 +77,8 @@ const CONTAINERS: Record<string, Classification> = {
   sessionStreamStates: { kind: 'cleared' },
   sessionTitleState: { kind: 'cleared' },
   sessionTurnObservers: { kind: 'cleared' },
+  sessionOutputListeners: { kind: 'cleared' },
+  idleCliPool: { kind: 'cleared' },
   stopGenerationTimers: { kind: 'cleared' },
   taskNotificationPersistence: { kind: 'cleared' },
   terminalSessionChatStates: { kind: 'cleared' },
@@ -85,10 +87,6 @@ const CONTAINERS: Record<string, Classification> = {
   activeSessions: {
     kind: 'not-session-state',
     reason: 'The live socket registry itself; entries are removed when a socket closes.',
-  },
-  clientOutputCallbacks: {
-    kind: 'not-session-state',
-    reason: 'Keyed by socket, released with the socket rather than with the session.',
   },
   interruptedTurnResultMessages: {
     kind: 'not-session-state',
@@ -136,7 +134,7 @@ function declaredContainers(): string[] {
   return sources
     .flatMap((text) => [
       // The clock owns a private map behind the same delete/clear lifecycle.
-      ...text.matchAll(/^(?:export )?const ([a-zA-Z][a-zA-Z0-9]*) = new (?:Map|Set|WeakMap|WeakSet|MobileActivityClock)\b/gm),
+      ...text.matchAll(/^(?:export )?const ([a-zA-Z][a-zA-Z0-9]*) = new (?:Map|Set|WeakMap|WeakSet|MobileActivityClock|IdleCliPool)\b/gm),
     ])
     .map((match) => match[1])
     .sort()
@@ -172,6 +170,7 @@ function clearedByCleanupClosure(): Set<string> {
 
   const cleared = new Set<string>()
   for (const body of bodies) {
+    if (body.includes('idleCliPool.remove(sessionId)')) cleared.add('idleCliPool')
     for (const match of body.matchAll(/\b([a-zA-Z][a-zA-Z0-9]*)\.delete\(/g)) {
       cleared.add(match[1])
     }

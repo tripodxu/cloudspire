@@ -200,6 +200,7 @@ export function usageWidgetWindowOptions(input: {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
     },
   }
 }

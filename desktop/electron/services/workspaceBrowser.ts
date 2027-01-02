@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import path, { basename } from 'node:path'
 import { matchWorkspaceShortcut } from '../../src/lib/workspace/shortcuts'
 import type {
@@ -14,7 +13,7 @@ import { parsePreviewAgentMessage, type PreviewAgentMessage } from '../ipc/previ
 import { parseHostMessage, type HostMessage } from '../../src/preview-agent/protocol'
 import { WORKSPACE_BROWSER_INITIAL_SRC } from '../../src/lib/workspace/browserGuestContract'
 import { isHttpUrl } from './navigationGuards'
-import { normalizePreviewUrl, resolvePreviewScriptPath } from './preview'
+import { normalizePreviewUrl, readPreviewScriptCached } from './preview'
 import { normalizeZoomFactor } from './zoom'
 import { WorkspaceBrowserMenuController, type WorkspaceBrowserMenuFactory } from './workspaceBrowserMenu'
 import {
@@ -47,10 +46,10 @@ const MAX_HISTORY_ENTRIES = 200
  * Electron main's IO thread with the desktop app itself, so a single runaway or
  * leaked background page can starve every desktop API request into timeouts.
  */
-const DEFAULT_MAX_BACKGROUND_PAGES = 4
-const DEFAULT_BACKGROUND_IDLE_EVICT_MS = 10 * 60_000
+const DEFAULT_MAX_BACKGROUND_PAGES = 3
+const DEFAULT_BACKGROUND_IDLE_EVICT_MS = 5 * 60_000
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15_000
-const DEFAULT_HIDDEN_MEMORY_LIMIT_KB = 1_536 * 1024 // 1.5 GiB
+const DEFAULT_HIDDEN_MEMORY_LIMIT_KB = 768 * 1024 // 768 MiB
 const DEFAULT_ACTIVE_MEMORY_LIMIT_KB = 3_072 * 1024 // 3.0 GiB
 const DEFAULT_HARD_MEMORY_LIMIT_KB = 4_096 * 1024 // 4.0 GiB (immediate terminate)
 const DEFAULT_HIDDEN_CPU_LIMIT_PERCENT = 120
@@ -1226,7 +1225,7 @@ export class ElectronWorkspaceBrowserService {
     page.persistentPicker = null
     page.pickerGeneration += 1
     const navigationId = page.navigationId
-    const script = readFileSync(resolvePreviewScriptPath(this.previewScriptPath), 'utf8')
+    const script = readPreviewScriptCached(this.previewScriptPath)
     await webContents.executeJavaScript(script)
     if (navigationId !== page.navigationId) return
     page.controlsSignature = null

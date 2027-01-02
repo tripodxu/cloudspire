@@ -19,12 +19,52 @@ export type PowerActivitySnapshot = {
   scheduledCompletionSequence: number
 }
 
-export async function readIdlePowerActivity(
-  access: PreviewLocalAccess | null,
+type CachedPowerActivityEntry = {
+  key: string
+  fetchedAt: number
+  snapshot: PowerActivitySnapshot
+}
+
+type InFlightPowerActivityEntry = {
+  key: string
+  promise: Promise<PowerActivitySnapshot>
+}
+
+let lastPowerActivityEntry: CachedPowerActivityEntry | null = null
+let inFlightPowerActivity: InFlightPowerActivityEntry | null = null
+
+export function clearPowerActivityCacheForTests(): void {
+  lastPowerActivityEntry = null
+  inFlightPowerActivity = null
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+async function fetchIdlePowerActivityUncached(
+  access: PreviewLocalAccess,
   signal: AbortSignal,
-  request: typeof fetch = fetch,
+  request: typeof fetch,
 ): Promise<PowerActivitySnapshot> {
-  if (!access) throw new Error('Session activity unavailable')
   const response = await request(`${access.serverUrl}/api/sessions/power-activity`, {
     headers: { Authorization: `Bearer ${access.token}` }, signal, redirect: 'error', cache: 'no-store',
   })
@@ -35,6 +75,53 @@ export async function readIdlePowerActivity(
     throw new Error('Invalid session activity')
   }
   return body as PowerActivitySnapshot
+}
+
+export async function readIdlePowerActivity(
+  access: PreviewLocalAccess | null,
+  signal: AbortSignal,
+  request: typeof fetch = fetch,
+  options?: { maxAgeMs?: number },
+): Promise<PowerActivitySnapshot> {
+  if (!access) throw new Error('Session activity unavailable')
+  const useSharedPoller = request === fetch
+  const cacheKey = `${access.serverUrl}\0${access.token}`
+
+  if (useSharedPoller) {
+    const maxAgeMs = options?.maxAgeMs ?? 0
+    if (
+      maxAgeMs > 0 &&
+      lastPowerActivityEntry &&
+      lastPowerActivityEntry.key === cacheKey &&
+      Date.now() - lastPowerActivityEntry.fetchedAt <= maxAgeMs
+    ) {
+      return lastPowerActivityEntry.snapshot
+    }
+    if (inFlightPowerActivity && inFlightPowerActivity.key === cacheKey) {
+      return awaitWithAbort(inFlightPowerActivity.promise, signal)
+    }
+
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 5_000)
+    timeout.unref?.()
+    const promise = fetchIdlePowerActivityUncached(access, controller.signal, request)
+      .then(snapshot => {
+        lastPowerActivityEntry = { key: cacheKey, fetchedAt: Date.now(), snapshot }
+        return snapshot
+      })
+      .catch(error => {
+        if (lastPowerActivityEntry?.key === cacheKey) lastPowerActivityEntry = null
+        throw error
+      })
+      .finally(() => {
+        clearTimeout(timeout)
+        if (inFlightPowerActivity?.promise === promise) inFlightPowerActivity = null
+      })
+    inFlightPowerActivity = { key: cacheKey, promise }
+    return awaitWithAbort(promise, signal)
+  }
+
+  return fetchIdlePowerActivityUncached(access, signal, request)
 }
 
 type Options = {

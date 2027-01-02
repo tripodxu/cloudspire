@@ -8,6 +8,28 @@ import { IDLE_POWER_STRINGS } from './idlePowerStrings'
 import { sendDesktopNotification, type ElectronNotificationConstructor } from './notifications'
 
 const dictionaries = IDLE_POWER_STRINGS
+
+/**
+ * Fast-path startup snapshot when the user has not enabled any idle power action.
+ * Avoids spawning OS capability probes (e.g. Windows PowerShell + csc.exe) on
+ * every desktop launch until Settings -> Power opens or an action is configured.
+ * Returns null whenever an active idle action is configured so the full host
+ * service initializes immediately.
+ */
+export function readDeferredIdlePowerStartupState(
+  app: PowerPreferenceApp,
+): IdlePowerState | null {
+  const preferences = readIdlePowerPreferences(app)
+  if (preferences.settings.action !== 'none') return null
+  return {
+    settings: { ...preferences.settings },
+    capabilities: { lock: false, sleep: false, hibernate: false, shutdown: false },
+    lastAction: preferences.lastAction,
+    countdown: null,
+    notice: null,
+  }
+}
+
 export async function createIdlePowerHost(options: {
   app: PowerPreferenceApp
   blocker: Pick<PowerSaveBlocker, 'start' | 'stop'>

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { ELECTRON_EVENT_CHANNELS } from '../ipc/channels'
 import { parsePreviewAgentMessage, type PreviewAgentMessage } from '../ipc/previewMessage'
 import { normalizeZoomFactor } from './zoom'
@@ -81,6 +81,40 @@ function isHostPickerMessage(payload: unknown): payload is PreviewHostPickerMess
   return isPlainRecord(payload) &&
     payload.v === 1 &&
     (payload.type === 'enter-picker' || payload.type === 'exit-picker')
+}
+
+type PreviewScriptCacheEntry = {
+  resolvedPath: string
+  mtimeMs: number
+  size: number
+  content: string
+}
+
+let cachedPreviewScript: PreviewScriptCacheEntry | null = null
+
+export function readPreviewScriptCached(scriptPath: string): string {
+  const resolved = resolvePreviewScriptPath(scriptPath)
+  try {
+    const info = statSync(resolved)
+    if (
+      cachedPreviewScript &&
+      cachedPreviewScript.resolvedPath === resolved &&
+      cachedPreviewScript.mtimeMs === info.mtimeMs &&
+      cachedPreviewScript.size === info.size
+    ) {
+      return cachedPreviewScript.content
+    }
+    const content = readFileSync(resolved, 'utf8')
+    cachedPreviewScript = {
+      resolvedPath: resolved,
+      mtimeMs: info.mtimeMs,
+      size: info.size,
+      content,
+    }
+    return content
+  } catch {
+    return readFileSync(resolved, 'utf8')
+  }
 }
 
 export function normalizePreviewUrl(input: string): string {
@@ -258,7 +292,7 @@ export class ElectronPreviewService {
 
   private async injectPreviewAgent(view: PreviewViewLike): Promise<void> {
     if (view.webContents.isDestroyed?.()) return
-    const script = readFileSync(resolvePreviewScriptPath(this.previewScriptPath), 'utf8')
+    const script = readPreviewScriptCached(this.previewScriptPath)
     await view.webContents.executeJavaScript(script)
   }
 

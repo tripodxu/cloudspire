@@ -128,6 +128,7 @@ type TerminalSession = {
   owner: TerminalWebContentsLike
   onOwnerDestroyed: () => void
   onOwnerNavigated: TerminalNavigationListener
+  clearOutputCoalescer?: () => void
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -549,15 +550,36 @@ export function prepareNodePtyRuntime(sourceDir: string, cacheDir: string): stri
   return cacheDir
 }
 
-async function loadNodePtyFactory(sourceDir?: string, cacheDir?: string): Promise<TerminalPtyFactory> {
-  if (sourceDir && cacheDir) {
-    const moduleDir = prepareNodePtyRuntime(sourceDir, cacheDir)
-    const requireFromNodePty = createRequire(path.join(moduleDir, 'package.json'))
-    return requireFromNodePty(moduleDir) as TerminalPtyFactory
-  }
+const nodePtyFactoryCache = new Map<string, Promise<TerminalPtyFactory>>()
 
-  return import('node-pty') as Promise<TerminalPtyFactory>
+export function clearNodePtyFactoryCacheForTests(): void {
+  nodePtyFactoryCache.clear()
 }
+
+async function loadNodePtyFactory(sourceDir?: string, cacheDir?: string): Promise<TerminalPtyFactory> {
+  const cacheKey = `${sourceDir ?? ''}\0${cacheDir ?? ''}`
+  const existing = nodePtyFactoryCache.get(cacheKey)
+  if (existing) return existing
+
+  const pending = (async (): Promise<TerminalPtyFactory> => {
+    if (sourceDir && cacheDir) {
+      const moduleDir = prepareNodePtyRuntime(sourceDir, cacheDir)
+      const requireFromNodePty = createRequire(path.join(moduleDir, 'package.json'))
+      return requireFromNodePty(moduleDir) as TerminalPtyFactory
+    }
+
+    return import('node-pty') as Promise<TerminalPtyFactory>
+  })().catch(error => {
+    nodePtyFactoryCache.delete(cacheKey)
+    throw error
+  })
+
+  nodePtyFactoryCache.set(cacheKey, pending)
+  return pending
+}
+
+const PTY_DATA_COALESCE_MS = 6
+const PTY_DATA_COALESCE_MAX_BYTES = 32 * 1024
 
 async function resolvePtyFactory(
   factory: TerminalPtyFactory | (() => Promise<TerminalPtyFactory>) | undefined,
@@ -687,23 +709,95 @@ export class ElectronTerminalService {
 
       const activeSessionId = sessionId
       const activePty = pty
-      this.sessions.set(activeSessionId, {
-        pty: activePty,
-        owner: webContents,
-        onOwnerDestroyed,
-        onOwnerNavigated,
-      })
-
-      activePty.onData(data => {
+      let pendingData = ''
+      let coalesceTimer: ReturnType<typeof setTimeout> | null = null
+      let inCoalesceWindow = false
+      const clearCoalesceState = () => {
+        if (coalesceTimer !== null) {
+          clearTimeout(coalesceTimer)
+          coalesceTimer = null
+        }
+        inCoalesceWindow = false
+        pendingData = ''
+      }
+      const flushPendingOutput = () => {
+        if (!pendingData) return
+        const chunk = pendingData
+        pendingData = ''
         if (this.sessions.get(activeSessionId)?.pty !== activePty) return
         sendTerminalEvent(webContents, ELECTRON_EVENT_CHANNELS.terminalOutput, {
           ...correlation,
           session_id: activeSessionId,
-          data,
+          data: chunk,
         } satisfies TerminalOutputPayload)
+      }
+      const originalOnOwnerDestroyed = onOwnerDestroyed
+      const teardownWithOutputReset = () => {
+        clearCoalesceState()
+        originalOnOwnerDestroyed()
+      }
+      webContents.removeListener('destroyed', onOwnerDestroyed)
+      webContents.off('did-navigate', onOwnerNavigated)
+      const wrappedOnOwnerNavigated: TerminalNavigationListener = () => {
+        teardownWithOutputReset()
+      }
+      webContents.once('destroyed', teardownWithOutputReset)
+      webContents.on('did-navigate', wrappedOnOwnerNavigated)
+
+      this.sessions.set(activeSessionId, {
+        pty: activePty,
+        owner: webContents,
+        onOwnerDestroyed: teardownWithOutputReset,
+        onOwnerNavigated: wrappedOnOwnerNavigated,
+        clearOutputCoalescer: clearCoalesceState,
+      })
+
+      activePty.onData(data => {
+        if (this.sessions.get(activeSessionId)?.pty !== activePty) return
+        if (!inCoalesceWindow && !pendingData) {
+          // Leading-edge immediate delivery keeps interactive keystroke echo
+          // at 0 ms added latency while coalescing rapid stdout floods.
+          inCoalesceWindow = true
+          coalesceTimer = setTimeout(() => {
+            coalesceTimer = null
+            inCoalesceWindow = false
+            flushPendingOutput()
+          }, PTY_DATA_COALESCE_MS)
+          coalesceTimer.unref?.()
+          sendTerminalEvent(webContents, ELECTRON_EVENT_CHANNELS.terminalOutput, {
+            ...correlation,
+            session_id: activeSessionId,
+            data,
+          } satisfies TerminalOutputPayload)
+          return
+        }
+        pendingData += data
+        if (pendingData.length >= PTY_DATA_COALESCE_MAX_BYTES) {
+          if (coalesceTimer !== null) {
+            clearTimeout(coalesceTimer)
+            coalesceTimer = null
+          }
+          inCoalesceWindow = false
+          flushPendingOutput()
+          return
+        }
+        if (coalesceTimer === null) {
+          coalesceTimer = setTimeout(() => {
+            coalesceTimer = null
+            inCoalesceWindow = false
+            flushPendingOutput()
+          }, PTY_DATA_COALESCE_MS)
+          coalesceTimer.unref?.()
+        }
       })
 
       activePty.onExit(({ exitCode, signal }) => {
+        if (coalesceTimer !== null) {
+          clearTimeout(coalesceTimer)
+          coalesceTimer = null
+        }
+        inCoalesceWindow = false
+        flushPendingOutput()
         const active = this.removeSession(activeSessionId, activePty)
         if (!active) return
         sendTerminalEvent(webContents, ELECTRON_EVENT_CHANNELS.terminalExit, {
@@ -781,6 +875,7 @@ export class ElectronTerminalService {
   private removeSession(sessionId: number, expectedPty: TerminalPtyProcess): TerminalSession | null {
     const session = this.sessions.get(sessionId)
     if (!session || session.pty !== expectedPty) return null
+    session.clearOutputCoalescer?.()
     this.sessions.delete(sessionId)
     this.detachOwnerListener(session)
     return session

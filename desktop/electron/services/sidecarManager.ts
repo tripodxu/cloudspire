@@ -10,6 +10,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  promises as fsPromises,
   readFileSync,
   readSync,
   realpathSync,
@@ -36,6 +37,7 @@ export const HOST_DIAGNOSTICS_BYTE_LIMIT = 256 * 1024
 export const ELECTRON_DIAGNOSTICS_FILE_ENV = 'CLOUDSPIRE_ELECTRON_DIAGNOSTICS_FILE'
 export const RIPGREP_PATH_ENV = 'CLOUDSPIRE_RIPGREP_PATH'
 const HOST_DIAGNOSTICS_LINE_BYTE_LIMIT = 4096
+const HOST_DIAGNOSTICS_FLUSH_DELAY_MS = 500
 // Shared with the Tauri shell (src-tauri/src/lib.rs) so both desktop builds
 // reuse the same sticky port across restarts (issue #767).
 export const SERVER_STATE_FILE = 'desktop-server-state.json'
@@ -171,6 +173,20 @@ function canBindPort(bindHost: string, port: number): Promise<boolean> {
   })
 }
 
+export async function canBindPreferredServerPorts(
+  bindHost = SERVER_BIND_HOST,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  const preferred = preferredServerPorts(env)
+  for (const port of preferred) {
+    if (!Number.isInteger(port) || port <= 0 || port > 65535 || !isBrowserSafePort(port)) {
+      continue
+    }
+    return await canBindPort(bindHost, port)
+  }
+  return true
+}
+
 /**
  * Try the preferred ports in order (h5Access.fixedPort first, then the port
  * used by the previous run) and fall back to an OS-assigned random port when
@@ -198,199 +214,133 @@ export async function reserveServerPort(
 export type OrphanSidecarCleanupDeps = {
   platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
-  spawnSyncFn?: typeof spawnSync
-  /** Test seam: return candidate PIDs instead of querying the OS. */
-  listPids?: (desktopRoot: string) => number[]
+  /** Read again after each OS query, as the server and adapters can restart. */
+  getActivePids?: () => readonly number[]
+  /** Only quit may reap our own children after stopAllAndWait. */
+  includeOwnChildren?: boolean
+  run?: typeof runCleanupCommand
 }
 
-const ORPHAN_SIDECAR_QUERY_TIMEOUT_MS = 5_000
-const ORPHAN_SIDECAR_KILL_TIMEOUT_MS = 5_000
 export const ORPHAN_SIDECAR_EXE_ENV = 'CLOUDSPIRE_ORPHAN_SIDECAR_EXE'
 
-function windowsPowerShellExecutable(env: NodeJS.ProcessEnv): string {
-  const systemRoot = getWindowsEnv(env, 'SystemRoot') ?? getWindowsEnv(env, 'windir') ?? 'C:\\Windows'
-  return path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-}
-
-function windowsTasklistExecutable(env: NodeJS.ProcessEnv): string {
-  const systemRoot = getWindowsEnv(env, 'SystemRoot') ?? getWindowsEnv(env, 'windir') ?? 'C:\\Windows'
-  return path.win32.join(systemRoot, 'System32', 'tasklist.exe')
-}
-
-/**
- * Fast native Win32 check to avoid paying ~500-1500ms of PowerShell CLR/WMI
- * cold startup when no process with the sidecar image name is running at all.
- * Returns `false` only when tasklist confirms zero matching image names; any
- * error or ambiguity returns `true` so the full PowerShell path/parent check
- * runs safely.
- */
-export function hasRunningWindowsImageAsync(
-  imageName: string,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
-  return new Promise(resolve => {
-    try {
-      execFile(
-        windowsTasklistExecutable(env),
-        ['/FI', `IMAGENAME eq ${imageName}`, '/NH', '/FO', 'CSV'],
-        {
-          encoding: 'utf8',
-          windowsHide: true,
-          timeout: 2_000,
-          env,
-        },
-        (error, stdout) => {
-          if (error || typeof stdout !== 'string') {
-            resolve(true)
-            return
-          }
-          resolve(stdout.toLowerCase().includes(`"${imageName.toLowerCase()}"`))
-        },
-      )
-    } catch {
-      resolve(true)
-    }
+function runCleanupCommand(
+  file: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeout: number,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout, env }, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(stdout)
+    })
   })
 }
 
+function hasUnownedWindowsImage(output: string, imageName: string, active: ReadonlySet<number>): boolean {
+  // tasklist /FO CSV starts with the image name and PID. If the row cannot
+  // be parsed, let the full path and parent check below decide.
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.toLowerCase().includes(imageName.toLowerCase())) continue
+    const match = /^"[^"]+","(\d+)",/.exec(line)
+    if (!match || !active.has(Number(match[1]))) return true
+  }
+  return false
+}
+
+// PowerShell treats smart quotes as delimiters. Pass the path and the candidate
+// data through the environment, never through the script text.
+const queryOrphansScript = `
+$ErrorActionPreference = 'Stop'
+$target = $env:CLOUDSPIRE_ORPHAN_SIDECAR_EXE
+$procs = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,ExecutablePath,CreationDate
+$alive = @{}
+foreach ($p in $procs) { $alive[[int]$p.ProcessId] = $true }
+foreach ($p in $procs) {
+  if ($p.ExecutablePath -ine $target -or !$p.CreationDate) { continue }
+  $parent = [int]$p.ParentProcessId
+  if ($parent -eq ${process.pid}) {
+    if ($env:CLOUDSPIRE_REAP_OWN_CHILDREN -ne '1') { continue }
+  } elseif ($alive.ContainsKey($parent)) { continue }
+  "$($p.ProcessId):$($parent):$($p.CreationDate.Ticks)"
+}
+`
+
+// Hold a process handle while verifying the snapshot and running taskkill /T.
+// This prevents the PID from being reused for a different process mid-kill.
+const reapOrphansScript = `
+$ErrorActionPreference = 'Stop'
+foreach ($candidate in (ConvertFrom-Json $env:CLOUDSPIRE_ORPHAN_CANDIDATES)) {
+  $proc = $null
+  try {
+    $proc = [System.Diagnostics.Process]::GetProcessById($candidate.pid)
+    $null = $proc.Handle
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId = $($candidate.pid)"
+    if (!$p -or $p.ExecutablePath -ine $env:CLOUDSPIRE_ORPHAN_SIDECAR_EXE) { continue }
+    if ($p.CreationDate.Ticks -ne [long]$candidate.created -or $p.ParentProcessId -ne $candidate.parent) { continue }
+    if ($p.ParentProcessId -ne ${process.pid} -and (Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ParentProcessId)")) { continue }
+    & $env:CLOUDSPIRE_ORPHAN_TASKKILL /F /T /PID $p.ProcessId > $null
+    if ($LASTEXITCODE -eq 0) { $p.ProcessId }
+  } catch {
+    # A process can exit at any point during the sweep.
+  } finally {
+    if ($proc) { $proc.Dispose() }
+  }
+}
+`
+
+/** Reclaim this installation's stale server and gateway ports without blocking Electron. */
 export async function killOrphanSidecarsAsync(
   desktopRoot: string,
-  deps: OrphanSidecarCleanupDeps & { exclude?: readonly number[] } = {},
+  deps: OrphanSidecarCleanupDeps = {},
 ): Promise<number> {
-  const platform = deps.platform ?? process.platform
-  if (platform !== 'win32') return 0
-  if (!deps.listPids && !deps.spawnSyncFn) {
-    const executable = resolveSidecarExecutable(desktopRoot)
-    const running = await hasRunningWindowsImageAsync(
-      path.win32.basename(executable),
-      deps.env ?? process.env,
-    )
-    if (!running) return 0
-  }
-  return killOrphanSidecars(desktopRoot, deps)
-}
-
-export function hasRunningWindowsImage(
-  imageName: string,
-  env: NodeJS.ProcessEnv = process.env,
-  spawnSyncFn: typeof spawnSync = spawnSync,
-): boolean {
-  try {
-    const result = spawnSyncFn(
-      windowsTasklistExecutable(env),
-      ['/FI', `IMAGENAME eq ${imageName}`, '/NH', '/FO', 'CSV'],
-      {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 2_000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        env,
-      },
-    )
-    if (result.error || result.status !== 0 || typeof result.stdout !== 'string') return true
-    return result.stdout.toLowerCase().includes(`"${imageName.toLowerCase()}"`)
-  } catch {
-    return true
-  }
-}
-
-/**
- * PIDs of sidecars launched from this installation (the server sidecar and its
- * adapter children) whose parent process is gone, excluding the current
- * process and `exclude`.
- *
- * A sidecar orphaned by an abnormal exit keeps the fixed server port and the
- * public-access gateway port bound, so the next launch silently falls back to
- * a random port. These are our own binaries — matched by executable path — so
- * sweeping them cannot touch another application's process.
- *
- * A sidecar whose parent is still alive belongs to a running instance (for
- * example a second window launched with a different --user-data-dir, or this
- * instance's own server during shutdown) and is left alone; only sidecars
- * parented by the current process are included, so the quit sweep can still
- * reap a child that stopAllAndWait failed to stop.
- */
-export function listOrphanSidecarPids(
-  desktopRoot: string,
-  deps: OrphanSidecarCleanupDeps & { exclude?: readonly number[] } = {},
-): number[] {
-  const exclude = new Set([process.pid, ...(deps.exclude ?? [])])
-  const filter = (pids: readonly number[]) => [...new Set(pids)]
-    .filter(pid => Number.isSafeInteger(pid) && pid > 0 && !exclude.has(pid))
-  if (deps.listPids) return filter(deps.listPids(desktopRoot))
-  const platform = deps.platform ?? process.platform
-  if (platform !== 'win32') return []
+  if ((deps.platform ?? process.platform) !== 'win32') return 0
+  const env = deps.env ?? process.env
+  const run = deps.run ?? runCleanupCommand
+  const active = () => new Set([process.pid, ...(deps.getActivePids?.() ?? [])])
   const executable = resolveSidecarExecutable(desktopRoot)
-  if (!deps.spawnSyncFn && !hasRunningWindowsImage(path.win32.basename(executable), deps.env ?? process.env)) {
-    return []
+  const imageName = path.win32.basename(executable)
+  const systemRoot = getWindowsEnv(env, 'SystemRoot') ?? getWindowsEnv(env, 'windir') ?? 'C:\\Windows'
+  const system32 = path.win32.join(systemRoot, 'System32')
+  const powerShell = path.win32.join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const psArgs = ['-NoProfile', '-NonInteractive', '-Command']
+  const psEnv = {
+    ...env,
+    [ORPHAN_SIDECAR_EXE_ENV]: executable,
+    CLOUDSPIRE_REAP_OWN_CHILDREN: deps.includeOwnChildren ? '1' : '0',
   }
-  // The path travels through the environment instead of the script text:
-  // PowerShell also treats U+2018/U+2019 as quote characters, so escaping only
-  // ASCII single quotes could let a path with a smart quote break out.
-  const script = [
-    '$target = $env:' + ORPHAN_SIDECAR_EXE_ENV,
-    `$self = ${process.pid}`,
-    '$procs = Get-CimInstance Win32_Process',
-    '$alive = @{}; foreach ($p in $procs) { $alive[[int]$p.ProcessId] = $true }',
-    '$procs | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $target -and (-not $alive.ContainsKey([int]$_.ParentProcessId) -or [int]$_.ParentProcessId -eq $self) } | ForEach-Object { $_.ProcessId }',
-  ].join('; ')
   try {
-    const result = (deps.spawnSyncFn ?? spawnSync)(
-      windowsPowerShellExecutable(deps.env ?? process.env),
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: ORPHAN_SIDECAR_QUERY_TIMEOUT_MS,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...(deps.env ?? process.env), [ORPHAN_SIDECAR_EXE_ENV]: executable },
-      },
-    )
-    if (result.error || typeof result.stdout !== 'string') return []
-    return filter(result.stdout
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(line => /^\d+$/.test(line))
-      .map(line => Number.parseInt(line, 10)))
-  } catch {
-    return []
-  }
-}
+    const tasks = await run(
+      path.win32.join(system32, 'tasklist.exe'),
+      ['/FI', 'IMAGENAME eq ' + imageName, '/NH', '/FO', 'CSV'],
+      env,
+      2_000,
+    ).catch(() => null)
+    if (tasks !== null && !hasUnownedWindowsImage(tasks, imageName, active())) return 0
 
-/**
- * Best-effort sweep of sidecars left behind by a previous run. Called before
- * the server starts and after shutdown, so an orphan never keeps the fixed
- * server port or the public-access gateway port bound across restarts.
- * Never throws; returns how many processes were terminated.
- */
-export function killOrphanSidecars(
-  desktopRoot: string,
-  deps: OrphanSidecarCleanupDeps & { exclude?: readonly number[] } = {},
-): number {
-  const platform = deps.platform ?? process.platform
-  if (platform !== 'win32') return 0
-  let pids: number[]
-  try {
-    pids = listOrphanSidecarPids(desktopRoot, deps)
+    const output = await run(powerShell, [...psArgs, queryOrphansScript], psEnv, 5_000)
+    const protectedPids = active()
+    const candidates = new Map<number, { pid: number; parent: number; created: string }>()
+    for (const line of output.split(/\r?\n/)) {
+      const match = /^(\d+):(\d+):(\d+)$/.exec(line.trim())
+      if (!match) continue
+      const pid = Number(match[1])
+      const parent = Number(match[2])
+      if (!Number.isSafeInteger(pid) || pid <= 0 || protectedPids.has(pid)) continue
+      if (!Number.isSafeInteger(parent) || (parent === process.pid && !deps.includeOwnChildren)) continue
+      candidates.set(pid, { pid, parent, created: match[3]! })
+    }
+    if (!candidates.size) return 0
+    const killed = await run(powerShell, [...psArgs, reapOrphansScript], {
+      ...psEnv,
+      CLOUDSPIRE_ORPHAN_CANDIDATES: JSON.stringify([...candidates.values()]),
+      CLOUDSPIRE_ORPHAN_TASKKILL: path.win32.join(system32, 'taskkill.exe'),
+    }, 5_000)
+    const confirmed = new Set(killed.split(/\r?\n/).map(Number))
+    return [...candidates.keys()].filter(pid => confirmed.has(pid)).length
   } catch {
     return 0
   }
-  if (pids.length === 0) return 0
-  const spawnSyncFn = deps.spawnSyncFn ?? spawnSync
-  let killed = 0
-  for (const pid of pids) {
-    try {
-      const result = spawnSyncFn(
-        resolveWindowsTaskkillExecutable(deps.env ?? process.env),
-        ['/F', '/T', '/PID', String(pid)],
-        { stdio: 'ignore', windowsHide: true, timeout: ORPHAN_SIDECAR_KILL_TIMEOUT_MS },
-      )
-      if (!result.error && result.status === 0) killed += 1
-    } catch {
-      // The process already exited (or taskkill raced it): nothing to do.
-    }
-  }
-  return killed
 }
 
 export function claudeConfigDir(
@@ -570,33 +520,25 @@ export function pushStartupLog(logs: string[], line: string) {
   logs.push(trimmed)
 }
 
-export function appendHostDiagnostic(
-  filePath: string | undefined,
-  line: string,
-  { homeDir = os.homedir() }: { homeDir?: string } = {},
-): void {
-  if (areStorageWritesFrozen() || !filePath) return
+function boundHostDiagnosticLines(lines: readonly string[]): string[] {
+  const boundedLines: string[] = []
+  let retainedBytes = 0
+  for (const entry of lines.slice(-HOST_DIAGNOSTICS_LINE_LIMIT).reverse()) {
+    const entryBytes = Buffer.byteLength(entry, 'utf-8') + 1
+    if (retainedBytes + entryBytes > HOST_DIAGNOSTICS_BYTE_LIMIT) break
+    boundedLines.unshift(entry)
+    retainedBytes += entryBytes
+  }
+  return boundedLines
+}
+
+function writeHostDiagnosticLinesSync(filePath: string, boundedLines: readonly string[]): void {
   const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
   let tempDescriptor: number | undefined
   try {
-    const sanitized = sanitizeHostDiagnostic(line, homeDir)
-    if (!sanitized) return
     const diagnosticsDir = path.dirname(filePath)
     ensurePrivateHostDiagnosticsDirectory(diagnosticsDir)
     assertRegularHostDiagnosticsFileOrMissing(filePath)
-    const existing = readHostDiagnosticsTail(filePath)
-    const lines = existing.trimEnd()
-      ? existing.trimEnd().split('\n').map(entry => sanitizeHostDiagnostic(entry, homeDir)).filter(Boolean)
-      : []
-    lines.push(sanitized)
-    const boundedLines: string[] = []
-    let retainedBytes = 0
-    for (const entry of lines.slice(-HOST_DIAGNOSTICS_LINE_LIMIT).reverse()) {
-      const entryBytes = Buffer.byteLength(entry, 'utf-8') + 1
-      if (retainedBytes + entryBytes > HOST_DIAGNOSTICS_BYTE_LIMIT) break
-      boundedLines.unshift(entry)
-      retainedBytes += entryBytes
-    }
     const noFollow = process.platform === 'win32' ? 0 : fsConstants.O_NOFOLLOW
     tempDescriptor = openSync(
       tempPath,
@@ -626,6 +568,322 @@ export function appendHostDiagnostic(
     } catch {
       // Best-effort cleanup must not mask the original diagnostics failure.
     }
+    console.error('[desktop] failed to persist Electron host diagnostics')
+  }
+}
+
+async function ensurePrivateHostDiagnosticsDirectoryAsync(directory: string): Promise<void> {
+  const parent = path.dirname(directory)
+  const rootBoundary = path.basename(directory) === 'diagnostics' &&
+      path.basename(parent) === 'cloudspire'
+    ? path.dirname(parent)
+    : parent
+  await fsPromises.mkdir(rootBoundary, { recursive: true, mode: 0o700 })
+  const boundaryStats = await fsPromises.lstat(rootBoundary)
+  if (
+    (!boundaryStats.isDirectory() && !boundaryStats.isSymbolicLink()) ||
+    (boundaryStats.isSymbolicLink() && !(await fsPromises.stat(rootBoundary)).isDirectory())
+  ) {
+    throw new Error(`Refusing non-directory Electron diagnostics root: ${rootBoundary}`)
+  }
+  const rootRealPath = await fsPromises.realpath(rootBoundary)
+  const relative = path.relative(rootBoundary, directory)
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`Refusing Electron diagnostics directory outside its managed root: ${directory}`)
+  }
+
+  let current = rootBoundary
+  for (const segment of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, segment)
+    let stats
+    try {
+      stats = await fsPromises.lstat(current)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      try {
+        await fsPromises.mkdir(current, { mode: 0o700 })
+      } catch (mkdirError) {
+        if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirError
+      }
+      stats = await fsPromises.lstat(current)
+    }
+    if (stats.isSymbolicLink()) {
+      throw new Error(`Refusing symbolic link for Electron diagnostics directory: ${current}`)
+    }
+    if (!stats.isDirectory()) {
+      throw new Error(`Refusing non-directory Electron diagnostics path: ${current}`)
+    }
+    const currentRealPath = await fsPromises.realpath(current)
+    const realRelative = path.relative(rootRealPath, currentRealPath)
+    if (
+      realRelative === '..' ||
+      realRelative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(realRelative)
+    ) {
+      throw new Error(`Refusing Electron diagnostics directory outside its managed root: ${current}`)
+    }
+  }
+
+  const finalStats = await fsPromises.lstat(directory)
+  if (finalStats.isSymbolicLink() || !finalStats.isDirectory()) {
+    throw new Error(`Refusing unsafe Electron diagnostics directory: ${directory}`)
+  }
+  if (process.platform !== 'win32') {
+    const handle = await fsPromises.open(
+      directory,
+      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+    )
+    try {
+      if (!(await handle.stat()).isDirectory()) {
+        throw new Error(`Refusing non-directory Electron diagnostics path: ${directory}`)
+      }
+      await handle.chmod(0o700)
+    } finally {
+      await handle.close()
+    }
+  }
+}
+
+async function assertRegularHostDiagnosticsFileOrMissingAsync(filePath: string): Promise<void> {
+  try {
+    const stats = await fsPromises.lstat(filePath)
+    if (stats.isSymbolicLink()) {
+      throw new Error(`Refusing symbolic link for Electron diagnostics file: ${filePath}`)
+    }
+    if (!stats.isFile()) {
+      throw new Error(`Refusing non-regular Electron diagnostics file: ${filePath}`)
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+}
+
+async function readHostDiagnosticsTailAsync(filePath: string): Promise<string> {
+  let handle: Awaited<ReturnType<typeof fsPromises.open>> | undefined
+  try {
+    const noFollow = process.platform === 'win32' ? 0 : fsConstants.O_NOFOLLOW
+    handle = await fsPromises.open(filePath, fsConstants.O_RDONLY | noFollow)
+    const size = (await handle.stat()).size
+    const length = Math.min(size, HOST_DIAGNOSTICS_BYTE_LIMIT)
+    const buffer = Buffer.alloc(length)
+    const { bytesRead } = await handle.read(buffer, 0, length, size - length)
+    const tail = buffer.subarray(0, bytesRead).toString('utf-8')
+    if (size <= length) return tail
+    const firstNewline = tail.indexOf('\n')
+    return firstNewline >= 0 ? tail.slice(firstNewline + 1) : ''
+  } catch {
+    return ''
+  } finally {
+    await handle?.close().catch(() => undefined)
+  }
+}
+
+type BufferedHostDiagnosticState = {
+  lines: string[]
+  homeDir: string
+  seededFromDisk: boolean
+  dirty: boolean
+  timer: ReturnType<typeof setTimeout> | null
+  flushing: Promise<void> | null
+}
+
+const bufferedHostDiagnostics = new Map<string, BufferedHostDiagnosticState>()
+
+async function flushBufferedHostDiagnosticsFile(
+  filePath: string,
+  state: BufferedHostDiagnosticState,
+): Promise<void> {
+  if (areStorageWritesFrozen()) {
+    state.dirty = false
+    return
+  }
+  while (state.dirty) {
+    state.dirty = false
+    const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+    let handle: Awaited<ReturnType<typeof fsPromises.open>> | undefined
+    try {
+      const diagnosticsDir = path.dirname(filePath)
+      await ensurePrivateHostDiagnosticsDirectoryAsync(diagnosticsDir)
+      await assertRegularHostDiagnosticsFileOrMissingAsync(filePath)
+      if (!state.seededFromDisk) {
+        const existing = await readHostDiagnosticsTailAsync(filePath)
+        state.seededFromDisk = true
+        if (existing.trimEnd()) {
+          const prior = existing
+            .trimEnd()
+            .split('\n')
+            .map(entry => sanitizeHostDiagnostic(entry, state.homeDir))
+            .filter(Boolean)
+          state.lines = boundHostDiagnosticLines([...prior, ...state.lines])
+        }
+      }
+      const snapshot = boundHostDiagnosticLines(state.lines)
+      state.lines = snapshot
+      if (snapshot.length === 0) continue
+
+      const noFollow = process.platform === 'win32' ? 0 : fsConstants.O_NOFOLLOW
+      handle = await fsPromises.open(
+        tempPath,
+        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | noFollow,
+        0o600,
+      )
+      if (!(await handle.stat()).isFile()) {
+        throw new Error(`Refusing non-regular Electron diagnostics file: ${tempPath}`)
+      }
+      if (process.platform !== 'win32') await handle.chmod(0o600)
+      await handle.writeFile(`${snapshot.join('\n')}\n`, 'utf-8')
+      await handle.close()
+      handle = undefined
+      await ensurePrivateHostDiagnosticsDirectoryAsync(diagnosticsDir)
+      await assertRegularHostDiagnosticsFileOrMissingAsync(filePath)
+      await fsPromises.rename(tempPath, filePath)
+    } catch {
+      if (handle !== undefined) {
+        await handle.close().catch(() => undefined)
+      }
+      await fsPromises.rm(tempPath, { force: true }).catch(() => undefined)
+      console.error('[desktop] failed to persist Electron host diagnostics')
+      break
+    }
+  }
+}
+
+/**
+ * Buffered async host diagnostics writer for high-frequency sidecar/renderer
+ * logs. Batches bursts in an in-memory ring and flushes asynchronously to avoid
+ * blocking Electron's main thread with 12 synchronous syscalls per log line.
+ */
+export function appendHostDiagnosticBuffered(
+  filePath: string | undefined,
+  line: string,
+  { homeDir = os.homedir(), flushDelayMs = HOST_DIAGNOSTICS_FLUSH_DELAY_MS }: { homeDir?: string; flushDelayMs?: number } = {},
+): void {
+  if (areStorageWritesFrozen() || !filePath) return
+  const sanitized = sanitizeHostDiagnostic(line, homeDir)
+  if (!sanitized) return
+
+  let state = bufferedHostDiagnostics.get(filePath)
+  if (!state) {
+    state = {
+      lines: [],
+      homeDir,
+      seededFromDisk: false,
+      dirty: false,
+      timer: null,
+      flushing: null,
+    }
+    bufferedHostDiagnostics.set(filePath, state)
+  } else {
+    state.homeDir = homeDir
+  }
+  state.lines.push(sanitized)
+  if (state.lines.length > HOST_DIAGNOSTICS_LINE_LIMIT * 2) {
+    state.lines = boundHostDiagnosticLines(state.lines)
+  }
+  state.dirty = true
+
+  if (!state.timer && !state.flushing) {
+    state.timer = setTimeout(() => {
+      state.timer = null
+      const pending = flushBufferedHostDiagnosticsFile(filePath, state).finally(() => {
+        if (state.flushing === pending) state.flushing = null
+        if (state.dirty && !state.timer) {
+          state.timer = setTimeout(() => {
+            state.timer = null
+            void flushHostDiagnosticsAsync(filePath)
+          }, flushDelayMs)
+          state.timer.unref?.()
+        }
+      })
+      state.flushing = pending
+    }, flushDelayMs)
+    state.timer.unref?.()
+  }
+}
+
+export async function flushHostDiagnosticsAsync(filePath?: string): Promise<void> {
+  const targets = filePath
+    ? (bufferedHostDiagnostics.has(filePath) ? [[filePath, bufferedHostDiagnostics.get(filePath)!] as const] : [])
+    : [...bufferedHostDiagnostics.entries()]
+  await Promise.all(targets.map(async ([targetPath, state]) => {
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+    if (state.flushing) await state.flushing
+    if (!state.dirty) return
+    const pending = flushBufferedHostDiagnosticsFile(targetPath, state).finally(() => {
+      if (state.flushing === pending) state.flushing = null
+    })
+    state.flushing = pending
+    await pending
+  }))
+}
+
+export function flushHostDiagnosticsSync(filePath?: string): void {
+  if (areStorageWritesFrozen()) return
+  const targets = filePath
+    ? (bufferedHostDiagnostics.has(filePath) ? [[filePath, bufferedHostDiagnostics.get(filePath)!] as const] : [])
+    : [...bufferedHostDiagnostics.entries()]
+  for (const [targetPath, state] of targets) {
+    if (state.timer) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+    if (!state.dirty) continue
+    state.dirty = false
+    try {
+      if (!state.seededFromDisk) {
+        const existing = readHostDiagnosticsTail(targetPath)
+        state.seededFromDisk = true
+        if (existing.trimEnd()) {
+          const prior = existing
+            .trimEnd()
+            .split('\n')
+            .map(entry => sanitizeHostDiagnostic(entry, state.homeDir))
+            .filter(Boolean)
+          state.lines = boundHostDiagnosticLines([...prior, ...state.lines])
+        }
+      }
+      const bounded = boundHostDiagnosticLines(state.lines)
+      state.lines = bounded
+      if (bounded.length > 0) writeHostDiagnosticLinesSync(targetPath, bounded)
+    } catch {
+      console.error('[desktop] failed to persist Electron host diagnostics')
+    }
+  }
+}
+
+export function appendHostDiagnostic(
+  filePath: string | undefined,
+  line: string,
+  { homeDir = os.homedir() }: { homeDir?: string } = {},
+): void {
+  if (areStorageWritesFrozen() || !filePath) return
+  try {
+    const sanitized = sanitizeHostDiagnostic(line, homeDir)
+    if (!sanitized) return
+    const pendingState = bufferedHostDiagnostics.get(filePath)
+    if (pendingState?.timer) {
+      clearTimeout(pendingState.timer)
+      pendingState.timer = null
+    }
+    const existing = readHostDiagnosticsTail(filePath)
+    const lines = existing.trimEnd()
+      ? existing.trimEnd().split('\n').map(entry => sanitizeHostDiagnostic(entry, homeDir)).filter(Boolean)
+      : []
+    if (pendingState?.dirty && pendingState.lines.length > 0) {
+      lines.push(...pendingState.lines)
+      pendingState.dirty = false
+    }
+    lines.push(sanitized)
+    const boundedLines = boundHostDiagnosticLines(lines)
+    if (pendingState) {
+      pendingState.lines = [...boundedLines]
+      pendingState.seededFromDisk = true
+    }
+    writeHostDiagnosticLinesSync(filePath, boundedLines)
+  } catch {
     console.error('[desktop] failed to persist Electron host diagnostics')
   }
 }

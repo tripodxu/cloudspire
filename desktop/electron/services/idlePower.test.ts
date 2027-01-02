@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { IdlePowerService, readIdlePowerActivity } from './idlePower'
+import { clearPowerActivityCacheForTests, IdlePowerService, readIdlePowerActivity } from './idlePower'
+import { readPreventSleepActivity } from './preventSleep'
 import { DEFAULT_IDLE_POWER_SETTINGS } from '../../src/lib/idlePower'
 
 // Both Bun's native lane and Vitest run these tests. Flush promises between
@@ -211,5 +212,34 @@ describe('power activity transport', () => {
     }
     request.mockResolvedValue(new Response('', { status: 503 }))
     await expect(readIdlePowerActivity(access, signal, request as typeof fetch)).rejects.toThrow()
+  })
+
+  it('reuses recent power activity snapshots across idlePower and preventSleep pollers', async () => {
+    clearPowerActivityCacheForTests()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        epoch: 'shared',
+        revision: 4,
+        busy: true,
+        completionSequence: 2,
+        scheduledCompletionSequence: 1,
+      }),
+    )
+    try {
+      const access = { serverUrl: 'http://127.0.0.1:4321', token: 'shared-token' }
+      const signal = AbortSignal.timeout(1000)
+
+      const snapshot = await readIdlePowerActivity(access, signal)
+      expect(snapshot.busy).toBe(true)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+      // PreventSleep reuses the fresh snapshot without issuing a duplicate HTTP poll.
+      const busy = await readPreventSleepActivity(access, signal)
+      expect(busy).toBe(true)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      clearPowerActivityCacheForTests()
+      fetchSpy.mockRestore()
+    }
   })
 })

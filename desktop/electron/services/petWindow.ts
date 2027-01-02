@@ -419,6 +419,7 @@ export function petWindowOptions(
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
     },
   }
 }

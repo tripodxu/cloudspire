@@ -5,6 +5,8 @@ import { readIdlePowerActivity } from './idlePower'
 const POLL_INTERVAL_MS = 2_000
 const REQUEST_TIMEOUT_MS = 5_000
 
+const SHARED_ACTIVITY_MAX_AGE_MS = 1_500
+
 /** One local snapshot includes turns, background work and remote/scheduled sessions. */
 export async function readPreventSleepActivity(
   access: PreviewLocalAccess | null,
@@ -12,7 +14,7 @@ export async function readPreventSleepActivity(
   request: typeof fetch = fetch,
 ): Promise<boolean> {
   if (!access) return false
-  return (await readIdlePowerActivity(access, signal, request)).busy
+  return (await readIdlePowerActivity(access, signal, request, { maxAgeMs: SHARED_ACTIVITY_MAX_AGE_MS })).busy
 }
 
 type PreventSleepOptions = {

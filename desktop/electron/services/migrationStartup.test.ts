@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 // No Electron process, user configuration, providers or credentials are loaded.
 function startupFixture(
   failure?: 'recover' | 'validate' | 'rollback' | 'shutdown',
-  options: { restore?: Promise<void>, createWindow?: Promise<void>, tray?: boolean } = {},
+  options: { restore?: Promise<void>, createWindow?: Promise<void>, tray?: boolean, portFree?: boolean } = {},
 ) {
   const desktopDir = path.basename(process.cwd()) === 'desktop' ? process.cwd() : path.join(process.cwd(), 'desktop')
   const source = readFileSync(path.join(desktopDir, 'electron/main.ts'), 'utf8')
@@ -24,6 +24,7 @@ function startupFixture(
     async failValidation() { step('rollback'); if (failure === 'rollback') throw new Error('Original directory is unavailable') },
   }
   const runtime = {
+    getOwnedProcessIds: vi.fn(() => [41]),
     async startServer() { step('start'); expect(env.CLOUDSPIRE_MIGRATION_VALIDATION === '1' || calls.includes('rollback')).toBe(true) },
     async validateMigrationStartup() { step('validate'); if (failure && failure !== 'recover') throw new Error('Invalid copied configuration') },
     async activateAfterMigrationValidation() { step('activate'); expect(calls).toContain('complete') },
@@ -42,7 +43,9 @@ function startupFixture(
     p2pTerminator: { refresh: vi.fn(async () => {}) },
     screen: { on: vi.fn() }, mainWindow: null, workspaceBrowserService: null,
     getServerRuntime: () => runtime, serverRuntime: runtime as typeof runtime | null,
-    killOrphanSidecarsAsync: vi.fn(async () => {
+    canBindPreferredServerPorts: vi.fn(async () => options.portFree ?? false),
+    setTimeout: vi.fn((_callback: () => void, _delay: number) => ({ unref: vi.fn() })),
+    killOrphanSidecarsAsync: vi.fn(async (_root: string, _deps?: { getActivePids?: () => readonly number[] }) => {
       await Promise.resolve()
       step('swept')
       return 0
@@ -61,13 +64,35 @@ function startupFixture(
 }
 
 describe('migration startup admission boundary', () => {
+  it('defers cleanup on a free port and reads current server and adapter ownership during the sweep', async () => {
+    const f = startupFixture(undefined, { portFree: true })
+    await f.startup
+    expect(f.calls).toContain('activate')
+    expect(f.context.killOrphanSidecarsAsync).not.toHaveBeenCalled()
+    const [sweep, delay] = f.context.setTimeout.mock.calls[0]!
+    expect(delay).toBe(5_000)
+    sweep()
+    const deps = f.context.killOrphanSidecarsAsync.mock.calls[0]![1]
+    expect(deps?.getActivePids?.()).toEqual([41])
+    f.context.getServerRuntime().getOwnedProcessIds.mockReturnValue([42, 43])
+    expect(deps?.getActivePids?.()).toEqual([42, 43])
+  })
+
+  it('skips the deferred cleanup once shutdown has started', async () => {
+    const f = startupFixture(undefined, { portFree: true })
+    await f.startup
+    f.context.isQuitting = true
+    f.context.setTimeout.mock.calls[0]![0]()
+    expect(f.context.killOrphanSidecarsAsync).not.toHaveBeenCalled()
+  })
+
   it('persists validation before admitting tasks or restoring public access', async () => {
     const f = startupFixture()
     await f.startup
     expect(f.calls).toEqual(['clearEnv', 'recover', 'applyRoot', 'swept', 'start', 'validate', 'complete', 'activate', 'window', 'publicAccess'])
     expect(f.env.CLOUDSPIRE_MIGRATION_VALIDATION).toBeUndefined()
     expect(f.context.setStorageWritesFrozen).not.toHaveBeenCalled()
-    expect(f.context.killOrphanSidecarsAsync).toHaveBeenCalledExactlyOnceWith('/fixture/desktop')
+    expect(f.context.killOrphanSidecarsAsync).toHaveBeenCalledExactlyOnceWith('/fixture/desktop', { getActivePids: expect.any(Function) })
   })
 
   it('stops the validating runtime before rolling back and restarting the old root', async () => {

@@ -45,7 +45,7 @@ import { OAuthLocalRelayManager } from './services/oauthLocalRelay'
 import { DataMigration } from './services/dataMigration'
 import { areStorageWritesFrozen, setStorageWritesFrozen } from './services/storageMaintenance'
 import { resolveRelocatedAttachmentPath } from '../../src/utils/storageRelocations'
-import { appendHostDiagnostic, electronHostDiagnosticsFile, killOrphanSidecars, killOrphanSidecarsAsync, sanitizeHostDiagnostic } from './services/sidecarManager'
+import { appendHostDiagnostic, appendHostDiagnosticBuffered, canBindPreferredServerPorts, electronHostDiagnosticsFile, flushHostDiagnosticsSync, killOrphanSidecarsAsync, sanitizeHostDiagnostic } from './services/sidecarManager'
 import { openDialog, saveDialog } from './services/dialogs'
 import { openExternalUrl, openSystemPath, openSystemSettingsUrl, showSystemItemInFolder } from './services/shell'
 import {
@@ -114,7 +114,7 @@ import { resolveRendererEntry } from './services/rendererEntry'
 import { installRendererLifecycle, showRendererRecoveryFailure } from './services/rendererLifecycle'
 import type { IdlePowerSettings } from '../src/lib/idlePower'
 import { IdlePowerService, readIdlePowerActivity } from './services/idlePower'
-import { createIdlePowerHost, installIdlePowerLifecycle } from './services/idlePowerHost'
+import { createIdlePowerHost, installIdlePowerLifecycle, readDeferredIdlePowerStartupState } from './services/idlePowerHost'
 import { installPreventSleepLifecycle, PreventSleepService, readPreventSleepActivity } from './services/preventSleep'
 import { applyLaunchAtLoginSettings, readLaunchAtLoginStatus, relaunchArgsWithoutHidden, shouldStartHiddenAtLogin } from './services/launchAtLogin'
 import { writeWindowSmokeSnapshot } from './services/windowSmoke'
@@ -196,6 +196,7 @@ function relaunchApp() {
   app.relaunch({ args: relaunchArgsWithoutHidden(process.argv) })
 }
 let idlePowerRendererGeneration = 0
+let idlePowerStartupDeferred = false
 let idlePowerService: IdlePowerService | null = null
 let idlePowerInitialization: Promise<IdlePowerService> | null = null
 async function getIdlePowerService(): Promise<IdlePowerService> {
@@ -594,7 +595,7 @@ function getPublicAccessManager() {
   let queue: Promise<unknown> = Promise.resolve()
   publicAccessManager = new PublicAccessManager({
     desktopRoot: unpackedRoot(),
-    onDiagnostic: createPublicAccessDiagnosticWriter(electronHostDiagnosticsFile(process.env)),
+    onDiagnostic: createPublicAccessDiagnosticWriter(electronHostDiagnosticsFile(process.env), appendHostDiagnosticBuffered),
     onState: status => { void getP2PTerminator().update(p2pHostWanted(status)) },
     powerSaveBlocker,
     directory: path.join(getAppMode(app).activeConfigDir ?? app.getPath('userData'), 'cloudspire', 'public-access'),
@@ -710,7 +711,7 @@ function getUpdaterService() {
   }, {
     updateConfigPath: !smokeUpdater && app.isPackaged ? path.join(process.resourcesPath, 'app-update.yml') : undefined,
     log: message => {
-      if (diagnosticsFile) appendHostDiagnostic(diagnosticsFile, `[updater] ${message}`)
+      if (diagnosticsFile) appendHostDiagnosticBuffered(diagnosticsFile, `[updater] ${message}`)
     },
   })
   return updaterService
@@ -931,7 +932,7 @@ function getWorkspaceBrowserService() {
         ? mainWindow.webContents.getOSProcessId()
         : null
     ),
-    onDiagnostic: message => appendHostDiagnostic(electronHostDiagnosticsFile(process.env), message),
+    onDiagnostic: message => appendHostDiagnosticBuffered(electronHostDiagnosticsFile(process.env), message),
     writePdf: async ({ data, filename }) => {
       return saveWorkspaceBrowserPdf(data, async () => {
         if (!mainWindow || mainWindow.isDestroyed()) return null
@@ -1206,9 +1207,25 @@ function registerIpcHandlers() {
     researchFiles.readResearchResource(payload))
   registerHandler(ELECTRON_IPC_CHANNELS.filesReadResearchPaper, (_event, payload) =>
     researchFiles.readResearchPaper(payload))
-  registerHandler(ELECTRON_IPC_CHANNELS.powerGetIdleActionState, async () => (await getIdlePowerService()).getState())
-  registerHandler(ELECTRON_IPC_CHANNELS.powerConfigureIdleAction, async (_event, payload) => (await getIdlePowerService()).configure(payload as IdlePowerSettings))
-  registerHandler(ELECTRON_IPC_CHANNELS.powerCancelIdleAction, async () => { (await getIdlePowerService()).cancel() })
+  registerHandler(ELECTRON_IPC_CHANNELS.powerGetIdleActionState, async () => {
+    if (!idlePowerService && !idlePowerInitialization && !idlePowerStartupDeferred) {
+      const deferred = readDeferredIdlePowerStartupState(app)
+      if (deferred) {
+        idlePowerStartupDeferred = true
+        return deferred
+      }
+    }
+    idlePowerStartupDeferred = false
+    return (await getIdlePowerService()).getState()
+  })
+  registerHandler(ELECTRON_IPC_CHANNELS.powerConfigureIdleAction, async (_event, payload) => {
+    idlePowerStartupDeferred = false
+    return (await getIdlePowerService()).configure(payload as IdlePowerSettings)
+  })
+  registerHandler(ELECTRON_IPC_CHANNELS.powerCancelIdleAction, async () => {
+    idlePowerStartupDeferred = false
+    ;(await getIdlePowerService()).cancel()
+  })
   registerHandler(ELECTRON_IPC_CHANNELS.powerSetPreventSleepWhileRunning, (event, payload) => {
     if (currentWindow(event) !== mainWindow || event.senderFrame !== event.sender.mainFrame) {
       throw new Error('Prevent-sleep settings require the main desktop window')
@@ -1767,7 +1784,10 @@ async function createMainWindow() {
   })
   installMainWindowNavigationGuards(mainWindow.webContents, { openExternal: openExternalUrl })
   installPreventSleepLifecycle(mainWindow.webContents, preventSleepService)
-  installIdlePowerLifecycle(mainWindow.webContents, () => idlePowerService, () => { idlePowerRendererGeneration += 1 })
+  installIdlePowerLifecycle(mainWindow.webContents, () => idlePowerService, () => {
+    idlePowerRendererGeneration += 1
+    idlePowerStartupDeferred = false
+  })
   await installRendererContextMenu(
     mainWindow,
     () => readLocalePreference(app) ?? resolveSupportedLocale(app.getPreferredSystemLanguages()),
@@ -1801,13 +1821,38 @@ async function createMainWindow() {
   const diagnosticsFile = electronHostDiagnosticsFile(process.env)
   const recordRendererDiagnostic = (detail: string) => {
     const sanitized = sanitizeHostDiagnostic(detail)
-    appendHostDiagnostic(diagnosticsFile, `[renderer] ${sanitized}`)
+    appendHostDiagnosticBuffered(diagnosticsFile, `[renderer] ${sanitized}`)
     return sanitized
   }
 
-  window.on('resize', () => {
+  let resizeNotifyTimer: ReturnType<typeof setTimeout> | null = null
+  let resizePendingTrailing = false
+  const emitWindowResized = () => {
     if (window.isDestroyed()) return
     window.webContents.send(ELECTRON_EVENT_CHANNELS.windowResized)
+  }
+  window.on('resize', () => {
+    if (window.isDestroyed()) return
+    if (resizeNotifyTimer === null) {
+      emitWindowResized()
+      resizeNotifyTimer = setTimeout(() => {
+        resizeNotifyTimer = null
+        if (resizePendingTrailing) {
+          resizePendingTrailing = false
+          emitWindowResized()
+        }
+      }, 50)
+      resizeNotifyTimer.unref?.()
+    } else {
+      resizePendingTrailing = true
+    }
+  })
+  window.once('closed', () => {
+    if (resizeNotifyTimer !== null) {
+      clearTimeout(resizeNotifyTimer)
+      resizeNotifyTimer = null
+    }
+    resizePendingTrailing = false
   })
   installRendererLifecycle({
     window,
@@ -1907,20 +1952,38 @@ app.whenReady().then(async () => {
   } else {
     const startLocalServer = async () => {
       try {
-        // A sidecar orphaned by an earlier crash/exit can keep the fixed server
-        // port (and the public-access gateway port) bound; sweep our own
-        // leftover binaries before reserving the port. Best effort: a cleanup
-        // failure must never block server startup.
+        // Wait for cleanup only if a stale server might be holding the preferred
+        // port. Otherwise let the renderer and server start before the sweep.
+        const getActivePids = () => serverRuntime?.getOwnedProcessIds() ?? []
+        let deferOrphanSweep = false
         try {
-          const swept = await killOrphanSidecarsAsync(unpackedRoot())
-          if (swept > 0) {
-            console.log(`[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
-            appendHostDiagnostic(electronHostDiagnosticsFile(process.env), `[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
+          if (process.platform === 'win32' && await canBindPreferredServerPorts()) {
+            deferOrphanSweep = true
+          } else {
+            const swept = await killOrphanSidecarsAsync(unpackedRoot(), { getActivePids })
+            if (swept > 0) {
+              console.log(`[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
+              appendHostDiagnosticBuffered(electronHostDiagnosticsFile(process.env), `[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
+            }
           }
         } catch (cleanupError) {
           console.error('[desktop] orphan sidecar cleanup failed before server start', cleanupError)
         }
         await getServerRuntime().startServer()
+        if (deferOrphanSweep && !isQuitting) {
+          const timer = setTimeout(() => {
+            if (isQuitting) return
+            void killOrphanSidecarsAsync(unpackedRoot(), { getActivePids }).then((swept) => {
+              if (swept > 0) {
+                console.log(`[desktop] terminated ${swept} background orphaned sidecar process(es)`)
+                appendHostDiagnosticBuffered(electronHostDiagnosticsFile(process.env), `[desktop] terminated ${swept} background orphaned sidecar process(es)`)
+              }
+            }).catch((cleanupError) => {
+              console.error('[desktop] deferred orphan sidecar cleanup failed', cleanupError)
+            })
+          }, 5_000)
+          timer.unref?.()
+        }
         if (validation) {
           await getServerRuntime().validateMigrationStartup()
           await getDataMigration().completeValidation()
@@ -2107,7 +2170,7 @@ app.on('before-quit', event => {
       // public-access gateway port bound for the next launch. Best effort:
       // the quit must complete even if the sweep fails.
       try {
-        const swept = killOrphanSidecars(unpackedRoot())
+        const swept = await killOrphanSidecarsAsync(unpackedRoot(), { includeOwnChildren: true })
         if (swept > 0) {
           console.log(`[desktop] terminated ${swept} orphaned sidecar process(es) during quit`)
           appendHostDiagnostic(electronHostDiagnosticsFile(process.env), `[desktop] terminated ${swept} orphaned sidecar process(es) during quit`)
@@ -2115,6 +2178,7 @@ app.on('before-quit', event => {
       } catch (cleanupError) {
         console.error('[desktop] orphan sidecar cleanup failed during quit', cleanupError)
       }
+      if (typeof flushHostDiagnosticsSync === 'function') flushHostDiagnosticsSync()
       quitCleanupFinished = true
       app.quit()
     }

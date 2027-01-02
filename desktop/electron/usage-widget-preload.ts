@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import {
   isElectronIpcChannelAllowedForUsageWidgetWindow,
   validateElectronIpcPayload,
@@ -118,3 +118,24 @@ const usageWidgetHost = {
 } as unknown as DesktopHost
 
 contextBridge.exposeInMainWorld('desktopHost', usageWidgetHost)
+
+function clearSecondaryRendererCache() {
+  try {
+    webFrame.clearCache()
+  } catch {
+    // Ignore when frame is already tearing down.
+  }
+}
+const onUsageWidgetVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') clearSecondaryRendererCache()
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', onUsageWidgetVisibilityChange)
+}
+window.addEventListener('cloudspire:trim-memory-cache', clearSecondaryRendererCache)
+window.addEventListener('unload', () => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onUsageWidgetVisibilityChange)
+  }
+  window.removeEventListener('cloudspire:trim-memory-cache', clearSecondaryRendererCache)
+})

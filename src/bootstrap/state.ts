@@ -27,6 +27,7 @@ import { createSignal } from 'src/utils/signal.js'
 type RegisteredHookMatcher = HookCallbackMatcher | PluginHookMatcher
 
 import type { SessionId } from 'src/types/ids.js'
+import { getSessionContext } from './sessionContext.js'
 
 // DO NOT ADD MORE STATE HERE - BE JUDICIOUS WITH GLOBAL STATE
 
@@ -441,7 +442,7 @@ function getInitialState(): State {
 const STATE: State = getInitialState()
 
 export function getSessionId(): SessionId {
-  return STATE.sessionId
+  return getSessionContext()?.sessionId ?? STATE.sessionId
 }
 
 export function regenerateSessionId(
@@ -481,6 +482,14 @@ export function switchSession(
   sessionId: SessionId,
   projectDir: string | null = null,
 ): void {
+  const ctx = getSessionContext()
+  if (ctx) {
+    STATE.planSlugCache.delete(ctx.sessionId)
+    ctx.sessionId = sessionId
+    ctx.sessionProjectDir = projectDir
+    sessionSwitched.emit(sessionId)
+    return
+  }
   // Drop the outgoing session's plan-slug entry so the Map stays bounded
   // across repeated /resume. Only the current session's slug is ever read
   // (plans.ts getPlanSlug defaults to getSessionId()).
@@ -506,11 +515,12 @@ export const onSessionSwitch = sessionSwitched.subscribe
  * originalCwd). See `switchSession()`.
  */
 export function getSessionProjectDir(): string | null {
-  return STATE.sessionProjectDir
+  const ctx = getSessionContext()
+  return ctx ? ctx.sessionProjectDir : STATE.sessionProjectDir
 }
 
 export function getOriginalCwd(): string {
-  return STATE.originalCwd
+  return getSessionContext()?.originalCwd ?? STATE.originalCwd
 }
 
 /**
@@ -521,11 +531,17 @@ export function getOriginalCwd(): string {
  * Use for project identity (history, skills, sessions) not file operations.
  */
 export function getProjectRoot(): string {
-  return STATE.projectRoot
+  return getSessionContext()?.projectRoot ?? STATE.projectRoot
 }
 
 export function setOriginalCwd(cwd: string): void {
-  STATE.originalCwd = cwd.normalize('NFC')
+  const normalized = cwd.normalize('NFC')
+  const ctx = getSessionContext()
+  if (ctx) {
+    ctx.originalCwd = normalized
+    return
+  }
+  STATE.originalCwd = normalized
 }
 
 /**
@@ -533,15 +549,27 @@ export function setOriginalCwd(cwd: string): void {
  * call this — skills/history should stay anchored to where the session started.
  */
 export function setProjectRoot(cwd: string): void {
-  STATE.projectRoot = cwd.normalize('NFC')
+  const normalized = cwd.normalize('NFC')
+  const ctx = getSessionContext()
+  if (ctx) {
+    ctx.projectRoot = normalized
+    return
+  }
+  STATE.projectRoot = normalized
 }
 
 export function getCwdState(): string {
-  return STATE.cwd
+  return getSessionContext()?.cwd ?? STATE.cwd
 }
 
 export function setCwdState(cwd: string): void {
-  STATE.cwd = cwd.normalize('NFC')
+  const normalized = cwd.normalize('NFC')
+  const ctx = getSessionContext()
+  if (ctx) {
+    ctx.cwd = normalized
+    return
+  }
+  STATE.cwd = normalized
 }
 
 export function getDirectConnectServerUrl(): string | undefined {
@@ -659,7 +687,7 @@ export function getTotalAPIDuration(): number {
 }
 
 export function getTotalDuration(): number {
-  return Date.now() - STATE.startTime
+  return Date.now() - (getSessionContext()?.startTime ?? STATE.startTime)
 }
 
 export function getTotalAPIDurationWithoutRetries(): number {
@@ -771,7 +799,13 @@ export function flushInteractionTime(): void {
 }
 
 function flushInteractionTime_inner(): void {
-  STATE.lastInteractionTime = Date.now()
+  const now = Date.now()
+  const ctx = getSessionContext()
+  if (ctx) {
+    ctx.lastInteractionTime = now
+  } else {
+    STATE.lastInteractionTime = now
+  }
   interactionTimeDirty = false
 }
 
@@ -868,7 +902,7 @@ export function consumePostCompaction(): boolean {
 }
 
 export function getLastInteractionTime(): number {
-  return STATE.lastInteractionTime
+  return getSessionContext()?.lastInteractionTime ?? STATE.lastInteractionTime
 }
 
 // Scroll drain suspension — background intervals check this before doing work

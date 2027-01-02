@@ -18,20 +18,22 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import {
   appendHostDiagnostic,
+  appendHostDiagnosticBuffered,
   buildSidecarEnv,
+  canBindPreferredServerPorts,
   clearProxyEnv,
   ADAPTER_FLAGS,
   createAdapterPlan,
   createServerPlan,
   electronHostDiagnosticsFile,
+  flushHostDiagnosticsAsync,
+  flushHostDiagnosticsSync,
   formatStartupError,
-  hasRunningWindowsImage,
   httpToWebSocketUrl,
   HOST_DIAGNOSTICS_BYTE_LIMIT,
   HOST_DIAGNOSTICS_LINE_LIMIT,
   killSidecar,
-  killOrphanSidecars,
-  listOrphanSidecarPids,
+  killOrphanSidecarsAsync,
   parseH5FixedPort,
   preferredServerPorts,
   pushStartupLog,
@@ -41,6 +43,7 @@ import {
   reserveServerPort,
   resolveBundledRipgrepExecutable,
   resolveHostTriple,
+  resolveSidecarExecutable,
   resolveWindowsTaskkillExecutable,
   RIPGREP_PATH_ENV,
   SERVER_STATE_FILE,
@@ -53,6 +56,7 @@ import {
   withSystemProxyErrorEnv,
   windowsPowerShellOverride,
   writeLastServerPort,
+  type OrphanSidecarCleanupDeps,
   type SidecarChild,
 } from './sidecarManager'
 
@@ -560,6 +564,34 @@ describe('Electron sidecar manager', () => {
     }
   })
 
+  it('batches buffered host diagnostics asynchronously and supports sync shutdown flush', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cloudspire-electron-host-buffered-'))
+    const logPath = path.join(dir, 'cloudspire', 'diagnostics', 'electron-host.log')
+    const homeDir = path.join(dir, 'private-home')
+    try {
+      for (let i = 0; i < 60; i++) {
+        appendHostDiagnosticBuffered(logPath, `burst line ${i} api_key=secret-${i} ${homeDir}/f`, {
+          homeDir,
+          flushDelayMs: 5_000,
+        })
+      }
+      expect(existsSync(logPath)).toBe(false)
+
+      await flushHostDiagnosticsAsync(logPath)
+      const asyncContents = readFileSync(logPath, 'utf-8')
+      expect(asyncContents).toContain('burst line 0 api_key=[REDACTED] [HOME]/f')
+      expect(asyncContents).toContain('burst line 59 api_key=[REDACTED] [HOME]/f')
+      expect(asyncContents).not.toContain('secret-')
+      expect(asyncContents).not.toContain(homeDir)
+
+      appendHostDiagnosticBuffered(logPath, 'final shutdown line', { homeDir, flushDelayMs: 5_000 })
+      flushHostDiagnosticsSync(logPath)
+      expect(readFileSync(logPath, 'utf-8')).toContain('final shutdown line')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('maps http urls to adapter websocket urls', () => {
     expect(httpToWebSocketUrl('http://127.0.0.1:3456')).toBe('ws://127.0.0.1:3456')
     expect(httpToWebSocketUrl('https://example.com')).toBe('wss://example.com')
@@ -808,117 +840,86 @@ describe('Electron sidecar manager', () => {
     await expect(reserveServerPort('127.0.0.1', [0, -1, 1.5, 70000])).resolves.toBeGreaterThan(0)
   })
 
-  it('finds only sidecar processes launched from this installation', () => {
-    // The PID query returns duplicates, junk lines, our own PID and excluded PIDs.
-    const spawnSyncFn = vi.fn(() => ({
-      stdout: `4321\r\n4321\r\nnot-a-pid\r\n4321abc\r\n${process.pid}\r\n9999\r\n`,
-    }))
-    expect(listOrphanSidecarPids('/app/resources/app.asar.unpacked', {
-      platform: 'win32',
-      spawnSyncFn: spawnSyncFn as never,
-      exclude: [9999],
-    })).toEqual([4321])
-    expect(spawnSyncFn).toHaveBeenCalledTimes(1)
-    const [command, args, options] = spawnSyncFn.mock.calls[0] as unknown as [
-      string, string[], { timeout: number; env: NodeJS.ProcessEnv },
-    ]
-    expect(command).toMatch(/powershell\.exe$/i)
-    // The sidecar path is passed through the environment, not spliced into the script.
-    expect(args.join(' ')).toContain('Win32_Process')
-    expect(args.join(' ')).not.toContain('claude-sidecar')
-    expect(options.env.CLOUDSPIRE_ORPHAN_SIDECAR_EXE).toContain('claude-sidecar')
-    expect(options.timeout).toBeGreaterThan(0)
+  describe('Windows orphan cleanup', () => {
+    const desktopRoot = '/app/owner’s folder/resources/app.asar.unpacked'
+    const imageName = path.basename(resolveSidecarExecutable(desktopRoot))
+    const row = (pid: number) => '"' + imageName + '","' + pid + '","Console","1","50,000 K"\r\n'
+    const runFixture = () => vi.fn<NonNullable<OrphanSidecarCleanupDeps['run']>>()
 
-    // Non-Windows hosts have no sidecar process tree to sweep.
-    expect(listOrphanSidecarPids('/app', { platform: 'darwin', spawnSyncFn: spawnSyncFn as never })).toEqual([])
-    // A failed probe must not throw or return garbage.
-    expect(listOrphanSidecarPids('/app', {
-      platform: 'win32',
-      spawnSyncFn: vi.fn(() => ({ error: new Error('timeout') })) as never,
-    })).toEqual([])
-    // A throw from the probe is treated the same way.
-    expect(listOrphanSidecarPids('/app', {
-      platform: 'win32',
-      spawnSyncFn: vi.fn(() => { throw new Error('spawn failed') }) as never,
-    })).toEqual([])
-    // Without SystemRoot the query still resolves the absolute Windows PowerShell path.
-    const fallback = vi.fn(() => ({ stdout: '1\n' }))
-    expect(listOrphanSidecarPids('/app', {
-      platform: 'win32', env: {}, spawnSyncFn: fallback as never,
-    })).toEqual([1])
-    expect(fallback).toHaveBeenCalledWith(
-      expect.stringMatching(/WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i),
-      expect.any(Array),
-      expect.anything(),
-    )
-  })
+    it('skips PowerShell if there are no matching images or all matches belong to this host', async () => {
+      for (const tasks of ['INFO: No tasks match the specified criteria.', row(41) + row(42)]) {
+        const run = runFixture().mockResolvedValueOnce(tasks)
+        const result = await killOrphanSidecarsAsync(desktopRoot, { platform: 'win32', run, getActivePids: () => [41, 42] })
+        expect(result).toBe(0)
+        expect(run).toHaveBeenCalledExactlyOnceWith(
+          expect.stringMatching(/System32[\\/]tasklist\.exe$/i),
+          ['/FI', 'IMAGENAME eq ' + imageName, '/NH', '/FO', 'CSV'],
+          expect.anything(),
+          2_000,
+        )
+      }
+    })
 
-  it('skips PowerShell when tasklist confirms no sidecar image is running', () => {
-    const empty = vi.fn(() => ({ error: undefined, status: 0, stdout: 'INFO: No tasks are running which match the specified criteria.\r\n' }))
-    expect(hasRunningWindowsImage('claude-sidecar-x86_64-pc-windows-msvc.exe', { SystemRoot: 'C:\\Windows' }, empty as never)).toBe(false)
+    it('uses one asynchronous image probe, rechecks ownership after CIM, and confirms successful terminations only', async () => {
+      const env = { SystemRoot: 'D:\\Windows' }
+      const active = [41]
+      const run = runFixture()
+        .mockResolvedValueOnce(row(41) + row(42) + row(43) + row(44))
+        .mockImplementationOnce(async () => {
+          await Promise.resolve()
+          active.push(42)
+          return [
+            '41:100:101', '42:100:102', '43:100:638688540254781230', '43:100:638688540254781230', '44:101:104',
+            '45:' + process.pid + ':105', process.pid + ':100:106', 'junk', '99abc:1:2', '0:1:1', '',
+          ].join('\r\n')
+        })
+        .mockResolvedValueOnce('43\r\n43\r\n999\r\n')
+      expect(await killOrphanSidecarsAsync(desktopRoot, {
+        platform: 'win32', env, getActivePids: () => active, run,
+      })).toBe(1)
+      expect(run).toHaveBeenCalledTimes(3)
+      const [queryFile, queryArgs, queryEnv, timeout] = run.mock.calls[1]!
+      expect(queryFile).toBe('D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+      expect(queryEnv.CLOUDSPIRE_ORPHAN_SIDECAR_EXE).toBe(resolveSidecarExecutable(desktopRoot))
+      expect(queryEnv.CLOUDSPIRE_REAP_OWN_CHILDREN).toBe('0')
+      expect(queryArgs.join(' ')).not.toContain(desktopRoot)
+      expect(timeout).toBeGreaterThan(0)
+      const [killFile, , killEnv] = run.mock.calls[2]!
+      expect(killFile).toBe(queryFile)
+      expect(killEnv.CLOUDSPIRE_ORPHAN_TASKKILL).toBe('D:\\Windows\\System32\\taskkill.exe')
+      expect(JSON.parse(killEnv.CLOUDSPIRE_ORPHAN_CANDIDATES!)).toEqual([
+        { pid: 43, parent: 100, created: '638688540254781230' },
+        { pid: 44, parent: 101, created: '104' },
+      ])
+    })
 
-    const running = vi.fn(() => ({ error: undefined, status: 0, stdout: '"claude-sidecar-x86_64-pc-windows-msvc.exe","4321","Console","1","50,000 K"\r\n' }))
-    expect(hasRunningWindowsImage('claude-sidecar-x86_64-pc-windows-msvc.exe', { SystemRoot: 'C:\\Windows' }, running as never)).toBe(true)
+    it('reaps children of this host only during quit, even when tasklist fails', async () => {
+      for (const includeOwnChildren of [false, true]) {
+        const run = runFixture()
+          .mockRejectedValueOnce(new Error('missing tasklist'))
+          .mockResolvedValueOnce('123:' + process.pid + ':888\r\n')
+          .mockResolvedValueOnce('123\r\n')
+        expect(await killOrphanSidecarsAsync(desktopRoot, { platform: 'win32', includeOwnChildren, run }))
+          .toBe(includeOwnChildren ? 1 : 0)
+        expect(run).toHaveBeenCalledTimes(includeOwnChildren ? 3 : 2)
+        expect(run.mock.calls[1]![2].CLOUDSPIRE_REAP_OWN_CHILDREN).toBe(includeOwnChildren ? '1' : '0')
+      }
+    })
 
-    const failed = vi.fn(() => ({ error: new Error('missing'), status: 1, stdout: '' }))
-    expect(hasRunningWindowsImage('claude-sidecar-x86_64-pc-windows-msvc.exe', { SystemRoot: 'C:\\Windows' }, failed as never)).toBe(true)
-  })
-
-  it('kills orphan sidecars with taskkill and tolerates failures', () => {
-    const spawnSyncFn = vi.fn(() => ({ error: undefined, status: 0 }))
-    expect(killOrphanSidecars('/app/resources/app.asar.unpacked', {
-      platform: 'win32',
-      listPids: () => [4321, 4322],
-      spawnSyncFn: spawnSyncFn as never,
-    })).toBe(2)
-    expect(spawnSyncFn).toHaveBeenCalledTimes(2)
-    expect(spawnSyncFn).toHaveBeenCalledWith(
-      expect.stringMatching(/taskkill\.exe$/i),
-      ['/F', '/T', '/PID', '4321'],
-      expect.objectContaining({ windowsHide: true }),
-    )
-
-    expect(killOrphanSidecars('/app', {
-      platform: 'win32',
-      listPids: () => [],
-      spawnSyncFn: spawnSyncFn as never,
-    })).toBe(0)
-
-    const failing = vi.fn(() => ({ error: new Error('access denied') }))
-    expect(killOrphanSidecars('/app', {
-      platform: 'win32',
-      listPids: () => [4321],
-      spawnSyncFn: failing as never,
-    })).toBe(0)
-
-    // A non-zero taskkill exit (e.g. 128 "process not found") is not counted as a kill.
-    const alreadyGone = vi.fn(() => ({ error: undefined, status: 128 }))
-    expect(killOrphanSidecars('/app', {
-      platform: 'win32',
-      listPids: () => [4321],
-      spawnSyncFn: alreadyGone as never,
-    })).toBe(0)
-
-    // A throw from taskkill must not escape the sweep.
-    expect(killOrphanSidecars('/app', {
-      platform: 'win32',
-      listPids: () => [4321],
-      spawnSyncFn: vi.fn(() => { throw new Error('taskkill missing') }) as never,
-    })).toBe(0)
-
-    // A throw from the PID query must not escape the sweep either.
-    expect(killOrphanSidecars('/app', {
-      platform: 'win32',
-      listPids: () => { throw new Error('query failed') },
-      spawnSyncFn: spawnSyncFn as never,
-    })).toBe(0)
-
-    // Non-Windows hosts have no orphan sidecar sweep.
-    expect(killOrphanSidecars('/app', {
-      platform: 'darwin',
-      listPids: () => [4321],
-      spawnSyncFn: spawnSyncFn as never,
-    })).toBe(0)
+    it('fails closed on a missing or failed query, a failed termination, and other platforms', async () => {
+      const queryFailure = runFixture().mockResolvedValueOnce(row(123)).mockRejectedValueOnce(new Error('timeout'))
+      const noMatches = runFixture().mockResolvedValueOnce(row(123)).mockResolvedValueOnce('')
+      const killFailure = runFixture().mockResolvedValueOnce(row(123)).mockResolvedValueOnce('123:4:888').mockRejectedValueOnce(new Error('denied'))
+      for (const run of [queryFailure, noMatches, killFailure]) {
+        expect(await killOrphanSidecarsAsync(desktopRoot, { platform: 'win32', run })).toBe(0)
+      }
+      expect(queryFailure).toHaveBeenCalledTimes(2)
+      expect(noMatches).toHaveBeenCalledTimes(2)
+      expect(killFailure).toHaveBeenCalledTimes(3)
+      const unused = runFixture()
+      expect(await killOrphanSidecarsAsync(desktopRoot, { platform: 'darwin', run: unused })).toBe(0)
+      expect(unused).not.toHaveBeenCalled()
+    })
   })
 
   it('skips preferred ports blocked by browser fetch', async () => {
@@ -1000,6 +1001,22 @@ describe('Electron sidecar manager', () => {
       expect(connectionHeaders).toEqual(['close', 'close'])
     } finally {
       await close(server)
+    }
+  })
+
+  it('reports whether preferred server ports are immediately bindable', async () => {
+    const blocker = http.createServer()
+    const busyPort = await listen(blocker)
+    const dir = mkdtempSync(path.join(tmpdir(), 'cloudspire-preferred-port-'))
+    const env = { CLAUDE_CONFIG_DIR: dir }
+    try {
+      writeLastServerPort(busyPort, env)
+      expect(await canBindPreferredServerPorts('127.0.0.1', env)).toBe(false)
+      await close(blocker)
+      expect(await canBindPreferredServerPorts('127.0.0.1', env)).toBe(true)
+    } finally {
+      await close(blocker).catch(() => {})
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })
