@@ -4522,7 +4522,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       attachments,
       ...(selectionScope && { paperScope: selectionScope.paperScope }),
       ...(!selectionScope && !isDirectAgentSession && !attachments?.length && !options?.sessionReferences?.length &&
-        discoverOnSend(sessionId, content) && { researchDiscovery: true as const }),
+        discoverOnSend(sessionId, content) && { researchDiscovery: true as const, researchCitations: true as const }),
       ...(options?.sessionReferences?.length ? { sessionReferences: options.sessionReferences } : {}),
     }
     if (!isDirectAgentSession) {
@@ -6086,7 +6086,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       type: 'user_message', content: queuedMessage.content, attachments: queuedMessage.attachments,
       ...(selectionScope && { paperScope: selectionScope.paperScope }),
       ...(!selectionScope && !queuedMessage.attachments?.length && !queuedMessage.sessionReferences?.length &&
-        discoverOnSend(sessionId, queuedMessage.content) && { researchDiscovery: true as const }),
+        discoverOnSend(sessionId, queuedMessage.content) && { researchDiscovery: true as const, researchCitations: true as const }),
       ...(queuedMessage.sessionReferences?.length ? { sessionReferences: queuedMessage.sessionReferences } : {}),
     }
     if (rejectOversizedMessage(sessionId, outgoing)) return

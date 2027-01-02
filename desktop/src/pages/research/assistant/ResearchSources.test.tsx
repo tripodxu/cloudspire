@@ -82,6 +82,34 @@ it('summarizes four source groups, preserves original titles and never opens a r
   expect(screen.queryByText('An index abstract')).toBeNull()
 })
 
+it('labels one-hop leads by the seed DOI and direction, without inflating keyword matches', () => {
+  const seed = index.papers[0]!
+  const withTrail: ResearchIndex = { ...index,
+    papers: [seed,
+      { source: 'semanticscholar', title: 'Earlier rain gauges', doi: '10.1234/before', matches: [], direction: 'reference' },
+      { source: 'semanticscholar', title: 'Recent rain gauges', doi: '10.1234/after', matches: [], direction: 'citation' },
+    ], trail: { seed: seed.doi!, status: 'ok' },
+  }
+  const apply = vi.fn()
+  const { rerender } = render(<ResearchSources index={withTrail} onUsePaper={apply} initiallyOpen />)
+  expect(screen.getByText('起点论文引用了这篇文献')).toBeVisible()
+  expect(screen.getByText('这篇文献引用了起点论文')).toBeVisible()
+  expect(screen.getByText(/引文追踪 · 10\.1234\/rain/)).toBeVisible()
+  expect(screen.getAllByText(/命中检索词/)).toHaveLength(1)
+  const actions = screen.getAllByRole('button', { name: '使用文献' })
+  expect(actions[1]).toHaveAccessibleDescription('Earlier rain gauges')
+  fireEvent.click(actions[1]!)
+  expect(apply).toHaveBeenCalledWith(withTrail.papers[1])
+  expect(openExternalHttpUrl).not.toHaveBeenCalled()
+  rerender(<ResearchSources index={{ ...index, papers: [seed], trail: {
+    seed: seed.doi!, status: 'rate', retryAt: 1_850_000_000_000,
+  } }} initiallyOpen />)
+  expect(screen.getByText(/索引服务已限流/)).toBeVisible()
+  expect(screen.getByText(/后重试/)).toBeVisible()
+  expect(screen.getByText('Indexed rainfall analysis')).toBeVisible()
+  expect(screen.queryByText('Earlier rain gauges')).toBeNull()
+})
+
 it('distinguishes pending, rate-limited, restricted and empty results without implying a successful search', () => {
   const { rerender } = render(<ResearchSources pending />)
   expect(screen.getByText(/检索中/)).toBeVisible()

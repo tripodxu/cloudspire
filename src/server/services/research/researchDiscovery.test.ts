@@ -66,6 +66,75 @@ function indexed(doi: string, title = 'Soil moisture limits'): DiscoveredPaper {
   return { title, doi, url: 'https://doi.org/' + doi, source: 'crossref' }
 }
 
+function singlePublicPaper() {
+  const state = fixture()
+  const seed = indexed('10.5555/fog', 'Fog mechanisms')
+  const hops: string[] = []
+  state.ports.papers = async () => ({ status: 'ok', items: [seed] })
+  state.ports.citations = async (source, term) => {
+    hops.push(JSON.stringify([source, term]))
+    return { status: 'ok', items: [
+      { title: 'Fog methods', doi: '10.5555/test', source: 'semanticscholar', direction: 'reference', matches: [] },
+    ] }
+  }
+  const run = async (text = '如何解释雾的形成机制，公开检索词：fog') => readResearchIndex(
+    await prepareDiscovery(session, withResearchGuidance(text), state.turn.signal, state.ports))
+  return { ...state, seed, hops, run }
+}
+
+test('a single repeated public Crossref result permits one shared hop, never a raw prompt or an imported identifier', async () => {
+  const { run, hops, seed } = singlePublicPaper()
+  const [a, b] = await Promise.all([run(), run()])
+  expect(hops).toEqual([JSON.stringify([{ doi: seed.doi, title: seed.title }, 'fog'])])
+  expect(a).toEqual(b)
+  expect(a?.trail).toEqual({ seed: seed.doi, status: 'ok' })
+  expect(a?.papers.map(item => item.matches)).toEqual([[0, 1], []])
+  expect(a?.papers[1]?.direction).toBe('reference')
+  expect((await run('只用 Crossref，不要扩查，公开检索词：fog'))?.trail).toBeUndefined()
+  expect(hops.length).toBe(1)
+})
+
+test('a partial, contradictory, private or source-limited lookup never starts a citation hop', async () => {
+  for (const question of [
+    '只用 Crossref', '仅用通用关键词', '不要追引', '不向 Semantic Scholar 发送数据', '仅本机',
+    '查阅用户手稿 10.5555/private', 'private study', 'do not expand citations', 'Search only the approved index',
+  ]) {
+    const { run, hops } = singlePublicPaper()
+    expect((await run(question + '，公开检索词：fog'))?.trail).toBeUndefined()
+    expect(hops).toEqual([])
+  }
+  for (const second of [
+    [indexed('10.5555/fog', 'Contradictory title')], [indexed('10.5555/more')],
+    [{ ...indexed('10.5555/fog', 'Fog mechanisms'), arxiv: '2309.12345', source: 'arxiv' as const, url: 'https://arxiv.org/abs/2309.12345' }],
+    [indexed('10.5555/fog', 'Fog mechanisms'), indexed('10.5555/spoof', '<script>')],
+  ]) {
+    const { run, hops, ports, seed } = singlePublicPaper()
+    let call = 0
+    ports.papers = async () => ({ status: 'ok', items: call++ ? second : [seed] })
+    expect((await run())?.trail).toBeUndefined()
+    expect(hops).toEqual([])
+  }
+})
+
+test('a citation failure or revoked lease never turns public leads into invented evidence', async () => {
+  const { run, ports, seed, paperGrant } = singlePublicPaper()
+  ports.citations = async () => ({ status: 'rate', retryAt: 1700000000000, items: [] })
+  const limited = await run()
+  expect(limited?.trail).toEqual({ status: 'rate', seed: seed.doi, retryAt: 1700000000000 })
+  expect(limited?.papers.map(row => row.doi)).toEqual([seed.doi])
+  ports.citations = async () => { throw new Error('offline') }
+  expect((await run())?.trail?.status).toBe('network')
+  ports.citations = async (_, __, signal) => {
+    paperGrant.abort()
+    signal.throwIfAborted()
+    throw new Error('revocation lost')
+  }
+  const revoked = await run()
+  expect(revoked?.papers).toEqual([])
+  expect(revoked?.trail).toBeUndefined()
+  expect(revoked?.repositories).toHaveLength(1)
+})
+
 test('distinct DOI leads with a shared title retain their own matches and abstract', async () => {
   const a = { ...indexed('10.5555/one'), abstract: 'a'.repeat(418) + '🌏XYZ' }
   const b = { ...indexed('10.5555/two'), abstract: 'Another lead' }
@@ -155,6 +224,8 @@ test('stop aborts all work, no metadata and no follow-up survive cancellation', 
 })
 
 test('a timed-out first index is not retried on the second angle, respecting the fallback start interval', async () => {
+  // Keep cold module loading out of the simulated transport's 100 ms budget.
+  await import('fast-xml-parser')
   const { turn, ports } = fixture()
   const starts: [string, number][] = []
   let now = 100_000

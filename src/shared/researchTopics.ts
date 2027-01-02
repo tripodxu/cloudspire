@@ -202,6 +202,15 @@ export function researchSourceScope(question: string) {
   }
 }
 
+// A second public index is optional, even with an active paper grant. Do
+// not expand a source restriction, a keyword-only search or a private study.
+// This check only narrows discovery. It never makes a question public.
+export function allowsCitationTrail(question: string) {
+  const text = question.normalize('NFKC').replace(/\s+/gu, ' ')
+  return !/(?:[仅僅只]|限[于於定]|保密|私[有密人]|[内內]部|排除|禁止|跳[过過]|[无無]需|不(?:再|必|用|要|[许許]|准|可|允[许許]|得|追|[扩擴]|[发發]|向)|[别別勿]|[网網]站|站[点點]限定)|\b(?:only|solely|exclusively|restricted|private|internal|exclude|except|skip|without|avoid|never|no|not|don['’]t|site)\b/iu.test(text) &&
+    !/(?:crossref|arxiv|openalex|semanticscholar|semantic scholar|pubmed|google scholar|web of science|scopus|知网|万方)/iu.test(text)
+}
+
 export type ResearchTopics =
   | { status: 'unscoped' | 'restricted' }
   | { status: 'ready'; paper?: string; repository?: string; followUp?: string }

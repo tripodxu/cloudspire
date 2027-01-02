@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withResearchGuidance, readResearchIndex } from '../../../src/shared/researchRequest'
 import { discoverPapers } from '../../../src/server/services/research/library/discover'
+import { discoverCitations } from '../../../src/server/services/research/library/citationTrail'
 import { discoverRepositories } from '../../../src/server/services/research/github/discover'
 import { fixtureRuntime } from '../../../src/server/services/research/github/github.fixture'
 import { prepareDiscovery } from '../../../src/server/services/research/researchDiscovery'
@@ -33,11 +34,14 @@ async function discover(prompt: string) {
   const content = await prepareDiscovery('offline', base, new AbortController().signal, {
     grant: async () => new AbortController().signal,
     papers: (term, signal) => discoverPapers(term, signal, { transport, now: () => now }),
+    citations: (seed, term, signal) => discoverCitations(seed, term, signal, { transport, now: () => now }),
     repositories: (term, signal) => discoverRepositories(term, signal, runtime),
     wait: async ms => { now += ms },
   })
   const index = readResearchIndex(content)
-  expect(index?.papers.map(row => row.title)).toEqual([paperTitle])
+  expect(index?.papers[0]?.title).toEqual(paperTitle)
+  expect(index?.trail).toEqual({ status: 'ok', seed: '10.1234/offline-precipitation' })
+  expect(index?.papers.slice(1).map(row => [row.direction, row.matches])).toEqual([['reference', []], ['citation', []]])
   expect(index?.repositories.map(row => row.name)).toEqual([repoName])
   expect(state.requests).toHaveLength(1)
   expect(state.credentials).toBe(0)
@@ -59,7 +63,10 @@ test('an ordinary question reaches both offline catalogues and needs a matching 
   const next = (changes: Partial<typeof receipt> & { is_error?: boolean } = {}): MockRequest => ({
     tools, messages: [{ role: 'user', content: [{ ...receipt, ...changes }] }],
   })
-  expect(verifyQuestion([request, next()], events)).toMatchObject({ planned: true, paperLookups: 2 })
+  expect(verifyQuestion([request, next()], events)).toMatchObject({ planned: true, paperLookups: 2, citationLookups: 1 })
+  for (const changed of [events.slice(0, -1), [...events, 'citations']]) {
+    expect(() => verifyQuestion([request, next()], changed)).toThrow('network')
+  }
   expect(verifyQuestion([request, next({ content: [{ type: 'text', text: JSON.stringify(result) },
     { type: 'text', text: '<system-reminder>Offline context</system-reminder>' }] })], events).planned).toBeTrue()
   for (const bad of [next({ type: 'text' }), next({ tool_use_id: 'earlier' }), next({ is_error: true }),

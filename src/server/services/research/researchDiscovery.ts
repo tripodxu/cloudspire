@@ -1,12 +1,13 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import {
-  publicPaperUrl, publicRepositoryUrl, researchIndex,
+  citationDoi, publicPaperUrl, publicRepositoryUrl, researchIndex,
   type IndexedPaper, type IndexSearch, type ResearchIndex,
 } from '../../../shared/researchIndex.js'
 import {
   currentResearchRequest, readResearchIndex, stripResearchGuidance, withResearchIndex,
 } from '../../../shared/researchRequest.js'
-import { researchTopics } from '../../../shared/researchTopics.js'
+import { allowsCitationTrail, researchTopics } from '../../../shared/researchTopics.js'
+import type { CitationSeed, CitationResult } from './library/citationTrail.js'
 import type { Discovery } from './library/discover.js'
 import { candidateGroups } from './library/discoveryIdentity.js'
 import type { RepositoryDiscovery } from './github/discover.js'
@@ -15,12 +16,15 @@ import { discoveryWindow } from './discoveryWindow.js'
 export type DiscoveryPorts = {
   grant(sessionId: string, module: 'papers' | 'github', signal: AbortSignal): Promise<AbortSignal>
   papers(term: string, signal: AbortSignal, followUp?: Discovery['followUp']): Promise<Discovery>
+  citations?(seed: CitationSeed, term: string, signal: AbortSignal): Promise<CitationResult>
   repositories(term: string, signal: AbortSignal): Promise<RepositoryDiscovery>
   wait(ms: number, signal: AbortSignal): Promise<void>
   now?: () => number
 }
 
-const literatureWindow = discoveryWindow<{ searches: IndexSearch[]; rows: IndexedPaper[] }>()
+type Literature = { searches: IndexSearch[]; rows: IndexedPaper[]; seed?: CitationSeed; trail?: ResearchIndex['trail'] }
+const literatureWindow = discoveryWindow<Literature>()
+const citationWindow = discoveryWindow<CitationResult>()
 const repositoryWindow = discoveryWindow<{ search: IndexSearch; items: ResearchIndex['repositories'] }>()
 
 const live: DiscoveryPorts = {
@@ -38,6 +42,10 @@ const live: DiscoveryPorts = {
   async papers(term, signal, followUp) {
     const { discoverPapers } = await import('./library/discover.js')
     return discoverPapers(term, signal, { timeoutMs: 3400, followUp })
+  },
+  async citations(seed, term, signal) {
+    const { discoverCitations } = await import('./library/citationTrail.js')
+    return discoverCitations(seed, term, signal)
   },
   async repositories(term, signal) {
     const { discoverRepositories } = await import('./github/discover.js')
@@ -93,10 +101,11 @@ async function lookup<T>(signal: AbortSignal, action: (signal: AbortSignal) => P
 }
 
 export async function prepareDiscovery(
-  sessionId: string, content: string, turn: AbortSignal, ports: DiscoveryPorts = live,
+  sessionId: string, content: string, turn: AbortSignal, scope: DiscoveryPorts | 'topics' | 'citations' = 'topics',
 ) {
   if (turn.aborted || !currentResearchRequest(content) || readResearchIndex(content)) return content
-  const topics = researchTopics(stripResearchGuidance(content).content)
+  const question = stripResearchGuidance(content).content
+  const topics = researchTopics(question)
   const outcome = topics.status === 'ready' ? 'excluded' : topics.status
   const index: ResearchIndex = {
     searches: [{ status: outcome }], papers: [], github: { status: outcome }, repositories: [],
@@ -105,7 +114,9 @@ export async function prepareDiscovery(
   const timeout = AbortSignal.timeout(8500)
   const deadline = AbortSignal.any([turn, timeout])
   // Bind both angles to the same adapters that identified the shared read.
+  const ports = typeof scope === 'string' ? live : scope
   const { papers: findPapers, repositories: findRepositories, wait } = ports
+  const findCitations = scope === 'topics' ? undefined : ports.citations
   const now = ports.now?.bind(ports) ?? Date.now
   const lifetime = { turn, deadline, timeout, now }
   const bind = (module: 'papers' | 'github') =>
@@ -116,7 +127,28 @@ export async function prepareDiscovery(
     if (!grant || grant.aborted) return
     const key = { ports, adapter: findPapers, wait, plan: JSON.stringify([sessionId, term, followUp]) }
     const result = await literatureWindow(grant, key, lifetime, signal => collectPapers(term, followUp, signal))
-    if (result) return { ...result, grant }
+    if (!result) return
+    const { seed } = result
+    if (!seed || !findCitations || grant.aborted || deadline.aborted || !allowsCitationTrail(question)) {
+      return { ...result, grant }
+    }
+    // A restricted reader can reuse keyword results but never inherit this
+    // lookup. Its single request shares the two-angle deadline and lease.
+    const citationKey = { ports, adapter: findCitations, plan: JSON.stringify([sessionId, term, seed]) }
+    const extra = await citationWindow(grant, citationKey, lifetime, async signal => {
+      const started = now()
+      const bound = AbortSignal.any([signal, AbortSignal.timeout(1600)])
+      const value = await lookup(bound, active => findCitations.call(ports, seed, term, active))
+        .catch((): CitationResult => ({ status: 'network', items: [] }))
+      return { value, until: value.status === 'ok' ? started + 1000 : undefined }
+    })
+    if (!extra) return { ...result, grant }
+    const trail = { seed: seed.doi, status: extra.status, ...(extra.retryAt && { retryAt: extra.retryAt }) }
+    const rows = [...result.rows, ...extra.items]
+    if (!researchIndex.safeParse({ ...index, searches: result.searches, papers: rows, trail }).success) {
+      return { ...result, grant, trail: { seed: seed.doi, status: 'unavailable' as const } }
+    }
+    return { ...result, grant, rows, trail }
   }
 
   async function collectPapers(term: string, followUp: string | undefined, signal: AbortSignal) {
@@ -152,7 +184,13 @@ export async function prepareDiscovery(
       if (search.status === 'ok' && !rows.some(row => row.matches.includes(i))) search.status = 'unavailable'
     })
     if (!searches.every(search => search.status === 'ok')) complete = false
-    return { value: { searches, rows }, until: complete ? until : undefined }
+    // Both complete, direct Crossref responses must independently identify
+    // just the same work. Never use a prompt, library entry or replay as seed.
+    const first = rows[0]
+    const seed = complete && first?.doi && citationDoi(first.doi) && rows.length === 1 && batches.length === 2 &&
+      batches.every(batch => batch.length === 1 && batch[0]!.source === 'crossref' && batch[0]!.doi === first.doi)
+      ? { doi: first.doi, title: first.title } : undefined
+    return { value: { searches, rows, seed }, until: complete ? until : undefined }
   }
 
   async function repositories(query: string) {
@@ -184,6 +222,7 @@ export async function prepareDiscovery(
   if (literature?.searches.length && !literature.grant.aborted) {
     index.searches = literature.searches
     index.papers = literature.rows
+    if (literature.trail) index.trail = literature.trail
   } else if (topics.paper) index.searches = [{ status: 'unavailable' }]
   if (github && !github.grant.aborted) {
     index.github = github.search

@@ -16,6 +16,8 @@ export const objective = {
   test: '在相同站点配对比较六小时累计降水量，再用十二小时累计量重复检验。',
 }
 export const paperTitle = 'Offline fixture for extreme precipitation during tropical cyclones'
+export const referenceTitle = 'Offline baseline for extreme precipitation during tropical cyclones'
+export const citationTitle = 'Offline evaluation of extreme precipitation during tropical cyclones'
 export const repoName = 'FixtureLab/cyclone-rain'
 const call = 'toolu_offline_peaks'
 const missing = { plan: call + '_plan', glob: call + '_glob', inspect: call + '_inspect', review: call + '_review' }
@@ -31,7 +33,7 @@ export function repositoryResponse(url: URL) {
 
 // No original URL, query or headers go to disk. A blocked request fails the
 // run even if production error handling treats it as a recoverable failure.
-export type QuestionEvent = 'crossref' | 'blocked'
+export type QuestionEvent = 'crossref' | 'citations' | 'blocked'
 export function questionNetwork(original: typeof fetch, server: boolean, record: (event: QuestionEvent) => void) {
   return new Proxy(original, {
     apply(request, caller, args: Parameters<typeof fetch>) {
@@ -48,6 +50,17 @@ export function questionNetwork(original: typeof fetch, server: boolean, record:
         return Promise.resolve(Response.json({ status: 'ok', message: { items: [{
           DOI: '10.1234/offline-precipitation', title: [paperTitle], type: 'journal-article',
         }] } }))
+      }
+      if (server && input === 'https://api.semanticscholar.org/graph/v1/paper/DOI:10.1234%2Foffline-precipitation' +
+          '?fields=title,externalIds,references.title,references.year,references.externalIds,citations.title,citations.year,citations.externalIds' &&
+          init?.method === 'GET' && init.redirect === 'error' && init.credentials === 'omit' && init.body == null &&
+          init.referrerPolicy === 'no-referrer' && !new Headers(init.headers).has('authorization') && !new Headers(init.headers).has('cookie')) {
+        record('citations')
+        return Promise.resolve(Response.json({
+          title: paperTitle, externalIds: { DOI: '10.1234/offline-precipitation' },
+          references: [{ title: referenceTitle, externalIds: { DOI: '10.1234/offline-reference' } }],
+          citations: [{ title: citationTitle, externalIds: { DOI: '10.1234/offline-citation' } }],
+        }))
       }
       record('blocked')
       throw Error('Non-loopback request blocked by the offline question fixture')
@@ -71,7 +84,10 @@ function guided(request: MockRequest, prompt: string) {
     const raw = text.slice(text.indexOf('<research-brainstorm-request>')).split(/\n+<system-reminder>/u, 1)[0]!
     const index = readResearchIndex(raw)
     return index && stripResearchGuidance(raw).content.trim() === prompt &&
-      index.papers.some(p => p.title === paperTitle) && index.repositories.some(r => r.name === repoName)
+      index.papers.some(p => p.title === paperTitle) && index.repositories.some(r => r.name === repoName) &&
+      index.trail?.seed === '10.1234/offline-precipitation' && index.trail.status === 'ok' &&
+      index.papers.some(p => p.direction === 'reference' && p.title === referenceTitle) &&
+      index.papers.some(p => p.direction === 'citation' && p.title === citationTitle)
   })
 }
 
@@ -140,8 +156,10 @@ export function verifyQuestion(requests: MockRequest[], events: string[], blocke
     ['question', 'alternative', 'test'].every(key => description.includes(key)), 'Missing Chinese study guidance at the model')
   assert.deepEqual(stages.filter(Boolean), blocked ? ['guided', 'planned', 'empty', 'inspected', 'partial'] : ['guided', 'planned'],
     'Missing, reordered or duplicate research receipt')
-  assert.ok(events.length && events.length <= 2 && events.every(event => event === 'crossref'),
+  assert.deepEqual(events, ['crossref', 'crossref', 'citations'],
     'Missing offline paper lookup or unexpected network attempt')
-  return { guided: true, chineseGuidance: true, planned: true, paperLookups: events.length, blockedRequests: 0,
+  return { guided: true, chineseGuidance: true, planned: true,
+    paperLookups: events.filter(event => event === 'crossref').length,
+    citationLookups: events.filter(event => event === 'citations').length, blockedRequests: 0,
     ...(blocked && { globMatches: 0, review: 'partial', blocked: 1 }) }
 }

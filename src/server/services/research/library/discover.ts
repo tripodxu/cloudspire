@@ -177,7 +177,7 @@ function indexTerms(text: string) {
 // A follow-up angle can change ordering, but it cannot qualify unrelated
 // articles by itself. Count distinct concepts, not word frequency. Keep
 // title matches stronger than context from a bounded index abstract.
-function relevance(query: string) {
+export function paperRelevance(query: string) {
   const words = terms(query)
   const angle = words.length > 1 && /^(?:uncertainty|evaluation|mechanism)$/u.test(words.at(-1)!) ? words.pop() : undefined
   const subjects = [...new Map(words.map(word => [researchConcepts(word)[0] ?? word, word] as const))]
@@ -185,7 +185,7 @@ function relevance(query: string) {
   // change the variable entirely. Mixed queries still permit partial hits.
   const heading = words.join(' ')
   const minimum = subjects.length > 2 && researchConcepts(heading).includes(heading) ? subjects.length : Math.min(2, subjects.length)
-  return (paper: DiscoveredPaper) => {
+  return (paper: Pick<DiscoveredPaper, 'title' | 'abstract'>) => {
     if (!minimum) return 0
     const title = indexTerms(paper.title)
     const missing = subjects.filter(([topic, word]) => !title.has(topic) && !title.has(word))
@@ -200,7 +200,7 @@ function relevance(query: string) {
 }
 
 function rank(query: string, papers: DiscoveredPaper[]): Discovery {
-  const score = relevance(query)
+  const score = paperRelevance(query)
   const { groups, conflict } = candidateGroups(papers)
   const ranked = groups.map(group => {
     // Score each edition's own title and abstract. Prefer both identifiers

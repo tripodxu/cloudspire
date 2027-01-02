@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import { ChevronDown, ExternalLink } from 'lucide-react'
+import { BookOpen, ChevronDown, ExternalLink, GitBranch, Github } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import type { Locale } from '@/i18n'
 import { useResearchLanguage, useResearchTranslation, type TreeTranslator } from '../tree/treeLanguage'
@@ -20,6 +20,7 @@ type Props = {
 }
 
 const heading = 'font-medium text-[var(--color-text-primary)]'
+const sectionHeading = heading + ' mb-1 flex items-center gap-1.5'
 const list = 'divide-y divide-[var(--color-border)]'
 const actions = 'flex min-w-0 flex-wrap items-center gap-x-2'
 
@@ -51,32 +52,55 @@ function External({ url, label }: { url: string; label: string }) {
 }
 
 function PublicList({ index, onUsePaper, onUseRepository, t }: Props & { index: ResearchIndex; t: TreeTranslator }) {
+  const id = useId()
+  const trail = index.trail
   return <>
-    <section>
-      <h5 className={heading}>{t('research.sources.publicPapers')}</h5>
+    <section className="min-w-0">
+      <h5 className={sectionHeading}><BookOpen size={14} strokeWidth={1.75} aria-hidden />{t('research.sources.publicPapers')}</h5>
       {index.searches.map((search, i) => <IndexStatus key={i} t={t} search={search}
         count={index.papers.filter(item => item.matches.includes(i)).length} />)}
-      <ol className={list}>{index.papers.map((item, i) => <li key={i} className="py-1">
-        <p className={heading} dir="auto">{item.title}</p>
-        <div className={actions}>
-          <span>{t(item.source === 'arxiv' ? 'research.sources.arxiv' : 'research.sources.crossref')}{item.year && ' · ' + item.year}</span>
-          <External url={publicPaperUrl(item)} label={item.arxiv ?? t('research.library.doi') + ' ' + item.doi} />
-          {onUsePaper && <Button size="sm" variant="ghost" onClick={() => onUsePaper(item)}>
-            {t('research.sources.usePaper')}
-          </Button>}
+      {trail && <div className="my-1 border-s-2 border-[var(--color-border)] ps-2">
+        <p className={heading}>{t('research.sources.trail', { doi: trail.seed })}</p>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span>{t('research.sources.semantic')}</span>
+          <IndexStatus search={trail} t={t} count={index.papers.length - 1} />
         </div>
-        <p>{t('research.sources.matched')} · {item.matches.map(id => index.searches[id]?.query).join(' · ')}</p>
-        {item.abstract && <p dir="auto">{item.abstract}</p>}
-      </li>)}</ol>
+      </div>}
+      <ol className={list}>{index.papers.map((item, i) => {
+        const title = id + '-paper-' + i
+        const service = item.source === 'arxiv' ? t('research.sources.arxiv')
+          : item.source === 'semanticscholar' ? t('research.sources.semantic') : t('research.sources.crossref')
+        return <li key={item.doi ?? item.arxiv} className="space-y-0.5 py-2">
+          {item.direction && <p className="mb-1 flex items-start gap-1.5">
+            <GitBranch size={13} strokeWidth={1.75} aria-hidden className="mt-1 shrink-0" />
+            {t(item.direction === 'reference' ? 'research.sources.reference' : 'research.sources.citation')}
+          </p>}
+          <p id={title} className="text-[13px] font-medium text-[var(--color-text-primary)]" dir="auto">{item.title}</p>
+          <div className={actions}>
+            <span>{service}{item.year && ' · ' + item.year}</span>
+            <External url={publicPaperUrl(item)} label={item.arxiv ?? t('research.library.doi') + ' ' + item.doi} />
+            {onUsePaper && <Button size="sm" variant="ghost" aria-describedby={title} onClick={() => onUsePaper(item)}>
+              {t('research.sources.usePaper')}
+            </Button>}
+          </div>
+          {item.matches.length > 0 && <p>{t('research.sources.matched')} · {item.matches.map(n => index.searches[n]?.query).join(' · ')}</p>}
+          {item.abstract && <p dir="auto">{item.abstract}</p>}
+        </li>
+      })}</ol>
     </section>
-    <section>
-      <h5 className={heading}>{t('research.sources.publicRepos')} · {t('connectors.github.name')}</h5>
+    <section className="min-w-0">
+      <h5 className={sectionHeading}>
+        <Github size={14} strokeWidth={1.75} aria-hidden />{t('research.sources.publicRepos')} · {t('connectors.github.name')}
+      </h5>
       <IndexStatus search={index.github} count={index.repositories.length} t={t} />
-      <ol className={list}>{index.repositories.map((item, i) => <li key={i} className="py-1">
+      <ol className={list}>{index.repositories.map((item, i) => <li key={item.name} className="space-y-0.5 py-2">
         <div className={actions}>
-          <External url={publicRepositoryUrl(item)} label={item.name} />
+          <span id={id + '-repo-' + i} className="min-w-0 max-w-full">
+            <External url={publicRepositoryUrl(item)} label={item.name} />
+          </span>
           <span>{[item.language, item.license].filter(Boolean).join(' · ')}</span>
-          {onUseRepository && <Button size="sm" variant="ghost" onClick={() => onUseRepository(item)}>
+          {onUseRepository && <Button size="sm" variant="ghost" aria-describedby={id + '-repo-' + i}
+            onClick={() => onUseRepository(item)}>
             {t('research.sources.useRepository')}
           </Button>}
         </div>
@@ -112,7 +136,9 @@ export function ResearchSources({ local, index, pending, language, initiallyOpen
       aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}
       icon={<ChevronDown size={13} strokeWidth={1.75} className={open ? '' : '-rotate-90'} aria-hidden />}>
       <span className="shrink-0 whitespace-nowrap">{t('research.sources.title')}</span>
-      <span className="min-w-0 whitespace-normal text-start font-normal tabular-nums" role="status">{labels.join(' · ')}</span>
+      <span className="flex min-w-0 flex-wrap gap-x-3 whitespace-normal text-start font-normal tabular-nums" role="status">
+        {labels.map((label, i) => <span key={i}>{label}</span>)}
+      </span>
     </Button>
     {open && <div id={id} className="@container min-w-0 space-y-2 px-2 pb-1 pt-1">
       {local && <div className="grid min-w-0 gap-x-4 gap-y-2 @[26rem]:grid-cols-2">
@@ -120,7 +146,8 @@ export function ResearchSources({ local, index, pending, language, initiallyOpen
         <LocalList t={t} title={t('research.sources.localRepos')} group={local.repositories} />
       </div>}
       {publicIndex ? <>
-        {(publicIndex.papers.length > 0 || publicIndex.repositories.length > 0) && <p>{t('research.sources.lead')}</p>}
+        {(publicIndex.papers.length > 0 || publicIndex.repositories.length > 0) && <p
+          className="rounded-[var(--radius-sm)] bg-[var(--color-surface-container-low)] px-2 py-1">{t('research.sources.lead')}</p>}
         <div className="grid min-w-0 gap-x-4 gap-y-3 border-t border-[var(--color-border)] pt-2 @[36rem]:grid-cols-2">
           <PublicList index={publicIndex} t={t} onUsePaper={onUsePaper} onUseRepository={onUseRepository} />
         </div>

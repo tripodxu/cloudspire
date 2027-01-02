@@ -218,9 +218,16 @@ describe('project research admission', () => {
     handleWebSocket.message(ws, JSON.stringify(question))
     await flushMicrotasks(80)
     expect(discover).toHaveBeenCalledTimes(1)
-    expect(discover).toHaveBeenCalledWith(sessionId, question.content, expect.any(AbortSignal))
+    expect(discover).toHaveBeenCalledWith(sessionId, question.content, expect.any(AbortSignal), 'topics')
     expect(send).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledWith(sessionId, enriched, undefined, expect.objectContaining({ messageUuid: expect.any(String) }))
+  })
+
+  it('enables one-hop discovery only on a new renderer submission that acknowledges the public DOI scope', async () => {
+    const { ws, question, discover, sessionId } = setup()
+    handleWebSocket.message(ws, JSON.stringify({ ...question, researchCitations: true }))
+    await flushMicrotasks(80)
+    expect(discover).toHaveBeenCalledWith(sessionId, question.content, expect.any(AbortSignal), 'citations')
   })
 
   it('does not dispatch a late source lookup after stop', async () => {
@@ -243,7 +250,7 @@ describe('project research admission', () => {
     it('never starts public searches for ' + kind + ' messages', async () => {
       const { ws, question, discover, enriched } = setup()
       if (kind === 'remote') ws.data.localRenderer = false
-      handleWebSocket.message(ws, JSON.stringify({ ...question,
+      handleWebSocket.message(ws, JSON.stringify({ ...question, researchCitations: true,
         ...(kind === 'ordinary' && { content: 'Literal rain observation' }),
         ...(kind === 'stale' && { researchDiscovery: undefined }),
         ...(kind === 'attachment' && { attachments: [{ type: 'file', path: '/private/observations.csv' }] }),

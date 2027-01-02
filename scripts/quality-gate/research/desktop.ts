@@ -427,6 +427,7 @@ async function run(scenario: Exclude<Mode, 'help' | 'self-test'>) {
         const events = readFileSync(network, 'utf8').trim().split('\n')
         writeFileSync(join(out, 'question-network.json'), JSON.stringify({
           paperLookups: events.filter(event => event === 'crossref').length,
+          citationLookups: events.filter(event => event === 'citations').length,
           blockedRequests: events.filter(event => event === 'blocked').length,
         }) + '\n')
       }

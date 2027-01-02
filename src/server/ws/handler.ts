@@ -1784,7 +1784,9 @@ async function handleUserMessage(
         !delivery && !desktopSlashCommand && !github && !isPaperSession(sessionId) && !message.attachments?.length &&
         !message.sessionReferences?.length && currentResearchRequest(content) && !readResearchIndex(content)) {
       activeTurn.discovery = new AbortController()
-      prompt = await prepareDiscovery(sessionId, content, activeTurn.discovery.signal).catch(() => content)
+      // Clients predating the public DOI notice can request keyword lookups only.
+      const scope = message.researchCitations === true ? 'citations' : 'topics'
+      prompt = await prepareDiscovery(sessionId, content, activeTurn.discovery.signal, scope).catch(() => content)
       if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled || activeTurn.discovery.signal.aborted) return
       activeTurn.discovery = undefined
     }

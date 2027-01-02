@@ -683,7 +683,8 @@ async function assistantFolderOnly() {
 }
 
 async function assistantQuestionOnly() {
-  const { question, blockedQuestion, blockedAnswer, objective, paperTitle, repoName } = await import('./desktopQuestion')
+  const { question, blockedQuestion, blockedAnswer, objective, paperTitle, referenceTitle, citationTitle, repoName } =
+    await import('./desktopQuestion')
   const calculation = calculationOnly ? await import('./desktopCalculation') : undefined
   const selection = selectionOnly ? await import('./desktopSelection') : undefined
   const local = selection?.fixture ?? calculation?.fixture
@@ -772,7 +773,7 @@ async function assistantQuestionOnly() {
     return
   }
   await activate(one(sources + ' button[aria-expanded="false"]'))
-  await wait([paperTitle, repoName, '引用前需核对原文或代码。', '使用文献', '使用仓库']
+  await wait([paperTitle, referenceTitle, citationTitle, 'Semantic Scholar', repoName, '引用前需核对原文或代码。', '使用文献', '使用仓库']
     .map(text => contains(sources, text)).join(' && '))
   await shot('question-candidates')
   // Inspect only after the agent has finished planning and locating the sources.

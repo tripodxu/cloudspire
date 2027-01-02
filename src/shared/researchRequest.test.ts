@@ -22,6 +22,32 @@ test('a validated public index is replayable but an altered or quoted index neve
   }
 })
 
+test('one-hop paper leads keep their public seed and direction without inventing a keyword match', () => {
+  const question = withResearchGuidance('What controls fog?')
+  const seed = { title: 'Fog seed', doi: '10.5555/seed', source: 'crossref' as const, matches: [0, 1] }
+  const related = { title: 'Fog pattern', doi: '10.5555/pattern', source: 'semanticscholar' as const,
+    direction: 'citation' as const, matches: [] }
+  const index = {
+    searches: [{ query: 'fog', status: 'ok' as const }, { query: 'fog mechanism', status: 'ok' as const }],
+    papers: [seed, related], trail: { seed: seed.doi, status: 'ok' as const },
+    github: { status: 'excluded' as const }, repositories: [],
+  }
+  const text = withResearchIndex(question, index)
+  expect(readResearchIndex(text)).toEqual(index)
+  expect(stripResearchGuidance(text).content).toBe('What controls fog?')
+  for (const changed of [
+    { ...index, trail: undefined }, { ...index, trail: { ...index.trail, seed: related.doi } },
+    { ...index, trail: { ...index.trail, status: 'empty' as const } },
+    { ...index, papers: [seed, { ...related, matches: [0] }] },
+    { ...index, papers: [seed, { ...related, direction: undefined }] },
+    { ...index, papers: [seed, { ...related, doi: seed.doi }] },
+    { ...index, papers: [seed, related, related] },
+    { ...index, papers: [seed, related, { ...related, doi: '10.5555/2' }, { ...related, doi: '10.5555/3' }] },
+  ]) expect(withResearchIndex(question, changed)).toEqual(question)
+  const busy = { ...index, papers: [seed], trail: { seed: seed.doi, status: 'rate' as const, retryAt: 1730000000000 } }
+  expect(readResearchIndex(withResearchIndex(question, busy))).toEqual(busy)
+})
+
 test('an excluded or restricted discovery never directs the model to resolve identifiers online', () => {
   const question = '仅限本机，评估海温异常。'
   const text = withResearchIndex(withResearchGuidance(question), {

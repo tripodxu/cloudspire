@@ -34,7 +34,7 @@ it('requests discovery only from the armed chat and acknowledges enriched SDK re
   const run = (id: string, text: string) => useChatStore.getState().sendMessage(id, text, undefined, { displayContent: human })
   run('active', content)
   const outgoing = () => send.mock.calls.filter(([, row]) => row.type === 'user_message').at(-1)?.[1]
-  expect(outgoing()).toMatchObject({ content, researchDiscovery: true })
+  expect(outgoing()).toMatchObject({ content, researchDiscovery: true, researchCitations: true })
   const before = useChatStore.getState().sessions.active!.messages
   const id = before.at(-1)?.id
   useChatStore.getState().handleServerMessage('active', { type: 'user_message_replay', content: complete })
@@ -50,12 +50,15 @@ it('requests discovery only from the armed chat and acknowledges enriched SDK re
   reset()
   run('other', content)
   expect(outgoing()).not.toHaveProperty('researchDiscovery')
+  expect(outgoing()).not.toHaveProperty('researchCitations')
   run('active', 'regular chat')
   expect(outgoing()).not.toHaveProperty('researchDiscovery')
+  expect(outgoing()).not.toHaveProperty('researchCitations')
   lifetime.abort()
   reset()
   run('active', content)
   expect(outgoing()).not.toHaveProperty('researchDiscovery')
+  expect(outgoing()).not.toHaveProperty('researchCitations')
 })
 
 it('restores a previous index without initiating work or copying it to the next question', () => {

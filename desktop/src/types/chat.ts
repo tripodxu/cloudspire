@@ -13,7 +13,7 @@ import type { ThemeStateSnapshot } from '../api/themes'
 export type ClientMessage =
   | { type: 'prewarm_session' }
   | { type: 'sync_state' }
-  | { type: 'user_message'; content: string; researchDiscovery?: true; paperScope?: string; attachments?: AttachmentRef[]; sessionReferences?: Array<{ sessionId: string }> }
+  | { type: 'user_message'; content: string; researchDiscovery?: true; researchCitations?: true; paperScope?: string; attachments?: AttachmentRef[]; sessionReferences?: Array<{ sessionId: string }> }
   | {
       type: 'permission_response'
       requestId: string
