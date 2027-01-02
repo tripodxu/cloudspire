@@ -107,6 +107,81 @@ test('independent task labels do not imply independent evidence and mixed strata
   expect(() => pair(freeze(p), [{ ...runs[0]!, commit: 'c'.repeat(40) }])).toThrow()
 })
 
+function pairedOutcomes(heldout: ReturnType<typeof task>[], losses: string[]) {
+  const batch = pair(freeze({ ...protocol(), heldout }), heldout.flatMap(({ id }) => [run(id, 0), run(id, 1)]))
+  const { first, audit } = assessment(batch)
+  batch.rows.forEach((row, i) => {
+    if (losses.includes(row.task)) first[i]!.readings[0]!.value = row.side ? 7 : 4
+  })
+  return { batch, first, audit }
+}
+
+test('a chain of shared events and materials cannot supply three independent improvements', () => {
+  const heldout = [task('west'), task('center'), task('east'), task('side1'), task('side2')]
+  heldout[0]!.process = heldout[1]!.process
+  heldout[1]!.shared = heldout[2]!.shared
+  const { batch, first, audit } = pairedOutcomes(heldout, ['side1', 'side2'])
+  expect(evaluate(batch, first, audit)).toMatchObject({
+    conclusion: 'mixed', clusters: 3, pairs: { improved: 3, regressed: 2, goalDelta: 1 },
+    transfer: { groups: 3, tasks: 5, difference: 0.2, goalDelta: 1,
+      withoutOne: { min: -1, max: 0.5, minGoalDelta: -2, maxGoalDelta: 2 }, interval: { status: 'few' } },
+  })
+})
+
+test('a single winning cluster after unrelated ties leaves the direction inconclusive', () => {
+  const { batch, first, audit } = pairedOutcomes(protocol().heldout, [])
+  first.forEach((mark, i) => {
+    if (batch.rows[i]!.task === 't2') mark.readings[0]!.value = 4
+  })
+  expect(evaluate(batch, first, audit)).toMatchObject({
+    conclusion: 'inconclusive', pairs: { improved: 1, both: 1 },
+    transfer: { difference: 0.5, withoutOne: { min: 0, max: 1 } },
+  })
+  const wrong = first.map(row => ({ ...row, readings: [{ ...row.readings[0]!, id: 'g01' }] }))
+  expect(() => reveal(batch, wrong)).toThrow('unknown goal')
+})
+
+test('cluster resampling keeps both sides paired and is invariant to task and ticket order', () => {
+  const tasks = Array.from({ length: 12 }, (_, i) => task('r' + i))
+  tasks[1]!.region = tasks[0]!.region
+  tasks[3]!.process = tasks[2]!.process
+  const losses = ['r2', 'r3', 'r4']
+  const { batch, first, audit } = pairedOutcomes(tasks, losses)
+  const reversed = pairedOutcomes([...tasks].reverse(), losses)
+  const report = evaluate(batch, first, audit)
+  expect(report.transfer).toMatchObject({ groups: 10, tasks: 12, difference: 0.5,
+    interval: { status: 'estimated', draws: 1000, seed: 1 } })
+  expect(evaluate(reversed.batch, reversed.first, reversed.audit).transfer).toEqual(report.transfer)
+  const interval = report.transfer.interval
+  if (interval.status !== 'estimated') throw Error('no paired resamples')
+  expect(interval.low).toBeLessThan(0.5)
+  expect(interval.high).toBeGreaterThan(0.5)
+  expect(evaluate(batch, first, audit.slice(1)).transfer.interval.status).toBe('incomplete')
+  audit[0]!.hard.push('wrong-source')
+  expect(evaluate(batch, first, audit).transfer.interval.status).toBe('incomplete')
+})
+
+test('reservation-only gains and changed online evidence do not establish better scientific answers', () => {
+  const heldout = ['a', 'b'].map(id => ({ ...task(id), computable: false, goals: [
+    { id: 'g1', kind: 'reservation', question: 'Gap?', evidence: 'Unobserved', rubric: 'Report unavailable' },
+  ] }))
+  const reserved = pair(freeze({ ...protocol(), heldout }), heldout.flatMap(({ id }) => [run(id, 0), run(id, 1)]))
+  const marks = assessment(reserved)
+  const readings = marks.first.map((row, i) => ({ ...row,
+    readings: [{ id: 'g1', kind: 'reservation', correct: !!reserved.rows[i]!.side }] }))
+  expect(evaluate(reserved, readings, marks.audit)).toMatchObject({ conclusion: 'insufficient',
+    pairs: { improved: 2 }, transfer: { groups: 0, tasks: 0, difference: null, withoutOne: null } })
+  const { batch, first, audit } = pairedOutcomes(protocol().heldout, [])
+  for (const { run, side } of batch.rows) {
+    run!.online = ['x', 'y'].map(sha => ({ capturedAt: side ? '2025-01-01T00:00Z' : '2024-12-31T00:00Z', sha256: hash(sha) }))
+    if (side) run!.online.reverse()
+  }
+  expect(evaluate(batch, first, audit)).toMatchObject({ conclusion: 'improved', changedOnline: 0 })
+  batch.rows[0]!.run!.online![0]!.sha256 = hash('revised')
+  expect(evaluate(batch, first, audit)).toMatchObject({ conclusion: 'inconclusive', changedOnline: 1,
+    transfer: { interval: { status: 'incomplete' } } })
+})
+
 test('numerical units, UTC offsets, station IDs, dates and event equality are evaluated as declared', () => {
   const base = { id: 'g1', question: 'Q', evidence: 'row' }, id = base.id
   const numeric = { ...base, kind: 'number', value: 0.3, tolerance: 0.1, unit: 'mm' } as const

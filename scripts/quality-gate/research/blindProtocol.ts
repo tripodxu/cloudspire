@@ -234,8 +234,9 @@ export function normalize(summary: unknown, answer: string, info: unknown) {
 type Run = ReturnType<typeof normalize>
 export type Batch = ReturnType<typeof pair>
 export function pair(plan: Plan, runs: Run[]) {
+  const bySide = new Map(runs.map(run => [run.task + '/' + run.side, run]))
   const rows = plan.heldout.flatMap(task => plan.sides.map((side, index) => {
-    const run = runs.find(r => r.side === side.name && r.task === task.id)
+    const run = bySide.get(task.id + '/' + side.name)
     if (run) {
       const { profiles, ...expected } = task.input
       requireThat(side.commit === run.commit && plan.model === run.model && plan.permission === run.permission &&
@@ -267,8 +268,9 @@ function mask(text: string, plan: Plan) {
 }
 
 export function answers({ plan, rows }: Batch) {
+  const byTask = new Map(plan.heldout.map(task => [task.id, task.goals]))
   return rows.map(({ ticket, task, run }) => {
-    const goals = plan.heldout.find(t => t.id === task)!.goals
+    const goals = byTask.get(task)!
     return { ticket, answer: mask(run?.answer ?? '', plan),
       goals: goals.map((goal, i) => ({ id: 'g' + (i + 1), question: mask(goal.question, plan), kind: goal.kind,
         ...('rubric' in goal && { rubric: mask(goal.rubric, plan) }) })) }
