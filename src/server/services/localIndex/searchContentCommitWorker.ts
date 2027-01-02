@@ -1,5 +1,9 @@
 import { Worker } from 'node:worker_threads'
-import { searchContentCommitFunctions, type SearchContentSourceWrite } from './searchContentIndex.js'
+import {
+  searchContentCommitFunctions,
+  type SearchContentDocumentWrite,
+  type SearchContentSourceWrite,
+} from './searchContentIndex.js'
 
 type Waiter = { resolve: () => void; reject: (error: unknown) => void; signal?: AbortSignal; abort: () => void }
 let active = false
@@ -88,8 +92,12 @@ function commitWorkerScript(): string {
       let open = false;
       try {
         connection.query('ATTACH DATABASE ? AS target').run(job.databasePath); attached |= 1;
-        connection.query('ATTACH DATABASE ? AS spool').run(job.spoolPath); attached |= 2;
-        connection.exec('PRAGMA target.cache_size=-2048; PRAGMA target.synchronous=NORMAL; PRAGMA spool.cache_size=-512');
+        if (job.spoolPath) {
+          connection.query('ATTACH DATABASE ? AS spool').run(job.spoolPath); attached |= 2;
+          connection.exec('PRAGMA target.cache_size=-2048; PRAGMA target.synchronous=NORMAL; PRAGMA spool.cache_size=-512');
+        } else {
+          connection.exec('PRAGMA target.cache_size=-2048; PRAGMA target.synchronous=NORMAL');
+        }
         // Prepared (not query-cached) so every statement is finalized before DETACH.
         const statement = sql => { if (!statements.has(sql)) statements.set(sql, connection.prepare(sql)); return statements.get(sql); };
         const writer = { run: (sql, ...args) => statement(sql).run(...args), get: (sql, ...args) => statement(sql).get(...args) };
@@ -97,8 +105,16 @@ function commitWorkerScript(): string {
         parentPort.postMessage({ type: 'started', id: job.id });
         Atomics.wait(gate, 0, ${GATE_CLAIMED});
         if (Atomics.load(gate, 0) !== ${GATE_COMMIT}) throw new Error('Search commit cancelled');
-        const documents = statement('SELECT jsonlLine, byteStart, byteLength, segmentIndex, role, messageId, timestamp, body, normalizedBody FROM spool.documents ORDER BY seq');
-        applySource(writer, job.source, documents.iterate(), job.append, upsert, insert);
+        if (Array.isArray(job.items)) {
+          for (const item of job.items) {
+            applySource(writer, item.source, item.inlineDocuments ?? [], item.append, upsert, insert);
+          }
+        } else if (job.spoolPath) {
+          const documents = statement('SELECT jsonlLine, byteStart, byteLength, segmentIndex, role, messageId, timestamp, body, normalizedBody FROM spool.documents ORDER BY seq');
+          applySource(writer, job.source, documents.iterate(), job.append, upsert, insert);
+        } else {
+          applySource(writer, job.source, job.inlineDocuments ?? [], job.append, upsert, insert);
+        }
         connection.exec('COMMIT'); open = false;
         return { type: 'complete' };
       } catch (error) {
@@ -235,11 +251,25 @@ function cancelCommitJob(job: CommitJob, reason: unknown): void {
   Atomics.notify(job.gate, 0)
 }
 
-export async function commitSearchContentSpool(options: {
-  databasePath: string
-  spoolPath: string
+export type SearchContentBatchCommitItem = {
   source: SearchContentSourceWrite
   append: boolean
+  inlineDocuments: SearchContentDocumentWrite[]
+}
+
+export type CommitSearchContentSpoolOptions = (
+  | { spoolPath: string; inlineDocuments?: undefined }
+  | { spoolPath?: undefined; inlineDocuments: SearchContentDocumentWrite[] }
+) & {
+  databasePath: string
+  source: SearchContentSourceWrite
+  append: boolean
+  signal?: AbortSignal
+  onStarted?: () => void
+}
+
+async function enqueueCommitJob(options: {
+  payload: Record<string, unknown>
   signal?: AbortSignal
   onStarted?: () => void
 }): Promise<void> {
@@ -268,11 +298,39 @@ export async function commitSearchContentSpool(options: {
     options.signal?.addEventListener('abort', job.abort, { once: true })
     worker.postMessage({
       id: job.id,
-      databasePath: options.databasePath,
-      spoolPath: options.spoolPath,
-      source: options.source,
-      append: options.append,
+      ...options.payload,
       gate: gate.buffer,
     })
+  })
+}
+
+export async function commitSearchContentSpool(options: CommitSearchContentSpoolOptions): Promise<void> {
+  return enqueueCommitJob({
+    payload: {
+      databasePath: options.databasePath,
+      ...(options.spoolPath !== undefined ? { spoolPath: options.spoolPath } : { inlineDocuments: options.inlineDocuments }),
+      source: options.source,
+      append: options.append,
+    },
+    signal: options.signal,
+    onStarted: options.onStarted,
+  })
+}
+
+export async function commitSearchContentBatch(options: {
+  databasePath: string
+  items: SearchContentBatchCommitItem[]
+  signal?: AbortSignal
+  onStarted?: () => void
+}): Promise<void> {
+  if (options.signal?.aborted) return Promise.reject(options.signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  if (options.items.length === 0) return
+  return enqueueCommitJob({
+    payload: {
+      databasePath: options.databasePath,
+      items: options.items,
+    },
+    signal: options.signal,
+    onStarted: options.onStarted,
   })
 }

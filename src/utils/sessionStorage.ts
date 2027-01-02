@@ -30,7 +30,7 @@ import {
   isSessionPersistenceDisabled,
   switchSession,
 } from '../bootstrap/state.js'
-import { builtInCommandNames } from '../commands.js'
+import { builtInCommandNames } from '../commands/builtInCommandNames.js'
 import { COMMAND_NAME_TAG, TICK_TAG } from '../constants/xml.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import * as sessionIngress from '../services/api/sessionIngress.js'
@@ -683,10 +683,15 @@ class Project {
     try {
       const identity = await stat(filePath)
       const previous = this.transcriptFileIdentities.get(filePath)
-      if (!previous || (previous.dev === identity.dev && previous.ino === identity.ino)) return
+      if (!previous) return
+      if (previous.dev === identity.dev && previous.ino === identity.ino) {
+        previous.verifiedAt = Date.now()
+        return
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return
     }
+    this.transcriptFileIdentities.delete(filePath)
     this.excludeMessageUuids(messageSet, sessionId)
     messageSet.clear()
     const queue = this.writeQueues.get(filePath)
@@ -706,7 +711,11 @@ class Project {
     string,
     Array<{ entry: Entry; identity: { dev: number; ino: number } }>
   >()
-  private transcriptFileIdentities = new Map<string, { dev: number; ino: number }>()
+  private transcriptFileIdentities = new Map<
+    string,
+    { dev: number; ino: number; verifiedAt?: number }
+  >()
+  private readonly PREPARE_IDENTITY_TTL_MS = 1_000
   private flushTimer: ReturnType<typeof setTimeout> | null = null
   private activeDrain: Promise<void> | null = null
   private flushInFlight: Promise<void> | null = null
@@ -726,6 +735,7 @@ class Project {
     this.flushInFlight = null
     this.messageCacheInvalidationPending = false
     this.writeQueues = new Map()
+    this.transcriptFileIdentities.clear()
   }
 
   private incrementPendingWrites(): void {
@@ -743,7 +753,7 @@ class Project {
     }
   }
 
-  private async trackWrite<T>(fn: () => Promise<T>): Promise<T> {
+  async trackWrite<T>(fn: () => Promise<T>): Promise<T> {
     this.incrementPendingWrites()
     try {
       return await fn()
@@ -768,7 +778,7 @@ class Project {
         try {
           const info = await file.stat()
           if (!info.isFile()) throw new Error(`Refusing non-regular transcript target: ${filePath}`)
-          identity = { dev: info.dev, ino: info.ino }
+          identity = { dev: info.dev, ino: info.ino, verifiedAt: Date.now() }
           this.transcriptFileIdentities.set(filePath, identity)
         } finally {
           await file.close()
@@ -805,6 +815,14 @@ class Project {
   // same path cannot receive a batch belonging to the deleted transcript.
   async prepareTranscriptFile(filePath: string): Promise<void> {
     if (this.shouldSkipPersistence()) return
+    const cached = this.transcriptFileIdentities.get(filePath)
+    if (
+      cached &&
+      cached.verifiedAt !== undefined &&
+      Date.now() - cached.verifiedAt < this.PREPARE_IDENTITY_TTL_MS
+    ) {
+      return
+    }
     await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
     if (this.shouldSkipPersistence()) return
     const noFollow = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW
@@ -812,7 +830,11 @@ class Project {
     try {
       const identity = await file.stat()
       if (!identity.isFile()) throw new Error(`Refusing non-regular transcript target: ${filePath}`)
-      this.transcriptFileIdentities.set(filePath, { dev: identity.dev, ino: identity.ino })
+      this.transcriptFileIdentities.set(filePath, {
+        dev: identity.dev,
+        ino: identity.ino,
+        verifiedAt: Date.now(),
+      })
     } finally {
       await file.close()
     }
@@ -844,12 +866,21 @@ class Project {
         file = await fsOpen(filePath, constants.O_WRONLY | constants.O_APPEND | noFollow)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        this.transcriptFileIdentities.delete(filePath)
         this.discardQueuedEntries(batch)
         continue
       }
       try {
         const identity = await file.stat()
         if (!identity.isFile()) throw new Error(`Refusing non-regular transcript target: ${filePath}`)
+        const cachedIdentity = this.transcriptFileIdentities.get(filePath)
+        if (
+          cachedIdentity &&
+          cachedIdentity.dev === identity.dev &&
+          cachedIdentity.ino === identity.ino
+        ) {
+          cachedIdentity.verifiedAt = Date.now()
+        }
         let content = ''
         for (const item of batch) {
           if (this.shouldSkipPersistence() ||
@@ -1313,7 +1344,13 @@ class Project {
       const slug = getPlanSlugCache().get(sessionId)
 
       for (const message of messages) {
-        if (this.filterPersistableMessages([message]).length === 0) continue
+        if (this.shouldSkipPersistence()) {
+          this.excludeMessageUuids(messages.map(m => m.uuid), sessionId)
+          this.pendingEntries = []
+          this.currentSessionLastPrompt = undefined
+          break
+        }
+        if (this.isMessageExcluded(message.uuid, sessionId)) continue
         const isCompactBoundary = isCompactBoundaryMessage(message)
 
         // For tool_result messages, use the assistant message UUID from the message
@@ -1365,9 +1402,10 @@ class Project {
       // the --resume picker shows what the user was last doing.
       // Overwritten every turn by design.
       if (!isSidechain && !this.shouldSkipPersistence()) {
-        const text = getFirstMeaningfulUserMessageTextContent(
-          this.filterPersistableMessages(messages),
-        )
+        const persistable = this.excludedMessages.has(sessionId)
+          ? messages.filter(m => !this.isMessageExcluded(m.uuid, sessionId))
+          : messages
+        const text = getFirstMeaningfulUserMessageTextContent(persistable)
         if (text) {
           const flat = text.replace(/\n/g, ' ').trim()
           this.currentSessionLastPrompt =
@@ -1711,7 +1749,7 @@ export type TeamInfo = {
 export async function recordTranscript(
   messages: Message[],
   teamInfo?: TeamInfo,
-  startingParentUuidHint?: UUID,
+  startingParentUuidHint?: UUID | Promise<UUID | null>,
   allMessages?: readonly Message[],
   readContextScope?: () => Promise<string | undefined>,
 ): Promise<UUID | null> {
@@ -1719,10 +1757,38 @@ export async function recordTranscript(
   const cleanedMessages = project.filterPersistableMessages(
     cleanMessagesForLogging(messages, allMessages),
   )
-  if (cleanedMessages.length === 0) return null
+  // A filtered block (progress, REPL wrapper, etc.) must not break the chain.
+  if (cleanedMessages.length === 0) {
+    return typeof startingParentUuidHint === 'object' ? startingParentUuidHint : null
+  }
   const sessionId = getSessionId() as UUID
+  // Register before yielding, so a flush also covers blocks waiting behind
+  // earlier inserts. Filtering stays synchronous with the persistence policy.
+  return project.trackWrite(async () => {
+    const parent = typeof startingParentUuidHint === 'object'
+      ? await startingParentUuidHint
+      : startingParentUuidHint
+    if (!isActiveTranscript(project, sessionId)) return null
+    return appendCleanedTranscript(project, sessionId, cleanedMessages, teamInfo, parent ?? undefined, readContextScope)
+  })
+}
+
+function isActiveTranscript(project: Project, sessionId: UUID): boolean {
+  return (getSessionId() as UUID) === sessionId && getProject() === project
+}
+
+async function appendCleanedTranscript(
+  project: Project,
+  sessionId: UUID,
+  cleanedMessages: Transcript,
+  teamInfo?: TeamInfo,
+  startingParentUuidHint?: UUID,
+  readContextScope?: () => Promise<string | undefined>,
+): Promise<UUID | null> {
   const messageSet = await getSessionMessages(sessionId)
+  if (!isActiveTranscript(project, sessionId)) return null
   await project.discardDeletedTranscriptHistory(messageSet, sessionId)
+  if (!isActiveTranscript(project, sessionId)) return null
   const newMessages: typeof cleanedMessages = []
   let startingParentUuid: UUID | undefined = startingParentUuidHint &&
     !project.isMessageExcluded(startingParentUuidHint) && messageSet.has(startingParentUuidHint)
@@ -1742,7 +1808,7 @@ export async function recordTranscript(
     }
   }
   if (newMessages.length > 0) {
-    await getProject().insertMessageChain(
+    await project.insertMessageChain(
       newMessages,
       false,
       undefined,
@@ -4822,17 +4888,31 @@ function transformMessagesForExternalTranscript(
   }) as Transcript
 }
 
+const EMPTY_REPL_IDS = new Set<string>()
+
+function hasUserToolResult(messages: readonly Message[]): boolean {
+  for (const m of messages) {
+    if (m.type === 'user' && Array.isArray(m.message.content)) {
+      for (const b of m.message.content) {
+        if (b.type === 'tool_result') return true
+      }
+    }
+  }
+  return false
+}
+
 export function cleanMessagesForLogging(
   messages: Message[],
   allMessages: readonly Message[] = messages,
 ): Transcript {
   const filtered = messages.filter(isLoggableMessage) as Transcript
-  return getUserType() !== 'ant'
-    ? transformMessagesForExternalTranscript(
-        filtered,
-        collectReplIds(allMessages),
-      )
-    : filtered
+  if (filtered.length === 0 || getUserType() === 'ant') {
+    return filtered
+  }
+  const replIds = hasUserToolResult(filtered)
+    ? collectReplIds(allMessages)
+    : EMPTY_REPL_IDS
+  return transformMessagesForExternalTranscript(filtered, replIds)
 }
 
 /**

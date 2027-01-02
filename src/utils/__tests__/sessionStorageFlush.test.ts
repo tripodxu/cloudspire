@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 
 import {
+  buildConversationChain,
   enqueueSessionEntryAfterPendingForTesting,
   flushSessionStorage,
   getTranscriptPathForSession,
@@ -16,6 +17,7 @@ import {
 import { switchSession } from '../../bootstrap/state.js'
 import { asAgentId, type SessionId } from '../../types/ids.js'
 import type { CustomTitleMessage } from '../../types/logs.js'
+import type { Message } from '../../types/message.js'
 
 const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
 const originalTranscriptEntrypoint = process.env.CLOUDSPIRE_TRANSCRIPT_ENTRYPOINT
@@ -243,6 +245,41 @@ describe('sessionStorage flush', () => {
     expect(cliTranscript).not.toContain('must remain filtered outside desktop')
   })
 
+  it('restores the user and ordered content blocks after overlapping SDK writes and an immediate flush', async () => {
+    const { QueryEngine } = await import('../../QueryEngine.js')
+    const { createUserMessage, createAssistantMessage } = await import('../messages.js')
+    const sessionId = crypto.randomUUID()
+    switchSession(sessionId as SessionId)
+    resetProjectForTesting()
+    const engine = new QueryEngine({} as never)
+    const messages: Message[] = [createUserMessage({ content: 'first prompt' })]
+    const append = () => engine['recordTranscriptIncremental'](messages)
+    await append()
+    const pending = []
+    for (let n = 0; n < 12; n++) {
+      const block = createAssistantMessage({ content: String(n) })
+      block.message.id = 'one-reply'
+      messages.push(block)
+      pending.push(append())
+      await Promise.resolve()
+    }
+    await flushSessionStorage()
+    const loaded = await loadTranscriptFile(getTranscriptPathForSession(sessionId))
+    await Promise.all(pending)
+    const leaf = loaded.messages.get(messages.at(-1)!.uuid)
+    expect(leaf).toBeDefined()
+    expect(buildConversationChain(loaded.messages, leaf!).map(m => m.uuid))
+      .toEqual(messages.map(m => m.uuid))
+
+    // A rewind can replace the last item without changing the array length.
+    const replacement = createUserMessage({ content: 'edited' })
+    messages[messages.length - 1] = replacement
+    await append()
+    await flushSessionStorage()
+    const rewound = await loadTranscriptFile(getTranscriptPathForSession(sessionId))
+    expect(rewound.messages.get(replacement.uuid)?.parentUuid).toBe(messages.at(-2)!.uuid)
+  })
+
   it('drains writes that are queued by pending operations during flush', async () => {
     const transcriptPath = path.join(tmpDir, 'late-enqueue.jsonl')
     const entry: CustomTitleMessage = {
@@ -261,5 +298,50 @@ describe('sessionStorage flush', () => {
 
     const content = await fs.readFile(transcriptPath, 'utf-8')
     expect(content).toContain('"customTitle":"late enqueue"')
+  })
+
+  it('reuses cached transcript file identity across incremental writes and invalidates immediately if unlinked', async () => {
+    const sessionId = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+    switchSession(sessionId as SessionId)
+    resetProjectForTesting()
+
+    const msg1 = {
+      type: 'user',
+      uuid: '10000000-0000-4000-8000-000000000001',
+      timestamp: '2026-07-21T00:00:00.000Z',
+      message: { role: 'user', content: 'first message' },
+    }
+    const msg2 = {
+      type: 'assistant',
+      uuid: '10000000-0000-4000-8000-000000000002',
+      timestamp: '2026-07-21T00:00:01.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'first reply' }] },
+    }
+    const msg3 = {
+      type: 'user',
+      uuid: '10000000-0000-4000-8000-000000000003',
+      timestamp: '2026-07-21T00:00:02.000Z',
+      message: { role: 'user', content: 'after unlink' },
+    }
+
+    await recordTranscript([msg1] as never[])
+    const last1 = await recordTranscript([msg2] as never[], undefined, msg1.uuid as never, [msg1, msg2] as never[])
+    expect(last1).toBe(msg2.uuid)
+    await flushSessionStorage()
+
+    const transcriptPath = getTranscriptPathForSession(sessionId)
+    const beforeUnlink = await fs.readFile(transcriptPath, 'utf-8')
+    expect(beforeUnlink).toContain('first message')
+    expect(beforeUnlink).toContain('first reply')
+
+    // Deleting the transcript on disk must invalidate the cached identity so
+    // the next turn cleanly creates a new file without reviving discarded history.
+    await fs.unlink(transcriptPath)
+    await recordTranscript([msg3] as never[], undefined, msg2.uuid as never, [msg1, msg2, msg3] as never[])
+    await flushSessionStorage()
+
+    const afterUnlink = await fs.readFile(transcriptPath, 'utf-8')
+    expect(afterUnlink).toContain('after unlink')
+    expect(afterUnlink).not.toContain('first message')
   })
 })

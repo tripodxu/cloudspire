@@ -2,7 +2,12 @@ import { mkdtemp, open, rm, type FileHandle } from 'node:fs/promises'
 import { Database } from 'bun:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { commitSearchContentSpool, withSearchProjectionBudget } from './searchContentCommitWorker.js'
+import {
+  commitSearchContentBatch,
+  commitSearchContentSpool,
+  withSearchProjectionBudget,
+  type SearchContentBatchCommitItem,
+} from './searchContentCommitWorker.js'
 import { yieldToHistoryReaders } from '../boundedSessionHistory.js'
 import {
   getCommandMetadataDisplayText,
@@ -69,6 +74,9 @@ export interface SearchContentProjector {
   projectSource(
     candidate: SearchContentSourceCandidate,
   ): Promise<SearchContentProjectResult>
+  projectSourcesBatch?(
+    candidates: readonly SearchContentSourceCandidate[],
+  ): Promise<SearchContentProjectResult[]>
   deleteSource(path: string): { kind: 'deleted' } | Promise<{ kind: 'deleted' }>
 }
 
@@ -87,6 +95,11 @@ export type SearchContentProjectorOptions = {
 const READ_BUFFER_BYTES = 256 * 1024
 export const SEARCH_CONTENT_BATCH_BYTES = 4 * 1024 * 1024
 const SEARCH_CONTENT_BATCH_DOCUMENTS = 256
+export const SEARCH_CONTENT_INLINE_MAX_DOCUMENTS = 64
+export const SEARCH_CONTENT_INLINE_MAX_BYTES = 128 * 1024
+export const SEARCH_CONTENT_BATCH_COMMIT_MAX_SOURCES = 25
+export const SEARCH_CONTENT_BATCH_COMMIT_MAX_BYTES = 2 * 1024 * 1024
+export const SEARCH_CONTENT_BATCH_COMMIT_MAX_DOCUMENTS = 1024
 
 function extractPlainTextBlocks(content: unknown): string[] {
   if (typeof content === 'string') {
@@ -223,7 +236,7 @@ async function readCompleteLines(options: {
   startingLine: number
   signal?: AbortSignal
   maxJsonlLineBytes: number
-  writeBatch: (documents: SearchContentDocumentWrite[], bytes: number) => void
+  writeBatch: (documents: SearchContentDocumentWrite[], bytes: number) => void | Promise<void>
 }): Promise<{
   documentCount: number
   indexedBytes: number
@@ -236,7 +249,7 @@ async function readCompleteLines(options: {
   const flush = async () => {
     if (!documents.length) return
     throwIfAborted(options.signal)
-    options.writeBatch(documents, batchBytes)
+    await options.writeBatch(documents, batchBytes)
     documentCount += documents.length
     documents = []
     batchBytes = 0
@@ -333,179 +346,448 @@ export function createSearchContentProjector(
     return { kind: 'deleted' }
   }
 
-  return {
-    async projectSource(candidate) {
-      return withSearchProjectionBudget(options.signal, async () => {
-        throwIfAborted(options.signal)
-        const existing = options.index.getSource(candidate.path)
-        let action: 'full' | 'append' | 'rebuild' = existing ? 'rebuild' : 'full'
-        let start = 0
-        let startingLine = 0
+  type StagedSource =
+    | { kind: 'done'; result: SearchContentProjectResult }
+    | {
+      kind: 'inline'
+      source: SearchContentSourceWrite
+      append: boolean
+      documents: SearchContentDocumentWrite[]
+      documentBytes: number
+      result: Extract<SearchContentProjectResult, { kind: 'indexed' }>
+    }
+    | {
+      kind: 'spool'
+      source: SearchContentSourceWrite
+      append: boolean
+      spool: Database
+      spoolPath: string
+      spoolDirectory: string
+      result: Extract<SearchContentProjectResult, { kind: 'indexed' }>
+    }
 
-        if (existing) {
-          const previous = deserializeSourceFingerprint(existing.fingerprint)
-          const change = previous
-            ? await detectSourceChange({
-              path: candidate.path,
-              previous,
-              parserVersion,
-            })
-            : { kind: 'rebuild', reason: 'rewrite' } as const
-          if (change.kind === 'retry') return change
-          if (change.kind === 'deleted') return remove(candidate.path)
-          if (change.kind === 'unchanged') {
-            if (
-              existing.projectPath !== candidate.projectPath ||
-              existing.ownerSessionId !== candidate.ownerSessionId ||
-              existing.ownerTranscriptPath !== candidate.ownerTranscriptPath ||
-              existing.modifiedAtMs !== candidate.modifiedAtMs
-            ) {
-              options.index.appendSource({
-                ...existing,
-                projectPath: candidate.projectPath,
-                ownerSessionId: candidate.ownerSessionId,
-                ownerTranscriptPath: candidate.ownerTranscriptPath,
-                modifiedAtMs: candidate.modifiedAtMs,
-                updatedAtMs: now(),
-              }, [])
-            }
-            return {
-              kind: 'indexed',
-              action: 'unchanged',
-              state: existing.state,
-              indexedBytes: existing.indexedBytes,
-              indexedLines: existing.indexedLines,
-              documentCount: 0,
-            }
-          }
-          if (change.kind === 'append') {
-            action = 'append'
-            start = change.readFrom
-            startingLine = existing.indexedLines
-          }
+  const stageSource = async (
+    candidate: SearchContentSourceCandidate,
+    allowBatchedUnchangedMetadata: boolean,
+  ): Promise<StagedSource> => {
+    throwIfAborted(options.signal)
+    const existing = options.index.getSource(candidate.path)
+    let action: 'full' | 'append' | 'rebuild' = existing ? 'rebuild' : 'full'
+    let start = 0
+    let startingLine = 0
+
+    if (existing) {
+      const previous = deserializeSourceFingerprint(existing.fingerprint)
+      const change = previous
+        ? await detectSourceChange({
+          path: candidate.path,
+          previous,
+          parserVersion,
+        })
+        : { kind: 'rebuild', reason: 'rewrite' } as const
+      if (change.kind === 'retry') return { kind: 'done', result: change }
+      if (change.kind === 'deleted') return { kind: 'done', result: remove(candidate.path) }
+      if (change.kind === 'unchanged') {
+        const unchangedResult: Extract<SearchContentProjectResult, { kind: 'indexed' }> = {
+          kind: 'indexed',
+          action: 'unchanged',
+          state: existing.state,
+          indexedBytes: existing.indexedBytes,
+          indexedLines: existing.indexedLines,
+          documentCount: 0,
         }
-
-        let handle: FileHandle | undefined
-        let spool: Database | undefined
-        let spoolDirectory: string | undefined
-        try {
-          const readSnapshot = await captureSourceFingerprint({
-            path: candidate.path,
-            indexedBytes: start,
-            parserVersion,
-          })
-          throwIfAborted(options.signal)
-          handle = await open(candidate.path, 'r')
-          const before = await handle.stat()
-          if (!snapshotMatchesFingerprint(before, readSnapshot)) {
-            return { kind: 'retry', reason: 'changed-during-read' }
-          }
-          spoolDirectory = await mkdtemp(join(tmpdir(), 'claude-search-spool-'))
-          const spoolPath = join(spoolDirectory, 'documents.sqlite')
-          spool = new Database(spoolPath)
-          spool.exec('PRAGMA journal_mode=OFF; PRAGMA cache_size=-512; PRAGMA temp_store=FILE; CREATE TABLE documents (seq INTEGER PRIMARY KEY, jsonlLine INTEGER, byteStart INTEGER, byteLength INTEGER, segmentIndex INTEGER, role TEXT, messageId TEXT, timestamp TEXT, body TEXT, normalizedBody TEXT)')
-          const insert = spool.query('INSERT INTO documents (jsonlLine, byteStart, byteLength, segmentIndex, role, messageId, timestamp, body, normalizedBody) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          const activeSpool = spool
-          const reduced = await readCompleteLines({
-            handle,
-            start,
-            end: readSnapshot.size,
-            startingLine,
-            signal: options.signal,
-            maxJsonlLineBytes,
-            writeBatch(documents, bytes) {
-              options.onBatch?.({ documents: documents.length, bytes })
-              throwIfAborted(options.signal)
-              activeSpool.transaction(() => {
-                for (const document of documents) insert.run(document.jsonlLine, document.byteStart, document.byteLength, document.segmentIndex, document.role, document.messageId, document.timestamp, document.body, document.normalizedBody)
-              })()
-            },
-          })
-          insert.finalize()
-          const after = await handle.stat()
-          if (!snapshotMatchesFingerprint(after, readSnapshot)) {
-            return { kind: 'retry', reason: 'changed-during-read' }
-          }
-          await handle.close()
-          handle = undefined
-
-          const commitSnapshot = await captureSourceFingerprint({
-            path: candidate.path,
-            indexedBytes: reduced.indexedBytes,
-            parserVersion,
-          })
-          if (!sameReadSnapshot(readSnapshot, commitSnapshot)) {
-            return { kind: 'retry', reason: 'changed-during-read' }
-          }
-          const verified = await verifyFingerprint({
-            path: candidate.path,
-            expected: commitSnapshot,
-          })
-          if (verified.kind !== 'unchanged') {
-            return verified.kind === 'retry'
-              ? verified
-              : { kind: 'retry', reason: 'changed-during-read' }
-          }
-          throwIfAborted(options.signal)
-
-          const state: SearchContentSourceState = reduced.lineTooLarge
-            ? 'degraded'
-            : reduced.indexedBytes < commitSnapshot.size ? 'pending' : 'ready'
-          const source: SearchContentSourceWrite = {
-            path: candidate.path,
+        if (
+          existing.projectPath !== candidate.projectPath ||
+          existing.ownerSessionId !== candidate.ownerSessionId ||
+          existing.ownerTranscriptPath !== candidate.ownerTranscriptPath ||
+          existing.modifiedAtMs !== candidate.modifiedAtMs
+        ) {
+          const updatedSource: SearchContentSourceWrite = {
+            ...existing,
             projectPath: candidate.projectPath,
             ownerSessionId: candidate.ownerSessionId,
             ownerTranscriptPath: candidate.ownerTranscriptPath,
             modifiedAtMs: candidate.modifiedAtMs,
-            sizeBytes: commitSnapshot.size,
-            mtimeMs: commitSnapshot.mtimeMs,
-            fileIdentity: commitSnapshot.fileIdentity,
-            fingerprint: serializeSourceFingerprint(commitSnapshot),
-            indexedBytes: reduced.indexedBytes,
-            indexedLines: reduced.indexedLines,
-            parserVersion,
-            state,
-            lastErrorCode: reduced.lineTooLarge
-              ? SEARCH_CONTENT_LINE_TOO_LARGE
-              : null,
             updatedAtMs: now(),
           }
-          if (options.database.path) {
-            spool.clearQueryCache()
-            spool.close()
-            spool = undefined
-            await commitSearchContentSpool({ databasePath: options.database.path, spoolPath, source, append: action === 'append', signal: options.signal, onStarted: options.onCommitStarted })
-          } else {
-            // Custom/in-memory databases cannot be reopened in another thread.
-            // They retain the same bounded iterator and atomic transaction API.
-            const selectStmt = spool.query('SELECT jsonlLine, byteStart, byteLength, segmentIndex, role, messageId, timestamp, body, normalizedBody FROM documents ORDER BY seq')
-            try {
-              const documents = selectStmt.iterate() as Iterable<SearchContentDocumentWrite>
-              if (action === 'append') options.index.appendSource(source, documents)
-              else options.index.replaceSource(source, documents)
-            } finally {
-              selectStmt.finalize()
+          if (allowBatchedUnchangedMetadata) {
+            return {
+              kind: 'inline',
+              source: updatedSource,
+              append: true,
+              documents: [],
+              documentBytes: 0,
+              result: unchangedResult,
             }
           }
-          return {
-            kind: 'indexed',
-            action,
-            state,
-            indexedBytes: reduced.indexedBytes,
-            indexedLines: reduced.indexedLines,
-            documentCount: reduced.documentCount,
-          }
-        } catch (error) {
-          if (isMissing(error)) return remove(candidate.path)
-          return retry()
-        } finally {
-          await handle?.close().catch(() => {})
-          if (spool) {
-            try { spool.clearQueryCache() } catch { /* ignore */ }
-            spool.close()
-          }
-          if (spoolDirectory) await rm(spoolDirectory, { recursive: true, force: true })
+          options.index.appendSource(updatedSource, [])
         }
+        return { kind: 'done', result: unchangedResult }
+      }
+      if (change.kind === 'append') {
+        action = 'append'
+        start = change.readFrom
+        startingLine = existing.indexedLines
+      }
+    }
+
+    let handle: FileHandle | undefined
+    let spool: Database | undefined
+    let spoolDirectory: string | undefined
+    let spoolPath: string | undefined
+    let insertStmt: ReturnType<Database['query']> | undefined
+    let transferredSpool = false
+    const inlineDocuments: SearchContentDocumentWrite[] = []
+    let inlineBytes = 0
+    let spilled = false
+
+    const ensureSpool = async (): Promise<void> => {
+      if (spool) return
+      spoolDirectory = await mkdtemp(join(tmpdir(), 'claude-search-spool-'))
+      spoolPath = join(spoolDirectory, 'documents.sqlite')
+      spool = new Database(spoolPath)
+      spool.exec('PRAGMA journal_mode=OFF; PRAGMA cache_size=-512; PRAGMA temp_store=FILE; CREATE TABLE documents (seq INTEGER PRIMARY KEY, jsonlLine INTEGER, byteStart INTEGER, byteLength INTEGER, segmentIndex INTEGER, role TEXT, messageId TEXT, timestamp TEXT, body TEXT, normalizedBody TEXT)')
+      insertStmt = spool.query('INSERT INTO documents (jsonlLine, byteStart, byteLength, segmentIndex, role, messageId, timestamp, body, normalizedBody) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      if (inlineDocuments.length > 0) {
+        const activeSpool = spool
+        const activeInsert = insertStmt
+        activeSpool.transaction(() => {
+          for (const document of inlineDocuments) {
+            activeInsert.run(document.jsonlLine, document.byteStart, document.byteLength, document.segmentIndex, document.role, document.messageId, document.timestamp, document.body, document.normalizedBody)
+          }
+        })()
+        inlineDocuments.length = 0
+        inlineBytes = 0
+      }
+      spilled = true
+    }
+
+    try {
+      const readSnapshot = await captureSourceFingerprint({
+        path: candidate.path,
+        indexedBytes: start,
+        parserVersion,
+      })
+      throwIfAborted(options.signal)
+      handle = await open(candidate.path, 'r')
+      const before = await handle.stat()
+      if (!snapshotMatchesFingerprint(before, readSnapshot)) {
+        return { kind: 'done', result: { kind: 'retry', reason: 'changed-during-read' } }
+      }
+      const reduced = await readCompleteLines({
+        handle,
+        start,
+        end: readSnapshot.size,
+        startingLine,
+        signal: options.signal,
+        maxJsonlLineBytes,
+        async writeBatch(documents, bytes) {
+          options.onBatch?.({ documents: documents.length, bytes })
+          throwIfAborted(options.signal)
+          if (
+            !spilled &&
+            inlineDocuments.length + documents.length <= SEARCH_CONTENT_INLINE_MAX_DOCUMENTS &&
+            inlineBytes + bytes <= SEARCH_CONTENT_INLINE_MAX_BYTES
+          ) {
+            inlineDocuments.push(...documents)
+            inlineBytes += bytes
+            return
+          }
+          await ensureSpool()
+          throwIfAborted(options.signal)
+          const activeSpool = spool!
+          const activeInsert = insertStmt!
+          activeSpool.transaction(() => {
+            for (const document of documents) {
+              activeInsert.run(document.jsonlLine, document.byteStart, document.byteLength, document.segmentIndex, document.role, document.messageId, document.timestamp, document.body, document.normalizedBody)
+            }
+          })()
+        },
+      })
+      if (insertStmt) {
+        insertStmt.finalize()
+        insertStmt = undefined
+      }
+      const after = await handle.stat()
+      if (!snapshotMatchesFingerprint(after, readSnapshot)) {
+        return { kind: 'done', result: { kind: 'retry', reason: 'changed-during-read' } }
+      }
+      await handle.close()
+      handle = undefined
+
+      const commitSnapshot = await captureSourceFingerprint({
+        path: candidate.path,
+        indexedBytes: reduced.indexedBytes,
+        parserVersion,
+      })
+      if (!sameReadSnapshot(readSnapshot, commitSnapshot)) {
+        return { kind: 'done', result: { kind: 'retry', reason: 'changed-during-read' } }
+      }
+      const verified = await verifyFingerprint({
+        path: candidate.path,
+        expected: commitSnapshot,
+      })
+      if (verified.kind !== 'unchanged') {
+        return {
+          kind: 'done',
+          result: verified.kind === 'retry'
+            ? verified
+            : { kind: 'retry', reason: 'changed-during-read' },
+        }
+      }
+      throwIfAborted(options.signal)
+
+      const state: SearchContentSourceState = reduced.lineTooLarge
+        ? 'degraded'
+        : reduced.indexedBytes < commitSnapshot.size ? 'pending' : 'ready'
+      const source: SearchContentSourceWrite = {
+        path: candidate.path,
+        projectPath: candidate.projectPath,
+        ownerSessionId: candidate.ownerSessionId,
+        ownerTranscriptPath: candidate.ownerTranscriptPath,
+        modifiedAtMs: candidate.modifiedAtMs,
+        sizeBytes: commitSnapshot.size,
+        mtimeMs: commitSnapshot.mtimeMs,
+        fileIdentity: commitSnapshot.fileIdentity,
+        fingerprint: serializeSourceFingerprint(commitSnapshot),
+        indexedBytes: reduced.indexedBytes,
+        indexedLines: reduced.indexedLines,
+        parserVersion,
+        state,
+        lastErrorCode: reduced.lineTooLarge
+          ? SEARCH_CONTENT_LINE_TOO_LARGE
+          : null,
+        updatedAtMs: now(),
+      }
+      const result: Extract<SearchContentProjectResult, { kind: 'indexed' }> = {
+        kind: 'indexed',
+        action,
+        state,
+        indexedBytes: reduced.indexedBytes,
+        indexedLines: reduced.indexedLines,
+        documentCount: reduced.documentCount,
+      }
+      if (!spilled) {
+        return {
+          kind: 'inline',
+          source,
+          append: action === 'append',
+          documents: inlineDocuments,
+          documentBytes: inlineBytes,
+          result,
+        }
+      }
+      transferredSpool = true
+      return {
+        kind: 'spool',
+        source,
+        append: action === 'append',
+        spool: spool!,
+        spoolPath: spoolPath!,
+        spoolDirectory: spoolDirectory!,
+        result,
+      }
+    } catch (error) {
+      if (isMissing(error)) return { kind: 'done', result: remove(candidate.path) }
+      return { kind: 'done', result: retry() }
+    } finally {
+      await handle?.close().catch(() => {})
+      if (insertStmt) {
+        try { insertStmt.finalize() } catch { /* ignore */ }
+      }
+      if (!transferredSpool) {
+        if (spool) {
+          try { spool.clearQueryCache() } catch { /* ignore */ }
+          spool.close()
+        }
+        if (spoolDirectory) await rm(spoolDirectory, { recursive: true, force: true })
+      }
+    }
+  }
+
+  const commitInlineSingle = async (
+    staged: Extract<StagedSource, { kind: 'inline' }>,
+  ): Promise<SearchContentProjectResult> => {
+    try {
+      if (options.database.path) {
+        await commitSearchContentSpool({
+          databasePath: options.database.path,
+          inlineDocuments: staged.documents,
+          source: staged.source,
+          append: staged.append,
+          signal: options.signal,
+          onStarted: options.onCommitStarted,
+        })
+      } else if (staged.append) {
+        options.index.appendSource(staged.source, staged.documents)
+      } else {
+        options.index.replaceSource(staged.source, staged.documents)
+      }
+      return staged.result
+    } catch (error) {
+      if (isMissing(error)) return remove(staged.source.path)
+      return retry()
+    }
+  }
+
+  const commitSpooled = async (
+    staged: Extract<StagedSource, { kind: 'spool' }>,
+  ): Promise<SearchContentProjectResult> => {
+    let spool: Database | undefined = staged.spool
+    try {
+      if (options.database.path) {
+        spool.clearQueryCache()
+        spool.close()
+        spool = undefined
+        await commitSearchContentSpool({
+          databasePath: options.database.path,
+          spoolPath: staged.spoolPath,
+          source: staged.source,
+          append: staged.append,
+          signal: options.signal,
+          onStarted: options.onCommitStarted,
+        })
+      } else {
+        // Custom/in-memory databases cannot be reopened in another thread.
+        // They retain the same bounded iterator and atomic transaction API.
+        const selectStmt = spool.query('SELECT jsonlLine, byteStart, byteLength, segmentIndex, role, messageId, timestamp, body, normalizedBody FROM documents ORDER BY seq')
+        try {
+          const documents = selectStmt.iterate() as Iterable<SearchContentDocumentWrite>
+          if (staged.append) options.index.appendSource(staged.source, documents)
+          else options.index.replaceSource(staged.source, documents)
+        } finally {
+          selectStmt.finalize()
+        }
+      }
+      return staged.result
+    } catch (error) {
+      if (isMissing(error)) return remove(staged.source.path)
+      return retry()
+    } finally {
+      if (spool) {
+        try { spool.clearQueryCache() } catch { /* ignore */ }
+        spool.close()
+      }
+      await rm(staged.spoolDirectory, { recursive: true, force: true })
+    }
+  }
+
+  return {
+    async projectSource(candidate) {
+      return withSearchProjectionBudget(options.signal, async () => {
+        const staged = await stageSource(candidate, false)
+        if (staged.kind === 'done') return staged.result
+        if (staged.kind === 'inline') return commitInlineSingle(staged)
+        return commitSpooled(staged)
+      })
+    },
+    async projectSourcesBatch(candidates) {
+      if (candidates.length === 0) return []
+      return withSearchProjectionBudget(options.signal, async () => {
+        const results = new Array<SearchContentProjectResult>(candidates.length)
+        type PendingEntry = {
+          index: number
+          staged: Extract<StagedSource, { kind: 'inline' }>
+        }
+        let pending: PendingEntry[] = []
+        let pendingPaths = new Set<string>()
+        let pendingBytes = 0
+        let pendingDocuments = 0
+
+        const flushPending = async (): Promise<void> => {
+          if (pending.length === 0) return
+          const batch = pending
+          pending = []
+          pendingPaths = new Set()
+          pendingBytes = 0
+          pendingDocuments = 0
+
+          if (options.signal?.aborted) {
+            for (const entry of batch) results[entry.index] = retry()
+            return
+          }
+          if (batch.length === 1) {
+            const entry = batch[0]!
+            results[entry.index] = await commitInlineSingle(entry.staged)
+            return
+          }
+          try {
+            if (options.database.path) {
+              const items: SearchContentBatchCommitItem[] = batch.map(entry => ({
+                source: entry.staged.source,
+                append: entry.staged.append,
+                inlineDocuments: entry.staged.documents,
+              }))
+              await commitSearchContentBatch({
+                databasePath: options.database.path,
+                items,
+                signal: options.signal,
+                onStarted: options.onCommitStarted,
+              })
+            } else {
+              for (const entry of batch) {
+                if (entry.staged.append) {
+                  options.index.appendSource(entry.staged.source, entry.staged.documents)
+                } else {
+                  options.index.replaceSource(entry.staged.source, entry.staged.documents)
+                }
+              }
+            }
+            for (const entry of batch) results[entry.index] = entry.staged.result
+          } catch {
+            if (options.signal?.aborted) {
+              for (const entry of batch) results[entry.index] = retry()
+              return
+            }
+            // Isolate a single failing source so the remaining valid sources in
+            // this batch still land identically to per-file projection.
+            for (const entry of batch) {
+              if (options.signal?.aborted) {
+                results[entry.index] = retry()
+                continue
+              }
+              results[entry.index] = await commitInlineSingle(entry.staged)
+            }
+          }
+        }
+
+        for (let i = 0; i < candidates.length; i += 1) {
+          if (options.signal?.aborted) {
+            for (const entry of pending) results[entry.index] = retry()
+            pending = []
+            pendingPaths = new Set()
+            for (let j = i; j < candidates.length; j += 1) results[j] = retry()
+            return results
+          }
+          const candidate = candidates[i]!
+          if (pendingPaths.has(candidate.path)) await flushPending()
+          const staged = await stageSource(candidate, true)
+          if (staged.kind === 'done') {
+            results[i] = staged.result
+            continue
+          }
+          if (staged.kind === 'spool') {
+            await flushPending()
+            results[i] = await commitSpooled(staged)
+            continue
+          }
+          if (
+            pending.length > 0 && (
+              pending.length >= SEARCH_CONTENT_BATCH_COMMIT_MAX_SOURCES ||
+              pendingBytes + staged.documentBytes > SEARCH_CONTENT_BATCH_COMMIT_MAX_BYTES ||
+              pendingDocuments + staged.documents.length > SEARCH_CONTENT_BATCH_COMMIT_MAX_DOCUMENTS
+            )
+          ) {
+            await flushPending()
+          }
+          pending.push({ index: i, staged })
+          pendingPaths.add(staged.source.path)
+          pendingBytes += staged.documentBytes
+          pendingDocuments += staged.documents.length
+        }
+
+        await flushPending()
+        return results
       })
     },
     deleteSource: path => withSearchProjectionBudget(options.signal, async () => remove(path)),

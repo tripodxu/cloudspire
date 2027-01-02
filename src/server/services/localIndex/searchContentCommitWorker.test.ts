@@ -4,12 +4,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  commitSearchContentBatch,
   commitSearchContentSpool,
   getSearchCommitWorkerForTests,
   withSearchProjectionBudget,
 } from './searchContentCommitWorker.js'
 import { openSearchContentDatabase } from './searchContentDatabase.js'
-import type { SearchContentSourceWrite } from './searchContentIndex.js'
+import type { SearchContentDocumentWrite, SearchContentSourceWrite } from './searchContentIndex.js'
 
 const directories: string[] = []
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
@@ -61,7 +62,7 @@ async function commitFixture() {
       return false
     } finally { probe.close() }
   }
-  return { root, database, commit, owners, writeLockFree }
+  return { root, database, databasePath, source, commit, owners, writeLockFree }
 }
 
 test('serves consecutive commits from one long-lived worker', async () => {
@@ -314,3 +315,89 @@ test('cancelling a running commit also settles the commits queued behind it', as
     expect(owners()).toEqual(expect.arrayContaining(['after']))
   } finally { database.close() }
 }, 30_000)
+
+test('commits inline documents without a spool file and batches multiple sources atomically', async () => {
+  const { database, databasePath, source, owners, writeLockFree } = await commitFixture()
+  try {
+    const doc = (lineNumber: number, text: string): SearchContentDocumentWrite => ({
+      jsonlLine: lineNumber,
+      byteStart: (lineNumber - 1) * 100,
+      byteLength: 100,
+      segmentIndex: 0,
+      role: 'user',
+      messageId: `m-${lineNumber}`,
+      timestamp: '2026-07-16T00:00:00.000Z',
+      body: text,
+      normalizedBody: text.toLowerCase(),
+    })
+
+    // 1. Single-source inline replace + inline append
+    const inlineSource = source('inline-one', 1)
+    await commitSearchContentSpool({
+      databasePath,
+      inlineDocuments: [doc(1, 'inline alpha')],
+      source: inlineSource,
+      append: false,
+    })
+    await commitSearchContentSpool({
+      databasePath,
+      inlineDocuments: [doc(2, 'inline beta')],
+      source: { ...inlineSource, indexedLines: 2, indexedBytes: 200, sizeBytes: 200 },
+      append: true,
+    })
+    expect(database.read(reader => reader.all<{ body: string }>(
+      'SELECT body FROM search_documents WHERE source_path = ? ORDER BY jsonl_line',
+      inlineSource.path,
+    ))).toEqual([{ body: 'inline alpha' }, { body: 'inline beta' }])
+
+    // 2. Multi-source batch commit executes in a single worker transaction
+    let startedCount = 0
+    const batchItems = Array.from({ length: 10 }, (_, idx) => ({
+      source: source(`batch-${String(idx).padStart(2, '0')}`, 1),
+      append: false,
+      inlineDocuments: [doc(1, `batch payload ${idx} 中文检索`)],
+    }))
+    await commitSearchContentBatch({
+      databasePath,
+      items: batchItems,
+      onStarted: () => { startedCount += 1 },
+    })
+    expect(startedCount).toBe(1)
+    expect(owners()).toEqual([
+      ...Array.from({ length: 10 }, (_, idx) => `batch-${String(idx).padStart(2, '0')}`),
+      'inline-one',
+    ])
+
+    // 3. Batch rollback on SQLite trigger error leaves no partial sources behind
+    database.write(writer => writer.exec(
+      "CREATE TRIGGER reject_batch_poison BEFORE INSERT ON search_documents WHEN new.body = 'poison' BEGIN SELECT RAISE(ABORT, 'poison row'); END",
+    ))
+    // Let Bun deliver the worker's start message before asserting the rollback.
+    // Awaiting expect(...).rejects can block that message and its commit gate.
+    const rollback = await commitSearchContentBatch({
+      databasePath,
+      items: [
+        { source: source('rolled-back-a', 1), append: false, inlineDocuments: [doc(1, 'clean row')] },
+        { source: source('rolled-back-b', 1), append: false, inlineDocuments: [doc(1, 'poison')] },
+      ],
+    }).catch(error => error)
+    expect(rollback).toBeInstanceOf(Error)
+    expect(rollback.message).toContain('poison row')
+    expect(owners()).not.toContain('rolled-back-a')
+    expect(owners()).not.toContain('rolled-back-b')
+
+    // 4. Aborting a batch at onStarted rolls back and releases the write lock
+    const controller = new AbortController()
+    const aborted = commitSearchContentBatch({
+      databasePath,
+      items: [
+        { source: source('aborted-batch', 1), append: false, inlineDocuments: [doc(1, 'never committed')] },
+      ],
+      signal: controller.signal,
+      onStarted: () => controller.abort(),
+    }).catch(error => error)
+    expect((await aborted).name).toBe('AbortError')
+    expect(writeLockFree()).toBe(true)
+    expect(owners()).not.toContain('aborted-batch')
+  } finally { database.close() }
+})

@@ -450,14 +450,28 @@ export function createSearchContentCoordinator(
     const sweepFailures = new Map<string, string>()
     try {
       const discovery = await discoverSources(activeScope, signal, async candidates => {
-        for (const candidate of candidates) {
+        throwIfAborted(signal)
+        for (const candidate of candidates) seen.add(resolve(candidate.path))
+        if (activeProjector.projectSourcesBatch) {
+          const results = await activeProjector.projectSourcesBatch(candidates)
           throwIfAborted(signal)
-          seen.add(resolve(candidate.path))
-          const result = await activeProjector.projectSource(candidate)
-          if (result.kind === 'retry') {
-            sweepFailures.set(resolve(candidate.path), result.reason === 'changed-during-read'
-              ? 'SEARCH_CONTENT_SOURCE_CHANGED'
-              : 'SEARCH_CONTENT_TRANSIENT_IO')
+          for (let i = 0; i < candidates.length; i += 1) {
+            const result = results[i]
+            if (result?.kind === 'retry') {
+              sweepFailures.set(resolve(candidates[i]!.path), result.reason === 'changed-during-read'
+                ? 'SEARCH_CONTENT_SOURCE_CHANGED'
+                : 'SEARCH_CONTENT_TRANSIENT_IO')
+            }
+          }
+        } else {
+          for (const candidate of candidates) {
+            throwIfAborted(signal)
+            const result = await activeProjector.projectSource(candidate)
+            if (result.kind === 'retry') {
+              sweepFailures.set(resolve(candidate.path), result.reason === 'changed-during-read'
+                ? 'SEARCH_CONTENT_SOURCE_CHANGED'
+                : 'SEARCH_CONTENT_TRANSIENT_IO')
+            }
           }
         }
         await yieldToForeground()

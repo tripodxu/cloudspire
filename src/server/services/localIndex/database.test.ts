@@ -443,11 +443,13 @@ describe('local index database', () => {
       'activity_sources_parent_idx',
       'activity_tools_date_idx',
       'activity_usage_records_date_idx',
+      'activity_usage_records_keyed_key_idx',
       'session_entries_kind_idx',
       'session_entries_message_idx',
       'sessions_id_project_idx',
       'sessions_modified_idx',
       'sessions_project_modified_idx',
+      'sessions_team_modified_idx',
     ])
     expect(first.read(operation =>
       operation.get<{ on_delete: string }>('PRAGMA foreign_key_list(sessions)')
@@ -1337,5 +1339,50 @@ describe('local index database', () => {
     openLocalIndexDatabase({ path: databasePath }).close()
 
     expect(await transcriptHashes(corpus.transcriptPaths)).toEqual(before)
+  })
+
+  it('migrates a v9 database forward to v10 with covering indexes while refusing foreign session_kind v10 schemas', async () => {
+    const databasePath = join(process.env.CLAUDE_CONFIG_DIR!, 'upgrade-v9-to-v10.sqlite')
+    await mkdir(dirname(databasePath), { recursive: true })
+    const { openLocalIndexDatabase } = await loadDatabase()
+    const seeded = openLocalIndexDatabase({ path: databasePath })
+    seeded.write(op => {
+      op.run(
+        `INSERT INTO source_files (path, kind, size_bytes, mtime_ms, file_identity, prefix_hash, indexed_bytes, parser_version, state, last_error_code, updated_at_ms)
+         VALUES (?, 'transcript', 100, 1000, '1:1', 'abc', 100, 1, 'ready', NULL, 1000)`,
+        '/fixture/v9-session.jsonl',
+      )
+      op.run(
+        `INSERT INTO sessions (transcript_path, session_id, project_path, title, created_at, modified_at, modified_at_ms, message_count, work_dir, runtime_provider_present, is_team_worker)
+         VALUES ('/fixture/v9-session.jsonl', 'v9-s1', '-fixture', 'v9 session', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', 1000, 2, '/fixture', 0, 0)`,
+      )
+    })
+    seeded.close()
+
+    const raw = await openRawDatabase(databasePath)
+    raw.exec('DROP INDEX IF EXISTS sessions_team_modified_idx')
+    raw.exec('DROP INDEX IF EXISTS activity_usage_records_keyed_key_idx')
+    raw.exec('PRAGMA user_version = 9')
+    raw.close(true)
+
+    const upgraded = openLocalIndexDatabase({ path: databasePath })
+    try {
+      expect(upgraded.read(op => op.get<{ user_version: number }>('PRAGMA user_version')?.user_version))
+        .toBe(LOCAL_INDEX_SCHEMA_VERSION)
+      const indexes = upgraded.read(op =>
+        op.all<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('sessions_team_modified_idx', 'activity_usage_records_keyed_key_idx') ORDER BY name",
+        ).map(row => row.name),
+      )
+      expect(indexes).toEqual([
+        'activity_usage_records_keyed_key_idx',
+        'sessions_team_modified_idx',
+      ])
+      expect(upgraded.read(op => op.get<{ title: string }>(
+        "SELECT title FROM sessions WHERE session_id = 'v9-s1'",
+      )?.title)).toBe('v9 session')
+    } finally {
+      upgraded.close()
+    }
   })
 })

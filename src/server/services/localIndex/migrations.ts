@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 
-export const LOCAL_INDEX_SCHEMA_VERSION = 9
+export const LOCAL_INDEX_SCHEMA_VERSION = 10
 export const LOCAL_INDEX_SCHEMA_UNSUPPORTED =
   'LOCAL_INDEX_SCHEMA_UNSUPPORTED' as const
 
@@ -228,6 +228,14 @@ CREATE INDEX activity_usage_records_date_idx
   ON activity_usage_records(is_keyed, date, transcript_path);
 `
 
+// Cover sidebar non-worker session ordering and keyed activity usage grouping.
+const SCHEMA_V10 = `
+CREATE INDEX IF NOT EXISTS sessions_team_modified_idx
+  ON sessions(is_team_worker, modified_at_ms DESC);
+CREATE INDEX IF NOT EXISTS activity_usage_records_keyed_key_idx
+  ON activity_usage_records(is_keyed, usage_key);
+`
+
 const MIGRATIONS = [
   { version: 1, sql: SCHEMA_V1 },
   { version: 2, sql: SCHEMA_V2 },
@@ -238,6 +246,7 @@ const MIGRATIONS = [
   { version: 7, sql: SCHEMA_V7 },
   { version: 8, sql: SCHEMA_V8 },
   { version: 9, sql: SCHEMA_V9 },
+  { version: 10, sql: SCHEMA_V10 },
 ] as const
 
 export class UnsupportedLocalIndexSchemaError extends Error {
@@ -260,18 +269,24 @@ function getUserVersion(database: Database): number {
   }
 }
 
-export function assertLocalIndexSchemaSupported(database: Database): void {
-  const currentVersion = getUserVersion(database)
-  if (currentVersion > LOCAL_INDEX_SCHEMA_VERSION) {
+function supportedVersion(database: Database): number {
+  const version = getUserVersion(database)
+  // The existing read-only v10 format adds session_kind. Our v10 only
+  // added covering indexes. Never upgrade another writer's projection in place.
+  if (version > LOCAL_INDEX_SCHEMA_VERSION || (version >= 10 && database.query(
+    "SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'session_kind'",
+  ).get())) {
     throw new UnsupportedLocalIndexSchemaError()
   }
+  return version
+}
+
+export function assertLocalIndexSchemaSupported(database: Database): void {
+  supportedVersion(database)
 }
 
 export function migrateLocalIndexDatabase(database: Database): void {
-  const currentVersion = getUserVersion(database)
-  if (currentVersion > LOCAL_INDEX_SCHEMA_VERSION) {
-    throw new UnsupportedLocalIndexSchemaError()
-  }
+  const currentVersion = supportedVersion(database)
   if (currentVersion === LOCAL_INDEX_SCHEMA_VERSION) return
 
   database.transaction(() => {

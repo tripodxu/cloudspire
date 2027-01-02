@@ -97,6 +97,7 @@ import {
   flushSessionStorage,
   recordTranscript as writeTranscript,
 } from './utils/sessionStorage.js'
+import type { UUID } from 'crypto'
 import { asSystemPrompt } from './utils/systemPromptType.js'
 import { resolveThemeSetting } from './utils/systemTheme.js'
 import {
@@ -104,11 +105,7 @@ import {
   type ThinkingConfig,
 } from './utils/thinking.js'
 
-// Lazy: MessageSelector.tsx pulls React/ink; only needed for message filtering at query time
-/* eslint-disable @typescript-eslint/no-require-imports */
-const messageSelector =
-  (): typeof import('src/components/MessageSelector.js') =>
-    require('src/components/MessageSelector.js')
+import { selectableUserMessagesFilter } from './utils/selectableUserMessagesFilter.js'
 
 import {
   localCommandOutputToSDKAssistantMessage,
@@ -237,6 +234,67 @@ export class QueryEngine {
   // many turns in SDK mode.
   private discoveredSkillNames = new Set<string>()
   private loadedNestedMemoryPaths = new Set<string>()
+  // Reserve only the new slice synchronously. Its actual parent is the result
+  // of the previous write, not the last UUID we happened to see in memory.
+  private transcriptCursor?: {
+    length: number
+    first: UUID
+    tail: UUID
+    write: Promise<UUID | null>
+  }
+
+  private recordTranscriptIncremental(
+    messages: Message[],
+    readContextScope?: () => Promise<string | undefined>,
+  ): Promise<UUID | null> {
+    const previous = this.transcriptCursor
+    if (messages.length === 0) return previous?.write ?? Promise.resolve(null)
+    const first = messages[0]!.uuid
+    const tail = messages.at(-1)!.uuid
+    // A rewind can replace the tail without shrinking the array. Rescan the
+    // prefix after that or a compaction, preserving submission order either way.
+    const incremental = previous && first && tail && previous.first === first &&
+      messages[previous.length - 1]?.uuid === previous.tail
+    if (incremental && previous.length === messages.length) return previous.write
+    const parent = incremental ? previous.write : previous?.write.then(() => null)
+    const write = writeTranscript(
+      incremental ? messages.slice(previous.length) : messages,
+      undefined,
+      parent,
+      messages,
+      readContextScope,
+    )
+    this.transcriptCursor = { length: messages.length, first, tail, write }
+    // Assistant blocks are fire-and-forget. On failure the next submission
+    // must retry the full prefix instead of skipping an unwritten slice.
+    void write.catch(error => {
+      if (this.transcriptCursor?.write === write) {
+        this.transcriptCursor = undefined
+        logError(error)
+      }
+    })
+    return write
+  }
+
+  private recordProgressInMutableMessages(message: Message): void {
+    // Ephemeral progress ticks are never persisted to the transcript and are
+    // stripped before model requests. Replace the latest progress entry for
+    // the same toolUseID in place instead of growing mutableMessages unboundedly.
+    const toolUseId = 'toolUseID' in message ? message.toolUseID : undefined
+    if (toolUseId) {
+      for (let i = this.mutableMessages.length - 1; i >= 0; i--) {
+        const existing = this.mutableMessages[i]
+        if (!existing) break
+        if (existing.type === 'progress' && 'toolUseID' in existing && existing.toolUseID === toolUseId) {
+          this.mutableMessages[i] = message
+          return
+        }
+        // Stop scanning once we pass the current tool turn boundary.
+        if (existing.type === 'user' || existing.type === 'assistant') break
+      }
+    }
+    this.mutableMessages.push(message)
+  }
 
   constructor(config: QueryEngineConfig) {
     this.config = config
@@ -315,9 +373,8 @@ export class QueryEngine {
     this.discoveredSkillNames.clear()
     const persistSession = !isSessionPersistenceDisabled()
     const turn = persistSession && this.config.contextTurn
-    const recordTranscript = turn
-      ? (rows: Message[]) => writeTranscript(rows, undefined, undefined, undefined, turn.transcriptScope)
-      : writeTranscript
+    const readContextScope = turn ? turn.transcriptScope : undefined
+    const recordTranscript = (rows: Message[]) => this.recordTranscriptIncremental(rows, readContextScope)
     const startTime = Date.now()
 
     // A reset-only tool is not a usable desktop action. Stop before hooks,
@@ -686,7 +743,7 @@ export class QueryEngine {
         (msg.type === 'user' &&
           !msg.isMeta && // Skip synthetic caveat messages
           !msg.toolUseResult && // Skip tool results (they'll be acked from query)
-          (msg.scheduledTask || messageSelector().selectableUserMessagesFilter(msg))) || // Skip non-user-authored messages (task notifications, etc.)
+          (msg.scheduledTask || selectableUserMessagesFilter(msg))) || // Skip non-user-authored messages (task notifications, etc.)
         (msg.type === 'system' && msg.subtype === 'compact_boundary'), // Always ack compact boundaries
     )
     const messagesToAck = replayUserMessages ? replayableMessages : []
@@ -888,7 +945,7 @@ export class QueryEngine {
       return
     }
 
-    const checkpointMessages = messagesFromUserInput.filter(messageSelector().selectableUserMessagesFilter)
+    const checkpointMessages = messagesFromUserInput.filter(selectableUserMessagesFilter)
     if (fileHistoryEnabled() && persistSession) {
       for (const message of checkpointMessages) {
         await fileHistoryMakeSnapshot(updater => setAppState(prev => ({ ...prev, fileHistory: updater(prev.fileHistory) })), message.uuid)
@@ -1068,16 +1125,10 @@ export class QueryEngine {
           yield* normalizeMessage(message)
           break
         case 'progress':
-          this.mutableMessages.push(message)
-          // Record inline so the dedup loop in the next ask() call sees it
-          // as already-recorded. Without this, deferred progress interleaves
-          // with already-recorded tool_results in mutableMessages, and the
-          // dedup walk freezes startingParentUuid at the wrong message —
-          // forking the chain and orphaning the conversation on resume.
-          if (persistSession) {
-            messages.push(message)
-            void recordTranscript(messages)
-          }
+          this.recordProgressInMutableMessages(message)
+          // Progress entries are filtered out by cleanMessagesForLogging and
+          // never persisted to disk, so avoid pushing them into `messages` or
+          // triggering redundant recordTranscript() calls.
           yield* normalizeMessage(message)
           break
         case 'user':

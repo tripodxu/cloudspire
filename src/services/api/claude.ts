@@ -2035,11 +2035,18 @@ async function* queryModel(
   // captures only primitives instead of paramsFromContext's full closure scope
   // (messagesForAPI, system, allTools, betas — the entire request-building
   // context), which would otherwise be pinned until the promise resolves.
+  // Also retain the built attempt-1 params transiently so withRetry's first
+  // attempt reuses them instead of re-running addCacheBreakpoints() and
+  // rebuilding the entire MessageParam[] array a second time.
+  const initialFastMode = isFastModeEnabled() ? isFastMode : undefined
+  let initialQueryParams: BetaMessageStreamParams | undefined
   {
     const queryParams = paramsFromContext({
       model: options.model,
       thinkingConfig,
+      ...(initialFastMode !== undefined ? { fastMode: initialFastMode } : {}),
     });
+    initialQueryParams = queryParams;
     const logMessagesLength = queryParams.messages.length;
     const logBetas = queryParams.betas ?? [];
     const logThinkingType = queryParams.thinking?.type ?? "disabled";
@@ -2210,7 +2217,19 @@ async function* queryModel(
         // client_creation_start is meaningful on attempt 1.
         queryCheckpoint("query_client_creation_end");
 
-        const params = paramsFromContext(context);
+        const canReuseInitialParams =
+          attempt === 1 &&
+          initialQueryParams !== undefined &&
+          !imagesOmittedForRetry &&
+          !context.withoutImages &&
+          context.model === options.model &&
+          context.thinkingConfig === thinkingConfig &&
+          context.maxTokensOverride === undefined &&
+          Boolean(context.fastMode) === Boolean(initialFastMode);
+        const params = canReuseInitialParams
+          ? initialQueryParams!
+          : paramsFromContext(context);
+        initialQueryParams = undefined;
         captureModelRequest(params)
 
         // Fire immediately before the fetch is dispatched. .withResponse() below
@@ -2365,9 +2384,11 @@ async function* queryModel(
     let streamWatchdogTimeoutError: StreamWatchdogTimeoutError | null = null;
     // performance.now() snapshot when watchdog fires, for measuring abort propagation delay
     let streamWatchdogFiredAt: number | null = null;
-    let streamIdleWarningTimer: ReturnType<typeof setTimeout> | null = null;
-    let streamIdleTimer: ReturnType<typeof setTimeout> | null = null;
+    let streamIdleCheckTimer: ReturnType<typeof setTimeout> | null = null;
     let streamMaxDurationTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastStreamActivityAt = performance.now();
+    let idleWarningFiredForActivity = false;
+    let armedIdleBudgetMs = 0;
     const toolInputDurationGuard = new StreamToolInputDurationGuard({
       enabled: streamWatchdogEnabled,
       timeoutMs: STREAM_TOOL_INPUT_MAX_DURATION_MS,
@@ -2389,22 +2410,13 @@ async function* queryModel(
       },
     });
     function clearStreamIdleTimers(): void {
-      if (streamIdleWarningTimer !== null) {
-        clearTimeout(streamIdleWarningTimer);
-        streamIdleWarningTimer = null;
+      if (streamIdleCheckTimer !== null) {
+        clearTimeout(streamIdleCheckTimer);
+        streamIdleCheckTimer = null;
       }
-      if (streamIdleTimer !== null) {
-        clearTimeout(streamIdleTimer);
-        streamIdleTimer = null;
-      }
+      armedIdleBudgetMs = 0;
     }
-    function resetStreamIdleTimer(): void {
-      clearStreamIdleTimers();
-      if (!streamWatchdogEnabled) {
-        return;
-      }
-      // Snapshot the active budget so a fire reports the value it was armed
-      // with, even if the phase (first-token → idle) flips between arm and fire.
+    function resolveActiveIdleBudget(): { toolInputActive: boolean; idleMs: number } {
       // While a tool_use input is open, the upstream emits its JSON one complete
       // key/value at a time and only pings in between (the SDK drops pings), so
       // a long `content` value is legitimately silent (#1536). Keep the idle
@@ -2413,12 +2425,33 @@ async function* queryModel(
       const idleMs = toolInputActive
         ? Math.max(currentStreamIdleTimeoutMs, STREAM_TOOL_INPUT_MAX_DURATION_MS)
         : currentStreamIdleTimeoutMs;
-      const warningMs = idleMs / 2;
-      streamIdleWarningTimer = setTimeout(
-        (warnMs) => {
+      return { toolInputActive, idleMs };
+    }
+    function scheduleStreamIdleCheck(delayMs: number, budgetMs: number): void {
+      if (streamIdleCheckTimer !== null) {
+        clearTimeout(streamIdleCheckTimer);
+      }
+      armedIdleBudgetMs = budgetMs;
+      streamIdleCheckTimer = setTimeout(() => {
+        streamIdleCheckTimer = null;
+        armedIdleBudgetMs = 0;
+        if (!streamWatchdogEnabled || streamIdleAborted) {
+          return;
+        }
+        const { toolInputActive, idleMs } = resolveActiveIdleBudget();
+        const warningMs = idleMs / 2;
+        const elapsedMs = performance.now() - lastStreamActivityAt;
+
+        if (!idleWarningFiredForActivity && elapsedMs < warningMs) {
+          scheduleStreamIdleCheck(Math.max(1, warningMs - elapsedMs), idleMs);
+          return;
+        }
+
+        if (!idleWarningFiredForActivity) {
+          idleWarningFiredForActivity = true;
           const warningError = streamWatchdogState.createTimeoutError(
             "idle",
-            warnMs,
+            warningMs,
           );
           logForDebugging(
             `Streaming idle warning: ${warningError.message}`,
@@ -2429,12 +2462,25 @@ async function* queryModel(
             "cli_streaming_idle_warning",
             warningError.toDiagnosticData(),
           );
-        },
-        warningMs,
-        warningMs,
-      );
-      if (toolInputActive) return;
-      streamIdleTimer = setTimeout(() => {
+          if (toolInputActive) {
+            return;
+          }
+          const remainingMs = idleMs - elapsedMs;
+          if (remainingMs > 0) {
+            scheduleStreamIdleCheck(Math.max(1, remainingMs), idleMs);
+            return;
+          }
+        }
+
+        if (toolInputActive) {
+          return;
+        }
+
+        if (elapsedMs < idleMs) {
+          scheduleStreamIdleCheck(Math.max(1, idleMs - elapsedMs), idleMs);
+          return;
+        }
+
         streamIdleAborted = true;
         streamAbortReason = "idle";
         streamWatchdogFiredAt = performance.now();
@@ -2465,7 +2511,23 @@ async function* queryModel(
             streamWatchdogTimeoutError.streamSnapshot.contentDeltaCount,
         });
         releaseStreamResources();
-      }, idleMs);
+      }, Math.max(1, delayMs));
+    }
+    function resetStreamIdleTimer(): void {
+      if (!streamWatchdogEnabled) {
+        clearStreamIdleTimers();
+        return;
+      }
+      lastStreamActivityAt = performance.now();
+      idleWarningFiredForActivity = false;
+      const { idleMs } = resolveActiveIdleBudget();
+      // Only re-arm the OS timer when none is pending or when the active
+      // budget shrank (e.g. first-token prefill budget -> mid-stream idle).
+      // Steady streaming tokens only update the timestamp in O(1), avoiding
+      // 2x clearTimeout + 2x setTimeout churn per SSE event.
+      if (streamIdleCheckTimer === null || idleMs < armedIdleBudgetMs) {
+        scheduleStreamIdleCheck(idleMs / 2, idleMs);
+      }
     }
     resetStreamIdleTimer();
     // Arm the overall-duration watchdog exactly once. It is intentionally NOT

@@ -277,6 +277,92 @@ describe('session entry projection', () => {
     }
   })
 
+  it('seeks sparse gapped locations by composite primary key across uniform and clustered malformed lines', async () => {
+    const root = await createTempDir('gapped-lines')
+    const lines: string[] = []
+    for (let i = 0; i < 400; i += 1) {
+      // Mix clustered gaps (lines 20..34) and periodic gaps every 11 entries.
+      if (i === 20) {
+        for (let g = 0; g < 15; g += 1) lines.push('{cluster-gap}\n')
+      } else if (i > 0 && i % 11 === 0) {
+        lines.push('{periodic-gap}\n')
+      }
+      lines.push(line(
+        i % 3 === 0
+          ? user(`测试${i}`, `id-${i}`)
+          : { type: 'assistant', uuid: `id-${i}`, message: { role: 'assistant', content: `回复${i}` } },
+        i % 2 ? '\n' : '\r\n',
+      ))
+    }
+    const candidate = await createCandidate({
+      root,
+      projectPath: '-tmp-project',
+      sessionId: '44444444-4444-4444-8444-444444444445',
+      content: lines.join(''),
+    })
+    const database = openLocalIndexDatabase({ path: join(root, 'index-v1.sqlite') })
+    try {
+      const index = createSessionIndex(database)
+      await createSessionProjector({ database, index, scope: root }).projectSource(candidate)
+      const all = index.getSessionEntryLocators(candidate.path)!
+      expect(all.entries).toHaveLength(400)
+      const tailLine = all.entries.at(-1)!.jsonlLine
+      expect(tailLine).toBeGreaterThan(400)
+
+      const plans: string[][] = []
+      const inspected = createSessionIndex({
+        ...database,
+        read: operation => database.read(reader => operation({
+          ...reader,
+          get: (sql, ...bindings) => {
+            if (sql.includes('FROM session_entries') && !sql.includes('ORDER BY ordinal DESC LIMIT 1')) {
+              plans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
+            }
+            return reader.get(sql, ...bindings)
+          },
+          all: (sql, ...bindings) => {
+            if (sql.includes('FROM session_entries')) {
+              plans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
+            }
+            return reader.all(sql, ...bindings)
+          },
+        })),
+      })
+
+      const presentLines = [
+        all.entries[0]!.jsonlLine,
+        all.entries[19]!.jsonlLine,
+        all.entries[20]!.jsonlLine,
+        all.entries[200]!.jsonlLine,
+        all.entries[399]!.jsonlLine,
+      ]
+      // Include physical lines inside the malformed cluster and out-of-bounds lines.
+      const missingClusterLine = all.entries[19]!.jsonlLine + 3
+      const requestedSets = [
+        [all.entries[200]!.jsonlLine],
+        [all.entries[399]!.jsonlLine],
+        [...presentLines, missingClusterLine, 0, tailLine + 50],
+      ]
+      for (const requested of requestedSets) {
+        const wanted = new Set(requested)
+        expect(inspected.getSessionEntryLocators(candidate.path, undefined, wanted)).toEqual({
+          source: all.source,
+          entries: all.entries.filter(entry => wanted.has(entry.jsonlLine)),
+        })
+      }
+      expect(plans.length).toBeGreaterThan(0)
+      for (const plan of plans) {
+        expect(plan.some(step => /SEARCH session_entries .*ordinal=\?/.test(step))).toBe(true)
+      }
+      expect(inspected.getSessionEntryLocators(candidate.path, ['user'], new Set(presentLines))).toEqual({
+        source: all.source,
+        entries: all.entries.filter(entry => presentLines.includes(entry.jsonlLine) && entry.entryType === 'user'),
+      })
+    } finally {
+      database.close()
+    }
+  })
+
   it('selects physical lines across malformed rows without changing order, type filters or source state', async () => {
     const root = await createTempDir('selected-lines')
     const candidate = await createCandidate({

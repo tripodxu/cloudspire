@@ -733,19 +733,26 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
         }
         if (jsonlLines) {
           // JSONL lines start at 1, projected ordinals at 0. Seek the existing
-          // composite primary key and require the physical line on every hit.
-          // Skipped, malformed or missing lines invalidate this shortcut.
+          // composite primary key (transcript_path, ordinal) and verify the
+          // physical line on every hit. Even when skipped/blank lines create a
+          // gap (`jsonl_line > ordinal + 1`), `jsonl_line` is strictly
+          // increasing with `ordinal` and `gap = jsonl_line - (ordinal + 1)` is
+          // monotonically non-decreasing, so each sparse target lies within the
+          // tight PK window `[target - 1 - maxGap, target - 1]` and can be
+          // found in O(log(min(N, maxGap))) PK point lookups instead of O(N).
+          const tail = operation.get<SessionEntryRow>(`
+            SELECT ${ENTRY_COLUMNS}
+            FROM session_entries WHERE transcript_path = ?
+            ORDER BY ordinal DESC LIMIT 1
+          `, transcriptPath)
+          if (!tail) {
+            return { source: sourceFromRow(source), entries: [] }
+          }
+          const maxGap = tail.jsonl_line - (tail.ordinal + 1)
           const lines = [...jsonlLines]
           const single = lines.length === 1
           const encoded = single ? undefined : JSON.stringify(lines)
-          // Skipped-line counts never decrease. One tail seek avoids probing
-          // a whole batch by ordinal when a gap would force a full retry.
-          const alignedTail = single || operation.get<{ aligned: number }>(`
-            SELECT jsonl_line = ordinal + 1 AS aligned
-            FROM session_entries WHERE transcript_path = ?
-            ORDER BY ordinal DESC LIMIT 1
-          `, transcriptPath)?.aligned
-          if (alignedTail) {
+          if (maxGap === 0) {
             const aligned = operation.all<SessionEntryRow>(`
               SELECT ${ENTRY_COLUMNS} FROM session_entries
               WHERE transcript_path = ?
@@ -758,6 +765,147 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
                 ? aligned.filter(row => normalizedTypes.includes(row.entry_type))
                 : aligned
               return { source: sourceFromRow(source), entries: selected.map(locatorFromRow) }
+            }
+          } else if (maxGap > 0 && lines.length <= 512 && lines.length * 16 < tail.ordinal + 1) {
+            // Batched gap-tightening interpolation search on composite PK (transcript_path, ordinal).
+            // Because jsonl_line increases by at least 1 per ordinal, any probe with
+            // delta = targetLine - row.jsonl_line tightens the feasible ordinal window
+            // to [row.ordinal + 1, row.ordinal + delta] (when delta > 0) or
+            // [row.ordinal + delta, row.ordinal - 1] (when delta < 0), converging in
+            // 1-2 batched SQL queries on typical gaps and O(log(min(N, maxGap))) worst case.
+            const sortedLines = lines.slice().sort((a, b) => a - b)
+            type SearchTarget = {
+              line: number
+              lo: number
+              hi: number
+              leftOrd: number
+              leftLine: number
+              rightOrd: number
+              rightLine: number
+              prevSpan: number
+            }
+            const matchedByLine = new Map<number, SessionEntryRow>()
+            let active: SearchTarget[] = []
+            for (const targetLine of sortedLines) {
+              if (targetLine < 1 || targetLine > tail.jsonl_line) continue
+              if (targetLine === tail.jsonl_line) {
+                matchedByLine.set(targetLine, tail)
+                continue
+              }
+              const lo = Math.max(0, targetLine - 1 - maxGap)
+              const hi = Math.min(tail.ordinal - 1, targetLine - 1)
+              if (lo > hi) continue
+              active.push({
+                line: targetLine,
+                lo,
+                hi,
+                leftOrd: -1,
+                leftLine: 0,
+                rightOrd: tail.ordinal,
+                rightLine: tail.jsonl_line,
+                prevSpan: hi - lo + 1,
+              })
+            }
+            const probeBudget = Math.max(64, Math.floor((tail.ordinal + 1) / 8))
+            let probesUsed = 0
+            let round = 0
+            let monotonicValid = true
+
+            while (active.length > 0 && monotonicValid) {
+              const probeByTarget = new Map<SearchTarget, number>()
+              const uniqueProbes: number[] = []
+              const seenProbes = new Set<number>()
+              for (const target of active) {
+                const span = target.hi - target.lo + 1
+                const lineSpan = target.rightLine - target.leftLine
+                const ordSpan = target.rightOrd - target.leftOrd
+                let guess: number
+                if (lineSpan > 0 && ordSpan > 0 && (round === 0 || span * 2 <= target.prevSpan)) {
+                  const interp = target.leftOrd + Math.round(((target.line - target.leftLine) * ordSpan) / lineSpan)
+                  guess = Math.max(target.lo, Math.min(target.hi, interp))
+                } else {
+                  guess = (target.lo + target.hi) >>> 1
+                }
+                target.prevSpan = span
+                probeByTarget.set(target, guess)
+                if (!seenProbes.has(guess)) {
+                  seenProbes.add(guess)
+                  uniqueProbes.push(guess)
+                }
+              }
+              probesUsed += uniqueProbes.length
+              if (probesUsed > probeBudget) {
+                monotonicValid = false
+                break
+              }
+
+              const rowsByOrdinal = new Map<number, SessionEntryRow>()
+              if (uniqueProbes.length === 1) {
+                const row = operation.get<SessionEntryRow>(`
+                  SELECT ${ENTRY_COLUMNS} FROM session_entries
+                  WHERE transcript_path = ? AND ordinal = ?
+                `, transcriptPath, uniqueProbes[0]!)
+                if (!row) { monotonicValid = false; break }
+                rowsByOrdinal.set(row.ordinal, row)
+              } else {
+                const rows = operation.all<SessionEntryRow>(`
+                  SELECT ${ENTRY_COLUMNS} FROM session_entries
+                  WHERE transcript_path = ?
+                    AND ordinal IN (SELECT value FROM json_each(?))
+                `, transcriptPath, JSON.stringify(uniqueProbes))
+                if (rows.length !== uniqueProbes.length) { monotonicValid = false; break }
+                for (const row of rows) rowsByOrdinal.set(row.ordinal, row)
+              }
+
+              const nextActive: SearchTarget[] = []
+              for (const target of active) {
+                const ord = probeByTarget.get(target)!
+                const row = rowsByOrdinal.get(ord)
+                if (!row || row.jsonl_line < ord + 1 || row.jsonl_line > ord + 1 + maxGap) {
+                  monotonicValid = false
+                  break
+                }
+                const delta = target.line - row.jsonl_line
+                if (delta === 0) {
+                  matchedByLine.set(target.line, row)
+                  continue
+                }
+                if (delta > 0) {
+                  if (ord >= target.rightOrd || row.jsonl_line >= target.rightLine) {
+                    monotonicValid = false
+                    break
+                  }
+                  target.leftOrd = ord
+                  target.leftLine = row.jsonl_line
+                  target.lo = Math.max(target.lo, ord + 1)
+                  target.hi = Math.min(target.hi, ord + delta)
+                } else {
+                  if (target.leftOrd >= 0 && (ord <= target.leftOrd || row.jsonl_line <= target.leftLine)) {
+                    monotonicValid = false
+                    break
+                  }
+                  target.rightOrd = ord
+                  target.rightLine = row.jsonl_line
+                  target.hi = Math.min(target.hi, ord - 1)
+                  target.lo = Math.max(target.lo, ord + delta)
+                }
+                if (target.lo <= target.hi) {
+                  nextActive.push(target)
+                }
+              }
+              active = nextActive
+              round += 1
+            }
+
+            if (monotonicValid) {
+              const matched: SessionEntryRow[] = []
+              for (const targetLine of sortedLines) {
+                const row = matchedByLine.get(targetLine)
+                if (row && (!normalizedTypes || normalizedTypes.includes(row.entry_type))) {
+                  matched.push(row)
+                }
+              }
+              return { source: sourceFromRow(source), entries: matched.map(locatorFromRow) }
             }
           }
           filters += ' AND jsonl_line IN (SELECT value FROM json_each(?))'
