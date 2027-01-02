@@ -200,6 +200,36 @@ describe('transcript entry locators', () => {
 })
 
 describe('session entry projection', () => {
+  it('selects the latest message ID only within the requested complete transcript', async () => {
+    const root = await createTempDir('message-locator')
+    const candidate = await createCandidate({
+      root, projectPath: '-tmp-project', sessionId: '55555555-5555-4555-8555-555555555555',
+      content: line(user('first', 'repeated'), '\r\n') + '{broken}\n' +
+        line(user('first reply', 'unrelated')) + line(user('updated', 'repeated')),
+    })
+    const other = await createCandidate({
+      root, projectPath: '-tmp-other', sessionId: '66666666-6666-4666-8666-666666666666',
+      content: line(user('isolated', 'repeated')),
+    })
+    const database = openLocalIndexDatabase({ path: join(root, 'index-v1.sqlite') })
+    try {
+      const index = createSessionIndex(database)
+      const projector = createSessionProjector({ database, index, scope: root })
+      await projector.projectSource(candidate)
+      await projector.projectSource(other)
+      const hit = index.findSessionEntryByMessageId(candidate.path, 'repeated')
+      expect(hit?.entries).toMatchObject([{ ordinal: 2, jsonlLine: 4, messageId: 'repeated' }])
+      expect(hit?.source.path).toBe(candidate.path)
+      expect(index.findSessionEntryByMessageId(other.path, 'repeated')?.entries[0]?.jsonlLine).toBe(1)
+      expect(index.findSessionEntryByMessageId(other.path, 'unrelated')).toBeNull()
+      expect(index.findSessionEntryByMessageId(candidate.path, '')).toBeNull()
+      database.write(writer => writer.run("UPDATE source_files SET state = 'pending' WHERE path = ?", candidate.path))
+      expect(index.findSessionEntryByMessageId(candidate.path, 'repeated')).toBeNull()
+    } finally {
+      database.close()
+    }
+  })
+
   it('seeks sparse aligned locations by primary key and preserves physical order and type filters', async () => {
     const root = await createTempDir('aligned-lines')
     const candidate = await createCandidate({

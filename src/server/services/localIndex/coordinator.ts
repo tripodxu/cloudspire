@@ -1918,6 +1918,16 @@ export function createLocalIndexCoordinator(
       }
     },
 
+    findSessionEntryByMessageId(transcriptPath, messageId) {
+      if (!indexReadAllowed() || !index) return null
+      try {
+        return index.findSessionEntryByMessageId(transcriptPath, messageId)
+      } catch (error) {
+        markDegraded(error, 'LOCAL_INDEX_READ_FAILED')
+        return null
+      }
+    },
+
     getSessionEntryLocators(
       transcriptPath: string,
       entryTypes?: string[],

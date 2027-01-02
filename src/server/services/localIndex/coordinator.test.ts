@@ -420,6 +420,7 @@ describe('local index coordinator', () => {
 
       await appendFile(first.path, `${JSON.stringify({
         type: 'assistant',
+        uuid: 'anchor-assistant',
         message: { role: 'assistant', content: [{ type: 'text', text: 'updated' }] },
         timestamp: '2026-01-01T00:00:01.000Z',
       })}\n`)
@@ -427,6 +428,8 @@ describe('local index coordinator', () => {
       expect(coordinator.listSessions({ limit: 10 }).sessions[0]?.messageCount).toBe(2)
       const line = coordinator.getSessionEntryLocators?.(first.path, undefined, new Set([2, 3]))
       expect(line?.entries.map(entry => [entry.jsonlLine, entry.entryType])).toEqual([[2, 'assistant']])
+      expect(coordinator.findSessionEntryByMessageId?.(first.path, 'anchor-assistant')).toEqual(line)
+      expect(coordinator.findSessionEntryByMessageId?.(first.path, 'absent')).toBeNull()
       expect(coordinator.getSessionEntryLocators?.(first.path, ['user'], new Set([2]))?.entries).toEqual([])
 
       const second = await createRealTranscript(configDir, '-repo', 'second', 'Second')

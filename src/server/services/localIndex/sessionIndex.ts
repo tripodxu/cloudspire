@@ -92,6 +92,7 @@ export interface LocalIndexGateway extends SessionIndexReader {
   getActivityStats?(range: StatsDateRange, now?: Date): ClaudeCodeStats | null
   rebuild(): Promise<LocalIndexStatus>
   updateSessionTitle?(sessionId: string, title: string): boolean
+  findSessionEntryByMessageId?(transcriptPath: string, messageId: string): SessionEntryLocatorPage | null
   getSessionEntryLocators?(
     transcriptPath: string,
     entryTypes?: string[],
@@ -137,6 +138,7 @@ export interface SessionIndex extends SessionIndexReader, ActivityIndex {
   getProjectionSeed(path: string): TranscriptProjection | null
   getBackfillState(scope: string): PersistedBackfillState | null
   updateSessionTitle?(sessionId: string, title: string): boolean
+  findSessionEntryByMessageId(transcriptPath: string, messageId: string): SessionEntryLocatorPage | null
   getSessionEntryLocators(
     transcriptPath: string,
     entryTypes?: string[],
@@ -686,6 +688,23 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
           WHERE scope = ?
         `, scope)
         return row ? backfillFromRow(row) : null
+      })
+    },
+
+    findSessionEntryByMessageId(transcriptPath, messageId) {
+      if (!messageId) return null
+      return database.read(operation => {
+        // Message IDs can repeat across files and recovery may have appended
+        // a later copy within this file. The projection keeps the last UUID.
+        const row = operation.get<SourceRow & SessionEntryRow>(`
+          SELECT source.*, ${ENTRY_COLUMNS}
+          FROM session_entries
+          JOIN source_files AS source ON source.path = transcript_path
+          WHERE message_id = ? AND transcript_path = ?
+            AND source.state = 'ready' AND source.indexed_bytes = source.size_bytes
+          ORDER BY ordinal DESC LIMIT 1
+        `, messageId, transcriptPath)
+        return row ? { source: sourceFromRow(row), entries: [locatorFromRow(row)] } : null
       })
     },
 
