@@ -453,8 +453,12 @@ describe('Electron sidecar manager', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
       mkdirSync(path.dirname(diagnosticsDir), { recursive: true })
-      mkdirSync(unrelatedDir, { mode: 0o755 })
-      writeFileSync(unrelatedLog, 'unrelated\n', { mode: 0o644 })
+      // mkdir/write modes are filtered by the runner's umask. Set the
+      // untouched target explicitly, before installing the symlink.
+      mkdirSync(unrelatedDir)
+      writeFileSync(unrelatedLog, 'unrelated\n')
+      chmodSync(unrelatedDir, 0o755)
+      chmodSync(unrelatedLog, 0o644)
       symlinkSync(unrelatedDir, diagnosticsDir, 'dir')
 
       appendHostDiagnostic(path.join(diagnosticsDir, 'electron-host.log'), 'must not escape')
@@ -479,7 +483,8 @@ describe('Electron sidecar manager', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
       mkdirSync(configDir)
-      mkdirSync(unrelatedDiagnosticsDir, { recursive: true, mode: 0o755 })
+      mkdirSync(unrelatedDiagnosticsDir, { recursive: true })
+      chmodSync(unrelatedDiagnosticsDir, 0o755)
       symlinkSync(unrelatedDir, path.join(configDir, 'cloudspire'), 'dir')
 
       appendHostDiagnostic(path.join(diagnosticsDir, 'electron-host.log'), 'must not escape')
