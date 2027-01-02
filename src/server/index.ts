@@ -32,6 +32,7 @@ import { apiPerformanceMonitor } from './services/apiPerformanceMonitor.js'
 import { ensurePersistentStorageUpgraded } from './services/persistentStorageMigrations.js'
 import { handleStaticH5Request } from './staticH5.js'
 import {
+  hasRecentIdleTrimHistoryActivity,
   isConversationServiceImported,
   isCronSchedulerImported,
   isSessionRuntimeLoaded,
@@ -40,6 +41,8 @@ import {
   markServerStarted,
   markServerStopped,
   markSessionRuntimeLoaded,
+  registerCliSessionStoppedListener,
+  runIdleTrimParticipants,
 } from './runtimeLoadState.js'
 import {
   classifyH5Request,
@@ -1468,6 +1471,11 @@ export function startServer(port = PORT, host = HOST) {
 
   markServerStarted()
   scheduleIdleMemoryTrim()
+  if (!unregisterCliStoppedTrimListener) {
+    unregisterCliStoppedTrimListener = registerCliSessionStoppedListener(() => {
+      schedulePostDisconnectIdleMemoryTrim()
+    })
+  }
 
   console.log(`[Server] Claude Code API server running at http://${host}:${serverPort}`)
   return server
@@ -1477,6 +1485,7 @@ const IDLE_MEMORY_TRIM_DELAYS_MS = [12_000, 45_000] as const
 const POST_DISCONNECT_TRIM_DELAY_MS = 4_000
 const idleMemoryTrimTimers = new Set<ReturnType<typeof setTimeout>>()
 let postDisconnectTrimTimer: ReturnType<typeof setTimeout> | null = null
+let unregisterCliStoppedTrimListener: (() => void) | null = null
 let desktopCliLauncherTimer: ReturnType<typeof setTimeout> | null = null
 
 function cancelDesktopCliLauncher(): void {
@@ -1486,7 +1495,7 @@ function cancelDesktopCliLauncher(): void {
 }
 
 export function trimIdleServerMemory(): void {
-  cachedSessionRuntime?.sessionService.trimIdleCaches()
+  runIdleTrimParticipants()
   localIndexCoordinator.shrinkMemory?.()
   searchContentCoordinator.shrinkMemory?.()
   if (typeof Bun !== 'undefined' && typeof Bun.gc === 'function') {
@@ -1507,8 +1516,18 @@ function schedulePostDisconnectIdleMemoryTrim(): void {
   if (postDisconnectTrimTimer) clearTimeout(postDisconnectTrimTimer)
   postDisconnectTrimTimer = setTimeout(() => {
     postDisconnectTrimTimer = null
-    if (!isSessionRuntimeLoaded() || (cachedSessionRuntime?.conversationService.getActiveSessions().length ?? 0) === 0) {
+    const noActiveSessions =
+      !isSessionRuntimeLoaded() ||
+      (cachedSessionRuntime?.conversationService.getActiveSessions().length ?? 0) === 0
+    if (noActiveSessions) {
       trimIdleServerMemory()
+      return
+    }
+    // Even if another idle tab stays connected, shrink SQLite page/statement
+    // caches after a stopped CLI unless a history read is actively in flight.
+    if (!hasRecentIdleTrimHistoryActivity(POST_DISCONNECT_TRIM_DELAY_MS)) {
+      localIndexCoordinator.shrinkMemory?.()
+      searchContentCoordinator.shrinkMemory?.()
     }
   }, POST_DISCONNECT_TRIM_DELAY_MS)
   postDisconnectTrimTimer.unref?.()
@@ -1520,10 +1539,10 @@ function scheduleIdleMemoryTrim(): void {
     const timer = setTimeout(() => {
       idleMemoryTrimTimers.delete(timer)
       if (!isSessionRuntimeLoaded() || (cachedSessionRuntime?.conversationService.getActiveSessions().length ?? 0) === 0) {
-        // Startup timers can land mid-recovery even without a live CLI.
+        // Startup timers can land mid-recovery even without a live CLI or WS.
         // Only defer this automatic pass. Explicit trims and disconnects
         // must still retire readers and release their projections at once.
-        if (cachedSessionRuntime?.sessionService.hasRecentHistoryActivity(POST_DISCONNECT_TRIM_DELAY_MS)) {
+        if (hasRecentIdleTrimHistoryActivity(POST_DISCONNECT_TRIM_DELAY_MS)) {
           schedule(POST_DISCONNECT_TRIM_DELAY_MS)
           return
         }
@@ -1616,6 +1635,10 @@ export async function stopServerRuntimeForShutdown(
   options: { waitForCli?: boolean } = {},
 ): Promise<void> {
   markServerStopped()
+  if (unregisterCliStoppedTrimListener) {
+    unregisterCliStoppedTrimListener()
+    unregisterCliStoppedTrimListener = null
+  }
   researchLifecycle.close?.()
   await closeGitHubAgents()
   cancelDesktopCliLauncher()

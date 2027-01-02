@@ -1,18 +1,13 @@
 import { researchLifecycle } from './research/lifecycle.js'
-import { DesktopUiPreferencesService, readPinnedSessionIds } from './desktopUiPreferencesService.js'
+import { readPinnedSessionIds } from '../../utils/pinnedSessionsStore.js'
 import { ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_PROVIDER_ID } from './antigravityConstants.js'
-import {
-  readAntigravityTranscriptUsageSummary,
-  repairTruncatedAntigravityJsonString,
-} from './antigravityTranscriptAdapter.js'
-import { normalizeAdditionalDirectories, validateProjectAdditionalDirectories } from './projectDirectories.js'
+import { repairTruncatedAntigravityJsonString } from './antigravityTranscriptAdapter.js'
 import { getSideChat, isSideChatId, sideChatSummary } from './sideChatRegistry.js'
 import { splitSessionReferenceContext } from './sessionReferenceContext.js'
 import { parseSessionCollaborationEnvelope } from '../../utils/sessionCollaborationEnvelope.js'
 import { isShutdownTeamPrompt } from '../../utils/swarm/teamShutdownPrompt.js'
 import { isTeamLeadNotice } from '../../utils/swarm/teamLeadNotice.js'
-import { readHistoryContexts, validateRootHistoryPage, visitCompleteHistoryContexts } from './sessionHistoryContext.js'
-import { recoverBoundedSessionHistory, type SessionHistoryRecovery } from './sessionHistoryRecovery.js'
+import type { SessionHistoryRecovery } from './sessionHistoryRecovery.js'
 /**
  * Session Service — 会话文件的读写操作封装
  *
@@ -22,9 +17,10 @@ import { recoverBoundedSessionHistory, type SessionHistoryRecovery } from './ses
 
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { streamSessionMetadata } from './sessionMetadataReader.js'
-import { HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX, displayPreview, readBoundedHistoryPage, readOversizedHistoryRecordChunk, streamBoundedHistory, summarizeOversizedHistoryRecords, withHistoryReadBudget, type HistoryPageInfo, type OversizedRecordChunk, type OversizedRecordSummary } from './boundedSessionHistory.js'
-import { measureEntryWithMediaRefs, projectMessageMedia } from './toolImageMedia.js'
-import { constants, createReadStream, createWriteStream, type BigIntStats, type Stats } from 'node:fs'
+import { HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX, clearRecordLayoutCache, displayPreview, readBoundedHistoryPage, readOversizedHistoryRecordChunk, streamBoundedHistory, summarizeOversizedHistoryRecords, withHistoryReadBudget, type HistoryPageInfo, type OversizedRecordChunk, type OversizedRecordSummary } from './boundedSessionHistory.js'
+import { measureEntryWithMediaRefs, projectMessageMedia, releaseSessionToolImages, trimToolImageCaches } from './toolImageMedia.js'
+import { registerIdleTrimParticipant } from '../runtimeLoadState.js'
+import { constants, createReadStream, createWriteStream, readFileSync, statSync, type BigIntStats, type Stats } from 'node:fs'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
@@ -33,29 +29,18 @@ import { createInterface } from 'node:readline'
 import { ApiError } from '../middleware/errorHandler.js'
 import { sanitizePath as sanitizePortablePath } from '../../utils/sessionStoragePortable.js'
 import type { FileHistorySnapshot } from '../../utils/fileHistory.js'
-import { findCanonicalGitRoot, findCanonicalGitRootPreservingPathIdentity } from '../../utils/git.js'
-import { calculateUSDCost, MODEL_COSTS } from '../../utils/modelCost.js'
-import {
-  MODEL_CONTEXT_WINDOW_DEFAULT,
-  applyAutoCompactWindowLimit,
-  getContextWindowForModel,
-  getModelMaxOutputTokens,
-  hasKnownContextWindow,
-  is1mContextDisabled,
-  isModelWindowKnownForAutoCompact,
-} from '../../utils/context.js'
+import type { calculateUSDCost as CalculateUSDCostFn } from '../../utils/modelCost.js'
 import {
   AUTO_COMPACT_WINDOW_ENV_KEY,
   MODEL_CONTEXT_WINDOWS_ENV_KEY,
   getModelContextWindowFromEnvValue,
 } from '../../utils/model/modelContextWindows.js'
-import {
-  calculateContextBudget,
-  getProviderUsageTrust,
-  hasMediaInput,
+import type {
+  calculateContextBudget as CalculateContextBudgetFn,
+  getProviderUsageTrust as GetProviderUsageTrustFn,
+  hasMediaInput as HasMediaInputFn,
 } from '../../utils/contextBudget.js'
-import { getCanonicalName } from '../../utils/model/model.js'
-import { isFirstPartyAnthropicBaseUrl } from '../../utils/model/providers.js'
+import type { isFirstPartyAnthropicBaseUrl as IsFirstPartyAnthropicBaseUrlFn } from '../../utils/model/providers.js'
 import type {
   CreateSessionRepositoryOptions,
   PreparedSessionWorkspace,
@@ -67,12 +52,10 @@ import type { AssistantMessage } from '../../types/message.js'
 import type { roughTokenCountEstimationForMessage as RoughTokenEstimator } from '../../services/tokenEstimation.js'
 import type { getTokenUsage as GetTokenUsageFn, isUsableContextUsage as IsUsableContextUsageFn } from '../../utils/tokens.js'
 const SYNTHETIC_MODEL = '<synthetic>'
-import { ProviderService } from './providerService.js'
-import { OPENAI_OFFICIAL_PROVIDER_ID, isOpenAIOfficialProviderId } from './openaiOfficialProvider.js'
-import { GROK_OFFICIAL_PROVIDER_ID, isGrokOfficialProviderId } from './grokOfficialProvider.js'
+import type { ProviderService as ProviderServiceType } from './providerService.js'
 import { shouldHideCommandMetadataContent } from '../../utils/commandMetadata.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
-import { getSettings_DEPRECATED } from '../../utils/settings/settings.js'
+import { getSessionSettingsCache } from '../../utils/settings/settingsCache.js'
 import { findExplicitProjectRoot, findNativeExplicitProjectRoot, readProjectIdentity } from './projectIdentity.js'
 import { readSessionArchives, withSessionArchiveLock, writeSessionArchive } from '../../utils/sessionArchiveStore.js'
 import {
@@ -94,7 +77,6 @@ import type {
   SessionFileMatch,
 } from './localIndex/sessionIndex.js'
 import type { LocalIndexStatus } from './localIndex/types.js'
-import { diagnosticsService } from './diagnosticsService.js'
 import {
   claimUsageIncrement,
   isBillableUsageRecord,
@@ -113,6 +95,13 @@ import {
   type ProjectSessionPreviews,
   type RecentHistoryOptions,
 } from './projectSessionHistory.js'
+
+/** Mirror `projectDirectories.normalizeAdditionalDirectories` without eagerly importing path/bootstrap modules. */
+function normalizeAdditionalDirectories(value: unknown): string[] {
+  return Array.isArray(value)
+    ? [...new Set(value.filter((item): item is string => typeof item === 'string' && path.isAbsolute(item) && !item.includes('\0')))]
+    : []
+}
 
 // ============================================================================
 // Types
@@ -626,6 +615,13 @@ type TranscriptContextHelpers = {
   roughTokenCountEstimationForMessage: typeof RoughTokenEstimator
   getTokenUsage: typeof GetTokenUsageFn
   isUsableContextUsage: typeof IsUsableContextUsageFn
+  hasMediaInput: typeof HasMediaInputFn
+}
+
+type ContextBudgetHelpers = {
+  calculateContextBudget: typeof CalculateContextBudgetFn
+  getProviderUsageTrust: typeof GetProviderUsageTrustFn
+  isFirstPartyAnthropicBaseUrl: typeof IsFirstPartyAnthropicBaseUrlFn
 }
 
 function accumulateTranscriptContext(
@@ -661,7 +657,7 @@ function accumulateTranscriptContext(
   ) {
     tokens = helpers.roughTokenCountEstimationForMessage(entry)
     state.estimatedTokensFromMessages += tokens
-    if (!state.transcriptHasMediaInput && hasMediaInput([entry])) {
+    if (!state.transcriptHasMediaInput && helpers.hasMediaInput([entry])) {
       state.transcriptHasMediaInput = true
     }
   }
@@ -943,6 +939,7 @@ const MAX_ANTIGRAVITY_APPEND_TARGETS = 64
 
 type SessionHistoryPageOptions = {
   cursor?: string
+  aroundMessageId?: string
   limit?: number
   signal?: AbortSignal
   full?: boolean
@@ -1059,7 +1056,23 @@ export class SessionService {
     lastListInvalidatedAt: number
   }>()
 
-  private providerService = new ProviderService()
+  private providerServiceInstance: ProviderServiceType | null = null
+  private providerServicePromise: Promise<ProviderServiceType> | null = null
+  private readonly providerService = {
+    listProviders: async () => (await this.loadProviderService()).listProviders(),
+    getProviderRuntimeEnv: async (
+      ...args: Parameters<ProviderServiceType['getProviderRuntimeEnv']>
+    ) => (await this.loadProviderService()).getProviderRuntimeEnv(...args),
+  }
+
+  private loadProviderService(): Promise<ProviderServiceType> {
+    if (this.providerServiceInstance) return Promise.resolve(this.providerServiceInstance)
+    this.providerServicePromise ??= import('./providerService.js').then(({ ProviderService }) => {
+      this.providerServiceInstance = new ProviderService()
+      return this.providerServiceInstance
+    })
+    return this.providerServicePromise
+  }
   // Keep launch state available when retention disables or removes transcripts.
   // Scope keys by config directory so test/embedded server instances cannot mix state.
   private readonly memoryLaunchInfo = new Map<string, SessionLaunchInfo>()
@@ -1069,8 +1082,119 @@ export class SessionService {
   private readonly knownSessionKeys = new Set<string>()
   private readonly privateTitles = new Map<string, Set<string>>()
 
+  private static cleanupPeriodCache: {
+    path: string
+    mtimeMs: number
+    size: number
+    cleanupPeriodDays: number | undefined
+  } | null = null
+
+  private static gitModulePromise: Promise<typeof import('../../utils/git.js')> | null = null
+  private static contextModulePromise: Promise<typeof import('../../utils/context.js')> | null = null
+  private static contextBudgetModulesPromise: Promise<ContextBudgetHelpers & { hasMediaInput: typeof HasMediaInputFn }> | null = null
+  private static officialProviderModulesPromise: Promise<{
+    OPENAI_OFFICIAL_PROVIDER_ID: string
+    isOpenAIOfficialProviderId: (id: string | null | undefined) => boolean
+    GROK_OFFICIAL_PROVIDER_ID: string
+    isGrokOfficialProviderId: (id: string | null | undefined) => boolean
+  }> | null = null
+  private static desktopUiPreferencesServicePromise: Promise<typeof import('./desktopUiPreferencesService.js').DesktopUiPreferencesService> | null = null
+  private static historyContextModule: typeof import('./sessionHistoryContext.js') | null = null
+  private static historyContextModulePromise: Promise<typeof import('./sessionHistoryContext.js')> | null = null
+  private static modelCostModulesPromise: Promise<{
+    getCanonicalName: typeof import('../../utils/model/model.js').getCanonicalName
+    MODEL_COSTS: typeof import('../../utils/modelCost.js').MODEL_COSTS
+    calculateUSDCost: typeof import('../../utils/modelCost.js').calculateUSDCost
+  }> | null = null
+
+  private static loadGitModule() {
+    this.gitModulePromise ??= import('../../utils/git.js')
+    return this.gitModulePromise
+  }
+
+  private static loadContextModule() {
+    this.contextModulePromise ??= import('../../utils/context.js')
+    return this.contextModulePromise
+  }
+
+  private static loadContextBudgetModules() {
+    this.contextBudgetModulesPromise ??= Promise.all([
+      import('../../utils/contextBudget.js'),
+      import('../../utils/model/providers.js'),
+    ]).then(([budgetMod, providersMod]) => ({
+      calculateContextBudget: budgetMod.calculateContextBudget,
+      getProviderUsageTrust: budgetMod.getProviderUsageTrust,
+      hasMediaInput: budgetMod.hasMediaInput,
+      isFirstPartyAnthropicBaseUrl: providersMod.isFirstPartyAnthropicBaseUrl,
+    }))
+    return this.contextBudgetModulesPromise
+  }
+
+  private static loadOfficialProviderModules() {
+    this.officialProviderModulesPromise ??= Promise.all([
+      import('./openaiOfficialProvider.js'),
+      import('./grokOfficialProvider.js'),
+    ]).then(([openaiMod, grokMod]) => ({
+      OPENAI_OFFICIAL_PROVIDER_ID: openaiMod.OPENAI_OFFICIAL_PROVIDER_ID,
+      isOpenAIOfficialProviderId: openaiMod.isOpenAIOfficialProviderId,
+      GROK_OFFICIAL_PROVIDER_ID: grokMod.GROK_OFFICIAL_PROVIDER_ID,
+      isGrokOfficialProviderId: grokMod.isGrokOfficialProviderId,
+    }))
+    return this.officialProviderModulesPromise
+  }
+
+  private static loadDesktopUiPreferencesService() {
+    this.desktopUiPreferencesServicePromise ??= import('./desktopUiPreferencesService.js').then(
+      (mod) => mod.DesktopUiPreferencesService,
+    )
+    return this.desktopUiPreferencesServicePromise
+  }
+
+  private static loadHistoryContextModule() {
+    if (this.historyContextModule) return Promise.resolve(this.historyContextModule)
+    this.historyContextModulePromise ??= import('./sessionHistoryContext.js').then((mod) => {
+      this.historyContextModule = mod
+      return mod
+    })
+    return this.historyContextModulePromise
+  }
+
+  private static loadModelCostModules() {
+    this.modelCostModulesPromise ??= Promise.all([
+      import('../../utils/model/model.js'),
+      import('../../utils/modelCost.js'),
+    ]).then(([modelMod, costMod]) => ({
+      getCanonicalName: modelMod.getCanonicalName,
+      MODEL_COSTS: costMod.MODEL_COSTS,
+      calculateUSDCost: costMod.calculateUSDCost,
+    }))
+    return this.modelCostModulesPromise
+  }
+
   shouldPersistSession(): boolean {
-    return getSettings_DEPRECATED()?.cleanupPeriodDays !== 0
+    const cachedSettings = getSessionSettingsCache()
+    if (cachedSettings !== null) {
+      return cachedSettings.settings.cleanupPeriodDays !== 0
+    }
+    const settingsPath = path.join(this.getConfigDir(), 'settings.json')
+    try {
+      const info = statSync(settingsPath)
+      const cached = SessionService.cleanupPeriodCache
+      if (cached && cached.path === settingsPath && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+        return cached.cleanupPeriodDays !== 0
+      }
+      const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8')) as { cleanupPeriodDays?: unknown } | null
+      const cleanupPeriodDays = typeof parsed?.cleanupPeriodDays === 'number' ? parsed.cleanupPeriodDays : undefined
+      SessionService.cleanupPeriodCache = {
+        path: settingsPath,
+        mtimeMs: info.mtimeMs,
+        size: info.size,
+        cleanupPeriodDays,
+      }
+      return cleanupPeriodDays !== 0
+    } catch {
+      return true
+    }
   }
 
   private memorySessionKey(sessionId: string): string {
@@ -1182,14 +1306,16 @@ export class SessionService {
       DEFAULT_SESSION_LIST_SUMMARY_CACHE_MAX_ENTRIES,
     )
     this.recordShadowComparison = options.recordShadowComparison ?? ((comparison) => {
-      void diagnosticsService.recordEvent({
-        type: 'local_index_session_shadow_comparison',
-        severity: comparison.matched ? 'info' : 'warn',
-        summary: comparison.matched
-          ? 'Local session index shadow comparison matched'
-          : 'Local session index shadow comparison differed',
-        details: comparison,
-      })
+      void import('./diagnosticsService.js').then(({ diagnosticsService }) =>
+        diagnosticsService.recordEvent({
+          type: 'local_index_session_shadow_comparison',
+          severity: comparison.matched ? 'info' : 'warn',
+          summary: comparison.matched
+            ? 'Local session index shadow comparison matched'
+            : 'Local session index shadow comparison differed',
+          details: comparison,
+        }),
+      ).catch(() => {})
     })
     this.targetedEntryReader = options.targetedEntryReader ?? readSessionEntriesByLocator
     this.projectHistory = new ProjectSessionHistory({
@@ -1272,6 +1398,13 @@ export class SessionService {
     this.sessionListCache.clear()
     this.sessionListSummaryCache.clear()
     this.sessionReferencedIdsCache.clear()
+    this.uiFileHistoryReads.clear()
+    this.inspectionSnapshots.clear()
+    this.antigravityAppendTargets.clear()
+    this.projectHistory.trimIdle()
+    SessionService.historyContextModule?.trimIdleHistoryContexts()
+    trimToolImageCaches()
+    clearRecordLayoutCache()
   }
 
   /** Drop only disk-backed projections of the disconnected session. Other windows
@@ -1279,6 +1412,7 @@ export class SessionService {
   releaseSessionReadCaches(sessionId: string): void {
     const sessionKey = this.memorySessionKey(sessionId)
     this.historyRecoveryCache.delete(sessionKey)
+    releaseSessionToolImages(sessionId)
     for (const owner of this.readCacheOwners) {
       if (owner.sessionKey === sessionKey) this.readCacheOwners.delete(owner)
     }
@@ -2452,6 +2586,7 @@ export class SessionService {
       const nativeDirectory = await fs.realpath(sourceDirectory).catch(() => sourceDirectory)
       const explicitRoot = findNativeExplicitProjectRoot(nativeDirectory, identity.roots)
       if (explicitRoot) {
+        const { findCanonicalGitRootPreservingPathIdentity } = await SessionService.loadGitModule()
         const sourceGitRoot = findCanonicalGitRootPreservingPathIdentity(nativeDirectory)
         if (!sourceGitRoot || findExplicitProjectRoot(explicitRoot, [sourceGitRoot])) return explicitRoot
       }
@@ -2465,6 +2600,7 @@ export class SessionService {
     if (!candidate) return null
 
     const canonicalCandidate = await this.canonicalizeProjectPath(candidate)
+    const { findCanonicalGitRoot } = await SessionService.loadGitModule()
     const gitRoot = findCanonicalGitRoot(canonicalCandidate)
     if (gitRoot) return gitRoot
 
@@ -3601,6 +3737,13 @@ export class SessionService {
       'ANTHROPIC_DEFAULT_OPUS_MODEL',
     ] as const
 
+    const [
+      { MODEL_CONTEXT_WINDOW_DEFAULT, hasKnownContextWindow, is1mContextDisabled },
+      { isOpenAIOfficialProviderId, isGrokOfficialProviderId },
+    ] = await Promise.all([
+      SessionService.loadContextModule(),
+      SessionService.loadOfficialProviderModules(),
+    ])
     // The provider the session actually runs on is the first one that still
     // exists: a recorded provider that was deleted hands over to the active one.
     let sessionProviderAutoCompactWindow: string | undefined
@@ -3749,6 +3892,7 @@ export class SessionService {
     }
 
     const contextWindow = [...uniqueWindows][0]!
+    const { MODEL_CONTEXT_WINDOW_DEFAULT, is1mContextDisabled } = await SessionService.loadContextModule()
     if (
       contextWindow > MODEL_CONTEXT_WINDOW_DEFAULT &&
       is1mContextDisabled()
@@ -3767,6 +3911,12 @@ export class SessionService {
       grok?: Record<string, string> | null
     },
   ): Promise<number> {
+    const {
+      MODEL_CONTEXT_WINDOW_DEFAULT,
+      applyAutoCompactWindowLimit,
+      getContextWindowForModel,
+      isModelWindowKnownForAutoCompact,
+    } = await SessionService.loadContextModule()
     const hints: { autoCompactWindow?: string } = {}
     const providerContextWindow = await this.getProviderContextWindowForSession(
       sessionId,
@@ -3812,12 +3962,13 @@ export class SessionService {
     estimatedTokensFromMessages: number,
     estimatedTokensAfterUsage: number,
     transcriptHasMediaInput: boolean,
+    budgetHelpers: ContextBudgetHelpers,
   ): TranscriptContextEstimate {
     const promptTokens = latest.inputTokens + latest.cacheReadInputTokens + latest.cacheCreationInputTokens
     const providerTokens = promptTokens + latest.outputTokens
     const hasProviderUsage = promptTokens > 0
     const estimatedTokens = estimatedTokensFromMessages || promptTokens
-    const contextBudget = calculateContextBudget({
+    const contextBudget = budgetHelpers.calculateContextBudget({
       estimatedTokens,
       contextWindow: rawMaxTokens,
       currentUsage: {
@@ -3826,8 +3977,8 @@ export class SessionService {
         cache_read_input_tokens: latest.cacheReadInputTokens,
         cache_creation_input_tokens: latest.cacheCreationInputTokens,
       },
-      usageTrust: getProviderUsageTrust({
-        isFirstPartyAnthropic: isFirstPartyAnthropicBaseUrl(),
+      usageTrust: budgetHelpers.getProviderUsageTrust({
+        isFirstPartyAnthropic: budgetHelpers.isFirstPartyAnthropicBaseUrl(),
       }),
       hasMediaInput: transcriptHasMediaInput,
     })
@@ -3904,6 +4055,8 @@ export class SessionService {
     const stat = await fs.stat(found.filePath, { bigint: true })
     // The transcript is immutable between polls, but its interpreted token budget
     // also depends on editable provider settings and process-level overrides.
+    const { OPENAI_OFFICIAL_PROVIDER_ID, GROK_OFFICIAL_PROVIDER_ID } =
+      await SessionService.loadOfficialProviderModules()
     const [providers, openAIRuntimeEnv, grokRuntimeEnv] = await Promise.all([
       this.providerService.listProviders().catch(() => null),
       this.providerService.getProviderRuntimeEnv(OPENAI_OFFICIAL_PROVIDER_ID, { cachedCatalogOnly: true }).catch(() => null),
@@ -3996,14 +4149,21 @@ export class SessionService {
     const [
       { roughTokenCountEstimationForMessage },
       { getTokenUsage, isUsableContextUsage },
+      { getCanonicalName, MODEL_COSTS, calculateUSDCost },
+      { getModelMaxOutputTokens },
+      budgetHelpers,
     ] = await Promise.all([
       import('../../services/tokenEstimation.js'),
       import('../../utils/tokens.js'),
+      SessionService.loadModelCostModules(),
+      SessionService.loadContextModule(),
+      SessionService.loadContextBudgetModules(),
     ])
     const contextHelpers: TranscriptContextHelpers = {
       roughTokenCountEstimationForMessage,
       getTokenUsage,
       isUsableContextUsage,
+      hasMediaInput: budgetHelpers.hasMediaInput,
     }
 
     await this.streamJsonlFile(found.filePath, (entry) => {
@@ -4117,7 +4277,7 @@ export class SessionService {
           cache_creation_input_tokens: tokens.cacheCreationInputTokens,
           server_tool_use: { web_search_requests: tokens.webSearchRequests },
           speed: usage.speed,
-        } as Parameters<typeof calculateUSDCost>[1])
+        } as Parameters<typeof CalculateUSDCostFn>[1])
       // Billed as cost(running total) - cost(already counted) so a prompt-length tier is decided by
       // the whole reply rather than by whichever fragment arrived last.
       const costUSD =
@@ -4239,7 +4399,9 @@ export class SessionService {
     const antigravityNativeUsage = runtimeProviderId === ANTIGRAVITY_PROVIDER_ID &&
       nativeSessionId &&
       !contextState.latestUsage
-      ? await readAntigravityTranscriptUsageSummary(nativeSessionId).catch(() => null)
+      ? await import('./antigravityTranscriptAdapter.js')
+          .then(({ readAntigravityTranscriptUsageSummary }) => readAntigravityTranscriptUsageSummary(nativeSessionId!))
+          .catch(() => null)
       : null
 
     let contextEstimate: TranscriptContextEstimate | null = null
@@ -4283,6 +4445,7 @@ export class SessionService {
         trailingCheckpoint ? 0 : contextState.estimatedTokensFromMessages,
         0,
         trailingCheckpoint ? false : contextState.transcriptHasMediaInput,
+        budgetHelpers,
       )
       if (!usage) {
         const totals = antigravityNativeUsage.totals
@@ -4328,6 +4491,7 @@ export class SessionService {
             contextState.estimatedTokensFromMessages,
             contextState.estimatedTokensAfterUsage + contextState.unreportedOutputTokens,
             contextState.transcriptHasMediaInput,
+            budgetHelpers,
           )
         : null
     }
@@ -4808,6 +4972,7 @@ export class SessionService {
     options?: { replaceSessionId?: string },
   ): Promise<string[]> {
     const scope = this.getConfigDir()
+    const DesktopUiPreferencesService = await SessionService.loadDesktopUiPreferencesService()
     const preferencesService = new DesktopUiPreferencesService(scope)
     const pinnedSessionIds = await preferencesService.setSessionPinned(sessionId, pinned, {
       replaceSessionId: options?.replaceSessionId,
@@ -5338,6 +5503,7 @@ export class SessionService {
         return cached
       }
       const requestKey = JSON.stringify([cacheKey, found.filePath, version])
+      const { recoverBoundedSessionHistory } = await import('./sessionHistoryRecovery.js')
       const recovery = await shareVersionedHistoryRead(
         this.recoveryRequests, requestKey, options.signal,
         result => result.sourceVersion === version,
@@ -5379,9 +5545,18 @@ export class SessionService {
         ? { ...entry, parent_tool_use_id: state.owner }
         : entry)
     }
-    // A complete snapshot can resolve every ancestor in file order. A partial
-    // page only needs the disk index if ownership or validation requires it.
-    if (options.fullSnapshot && result.page.historyComplete) {
+    const {
+      readHistoryContexts,
+      validateRootHistoryPage,
+      visitCompleteHistoryContexts,
+    } = await SessionService.loadHistoryContextModule()
+    // A complete snapshot can resolve every ancestor in file order without
+    // creating a temporary disk SQLite index. A partial page (or a bounded
+    // page with omitted/truncated records) falls back to root/disk context.
+    if (
+      result.page.historyComplete &&
+      (options.fullSnapshot || (!result.page.omittedOversizedEntries && !result.page.contentTruncated))
+    ) {
       await visitCompleteHistoryContexts(filePath, result.page.sourceVersion, result.entries, agentToolId, append, signal)
       return { entries: visibleEntries, contextScanBytes: 0 }
     }
@@ -5400,6 +5575,47 @@ export class SessionService {
     return { entries: visibleEntries, contextScanBytes: context.scannedBytes }
   }
 
+  private async resolveHistoryAnchor(source: HistoryPageSource, messageId: string, signal: AbortSignal) {
+    const { filePath, version } = source
+    return withHistoryReadBudget(signal, async () => {
+      if (version && this.getUsableIndexMode() === 'on' && this.localIndexGateway.findSessionEntryByMessageId) {
+        const epoch = getSharedSessionMutationState(this.localIndexGateway).epoch
+        try {
+          const page = this.localIndexGateway.findSessionEntryByMessageId(filePath, messageId)
+          const locator = page?.entries[0]
+          if (page && locator?.messageId === messageId && page.source.path === filePath) {
+            const read = await this.targetedEntryReader({
+              transcriptPath: filePath,
+              projectsRoot: this.getProjectsDir(),
+              expectedProjectDir: path.basename(path.dirname(filePath)),
+              page,
+            })
+            // Snapshot rows may have a messageId field without being messages.
+            // A source fingerprint alone cannot make them a transcript UUID.
+            if (read?.entries[0]?.uuid === messageId &&
+                epoch === getSharedSessionMutationState(this.localIndexGateway).epoch &&
+                this.indexStatusRemainsUsable()) {
+              return { byteStart: locator.byteStart, sourceVersion: version, scannedBytes: read.bytesRead }
+            }
+          }
+        } catch {
+          signal.throwIfAborted()
+          this.markIndexReadFailure()
+        }
+      }
+
+      // The file is authoritative when the index is unavailable or behind.
+      // Keep only the latest offset, as in entriesToMessages. JSON decoding
+      // handles escaped IDs and ignores strings nested in tool payloads.
+      let byteStart: number | undefined
+      const scan = await streamSessionMetadata(filePath, (entry, _completeLine, offset) => {
+        if (entry.uuid === messageId) byteStart = offset
+      }, signal)
+      if (byteStart === undefined) throw new ApiError(404, 'Session message not found', 'MESSAGE_NOT_FOUND')
+      return { byteStart, sourceVersion: scan.sourceVersion, scannedBytes: scan.scannedBytes }
+    }, 'context')
+  }
+
   async getSessionHistoryPage(sessionId: string, options: SessionHistoryPageOptions = {}): Promise<SessionHistoryPage> {
     return (await this.getSessionHistoryPageSnapshot(sessionId, options)).data
   }
@@ -5410,7 +5626,12 @@ export class SessionService {
     sessionId: string,
     options: SessionHistoryPageOptions = {},
   ): Promise<SessionHistoryPageSnapshot> {
+    const { aroundMessageId } = options
+    if (aroundMessageId !== undefined && (!aroundMessageId.trim() || options.cursor !== undefined || options.full)) {
+      throw ApiError.badRequest('aroundMessageId requires one message ID and an initial paged read')
+    }
     if (isSideChatId(sessionId)) {
+      if (aroundMessageId) throw new ApiError(404, 'Session message not found', 'MESSAGE_NOT_FOUND')
       const side = getSideChat(sessionId)
       if (!side || side.closed) throw ApiError.notFound('Side chat expired')
       return { data: { messages: [], taskNotifications: [], page: { nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'ephemeral', scannedBytes: 0, omittedOversizedEntries: 0 } } }
@@ -5423,6 +5644,7 @@ export class SessionService {
     const requestKey = JSON.stringify([
       sessionKey,
       options.cursor ?? '',
+      aroundMessageId ?? '',
       options.limit ?? '',
       options.full ? '1' : '0',
       options.projectContext === false ? '0' : '1',
@@ -5444,6 +5666,7 @@ export class SessionService {
     })
     options.signal?.throwIfAborted()
     if (!found) {
+      if (aroundMessageId) throw new ApiError(404, 'Session message not found', 'MESSAGE_NOT_FOUND')
       if (this.memoryLaunchInfo.has(sessionKey) || this.knownSessionKeys.has(sessionKey)) {
         return { data: { messages: [], taskNotifications: [], page: { nextCursor: null, hasMore: false, historyComplete: true, sourceVersion: 'memory', scannedBytes: 0, omittedOversizedEntries: 0 } } }
       }
@@ -5454,8 +5677,10 @@ export class SessionService {
     const matches = (snapshot: SessionHistoryPageSnapshot) =>
       !!options.cursor || !found.version || snapshot.data.page.sourceVersion === found.version
     return shareVersionedHistoryRead(this.sessionHistoryPageRequests, found.sourceKey, options.signal, matches, async signal => {
+      const anchor = aroundMessageId ? await this.resolveHistoryAnchor(found, aroundMessageId, signal) : undefined
       const result = await readBoundedHistoryPage(found.filePath, {
         ...options,
+        anchor,
         signal,
         budget: options.largeBatch ? HISTORY_PAGE_BUDGET_MAX : undefined,
         captureOversized: true,
@@ -5464,8 +5689,13 @@ export class SessionService {
       // A referenced-session read only needs the records on this page. Building
       // the ownership index scans the transcript from the start, which is what
       // stalls the shared server while a model pages backward.
+      // A hidden latest duplicate must never resolve via an earlier visible
+      // copy in the same window. Project ownership against the original file.
+      if (anchor) {
+        result.entries = result.entries.filter(item => item.entry.uuid !== aroundMessageId || item.byteStart === anchor.byteStart)
+      }
       const entries = result.entries.map(item => item.entry as RawEntry)
-      const projection = options.projectContext === false
+      const projection = options.projectContext === false && !anchor
         ? { entries, contextScanBytes: 0 }
         : await this.projectHistoryPageEntries(found.filePath, result, signal, { entries, fullSnapshot: options.full && !options.cursor })
       const messages = this.entriesToMessages(projection.entries)
@@ -5478,12 +5708,17 @@ export class SessionService {
           ))
         }
       }
+      if (anchor && !messages.some(message => message.id === aroundMessageId) &&
+          !oversizedRecords?.some(item => item.byteStart === anchor.byteStart && item.uuid === aroundMessageId)) {
+        throw new ApiError(404, 'Session message not found', 'MESSAGE_NOT_FOUND')
+      }
       const response = {
         messages: mediaRefs ? messages.map(message => projectMessageMedia(message, sessionId)) : messages,
         taskNotifications: this.taskNotificationsFromEntries(entries),
         page: {
           ...result.page,
           contextScanBytes: projection.contextScanBytes,
+          ...(anchor ? { anchorScanBytes: anchor.scannedBytes } : {}),
           ...(oversizedRecords?.length ? { oversizedRecords } : {}),
         },
       }
@@ -5497,7 +5732,7 @@ export class SessionService {
       }
       // Following a cursor can span many batches, each of which can trigger
       // another workspace lookup. Only count navigation with a cached projection.
-      if (options.cursor && this.historyRecoveryCache.has(sessionKey)) this.lastHistoryActivityAt = performance.now()
+      if ((options.cursor || anchor) && this.historyRecoveryCache.has(sessionKey)) this.lastHistoryActivityAt = performance.now()
       return { data: response, json }
     })
   }
@@ -5508,6 +5743,7 @@ export class SessionService {
   ): Promise<boolean> => {
     if (!this.isVisibleTranscriptMessageEntry(entry)) return false
     if (!entry.isSidechain || entry.parent_tool_use_id) return true
+    const { readHistoryContexts } = await SessionService.loadHistoryContextModule()
     const { contexts } = await readHistoryContexts({
       filePath,
       sourceVersion,
@@ -6020,6 +6256,10 @@ export class SessionService {
       sessionId,
     )
     const absWorkDir = preparedWorkspace.workDir
+    const [DesktopUiPreferencesService, { validateProjectAdditionalDirectories }] = await Promise.all([
+      SessionService.loadDesktopUiPreferencesService(),
+      import('./projectDirectories.js'),
+    ])
     const { additionalDirectories: configuredDirectories } = await new DesktopUiPreferencesService().getProjectDirectories(preparedWorkspace.repository?.requestedWorkDir || absWorkDir)
     const additionalDirectories = await validateProjectAdditionalDirectories(absWorkDir, configuredDirectories)
     registerCanonicalFilesystemAccessRoot(absWorkDir)
@@ -6124,6 +6364,7 @@ export class SessionService {
       this.invalidateSessionListCache()
     })
     if (options?.prunePins !== false) {
+      const DesktopUiPreferencesService = await SessionService.loadDesktopUiPreferencesService()
       await new DesktopUiPreferencesService(this.getConfigDir())
         .prunePinnedSessions([sessionId])
         .catch(() => undefined)
@@ -6161,6 +6402,7 @@ export class SessionService {
     }
 
     if (successes.length > 0) {
+      const DesktopUiPreferencesService = await SessionService.loadDesktopUiPreferencesService()
       await new DesktopUiPreferencesService(this.getConfigDir())
         .prunePinnedSessions(successes)
         .catch(() => undefined)
@@ -7055,6 +7297,7 @@ export class SessionService {
       if (!orderByMessageId.has(messageId)) orderByMessageId.set(messageId, orderByMessageId.size)
       finalLineByMessageId.set(messageId, lineNumber)
     })
+    if (orderByMessageId.size === 0) return []
 
     const earliest = new Map<string, { order: number; backup: unknown }>()
     await this.forEachSnapshotLine(filePath, (entry, lineNumber) => {
@@ -7133,28 +7376,7 @@ export class SessionService {
     let entries: RawEntry[]
     if (options.bounded) {
       const stat = await fs.stat(found.filePath, { bigint: true })
-      // The transcript is immutable between polls, but its interpreted token budget
-    // also depends on editable provider settings and process-level overrides.
-    const providers = await this.providerService.listProviders().catch(() => null)
-    const contextRevision = createHash('sha256').update(JSON.stringify({
-      activeId: providers?.activeId,
-      providers: providers?.providers.map(provider => ({
-        id: provider.id,
-        models: provider.models,
-        modelContextWindows: provider.modelContextWindows,
-        model1mSupport: provider.model1mSupport,
-        autoCompactWindow: provider.autoCompactWindow,
-        autoCompactPercent: provider.autoCompactPercent,
-      })),
-      env: [
-        MODEL_CONTEXT_WINDOWS_ENV_KEY, 'CLAUDE_CODE_DISABLE_1M_CONTEXT',
-        'CLAUDE_CODE_MAX_CONTEXT_TOKENS', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE',
-        'USER_TYPE', 'ANTHROPIC_BASE_URL',
-        'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
-        'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_AZURE_OPENAI',
-      ].map(name => process.env[name] ?? null),
-    })).digest('hex')
-    const key = `${found.filePath}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${contextRevision}`
+      const key = `${found.filePath}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
       let request = this.uiFileHistoryReads.get(key)
       if (!request) {
         request = withHistoryReadBudget(undefined, () => this.reduceFileHistoryBaselines(found.filePath), 'recovery')
@@ -7179,7 +7401,7 @@ export class SessionService {
         })).entries
     }
     const snapshotsByMessageId = new Map<string, FileHistorySnapshot>()
-    let migrateFileHistorySnapshot: typeof import('../../utils/fileHistory.js').migrateFileHistorySnapshot | null = null
+    const { migrateFileHistorySnapshot } = await import('../../utils/fileHistorySnapshot.js')
 
     for (const entry of entries) {
       if (entry.type !== 'file-history-snapshot' || !entry.snapshot) continue
@@ -7193,7 +7415,6 @@ export class SessionService {
 
       if (!snapshotMessageId) continue
 
-      migrateFileHistorySnapshot ??= (await import('../../utils/fileHistory.js')).migrateFileHistorySnapshot
       const beforeMapValid = !!entry.snapshot.trackedFileBackups && typeof entry.snapshot.trackedFileBackups === 'object' && !Array.isArray(entry.snapshot.trackedFileBackups)
       snapshotsByMessageId.set(snapshotMessageId, migrateFileHistorySnapshot({
         messageId: snapshotMessageId as FileHistorySnapshot['messageId'],
@@ -7477,3 +7698,8 @@ export class SessionService {
 
 // Singleton instance for shared use across API handlers
 export const sessionService = new SessionService()
+
+registerIdleTrimParticipant({
+  trimIdleCaches: () => sessionService.trimIdleCaches(),
+  hasRecentHistoryActivity: (graceMs) => sessionService.hasRecentHistoryActivity(graceMs),
+})

@@ -91,20 +91,76 @@ async function defaultListWatchDirectories(scope: string): Promise<string[]> {
   return [...directories]
 }
 
+type SharedDirectoryWatcherSubscriber = {
+  listener: (eventType: string, filename: string | null) => void
+  onError: () => void
+}
+
+type SharedDirectoryWatcherEntry = {
+  watcher: FSWatcher
+  subscribers: Set<SharedDirectoryWatcherSubscriber>
+}
+
+// Share a single OS fs.watch handle across coordinators (e.g. session index +
+// search content index) observing the same directory with the same recursion
+// mode, halving kernel watcher handles and redundant wakeups.
+const sharedDirectoryWatchers = new Map<string, SharedDirectoryWatcherEntry>()
+
 function defaultWatchDirectory(
   directory: string,
   listener: (eventType: string, filename: string | null) => void,
   onError: () => void,
   recursive = false,
-): FSWatcher {
-  const watcher = watch(directory, { recursive }, (eventType, filename) => {
-    listener(eventType, filename?.toString() ?? null)
-  })
-  watcher.on('error', onError)
-  return watcher
+): ReconciliationWatchHandle {
+  const key = `${recursive ? '1' : '0'}\0${directory}`
+  let entry = sharedDirectoryWatchers.get(key)
+  if (!entry) {
+    const subscribers = new Set<SharedDirectoryWatcherSubscriber>()
+    const watcher = watch(directory, { recursive }, (eventType, filename) => {
+      const normalized = filename?.toString() ?? null
+      for (const subscriber of [...subscribers]) {
+        subscriber.listener(eventType, normalized)
+      }
+    })
+    entry = { watcher, subscribers }
+    sharedDirectoryWatchers.set(key, entry)
+    watcher.on('error', () => {
+      if (sharedDirectoryWatchers.get(key) === entry) {
+        sharedDirectoryWatchers.delete(key)
+      }
+      try {
+        watcher.close()
+      } catch {
+        // Ignore close errors on an already-errored watcher.
+      }
+      for (const subscriber of [...subscribers]) {
+        subscriber.onError()
+      }
+    })
+  }
+  const subscriber: SharedDirectoryWatcherSubscriber = { listener, onError }
+  entry.subscribers.add(subscriber)
+  let closed = false
+  return {
+    close() {
+      if (closed) return
+      closed = true
+      entry.subscribers.delete(subscriber)
+      if (entry.subscribers.size === 0) {
+        if (sharedDirectoryWatchers.get(key) === entry) {
+          sharedDirectoryWatchers.delete(key)
+        }
+        try {
+          entry.watcher.close()
+        } catch {
+          // Ignore close errors during teardown.
+        }
+      }
+    },
+  }
 }
 
-const IGNORED_PROJECT_ARTIFACT_DIRS = new Set(['tool-results', 'memory'])
+const IGNORED_PROJECT_ARTIFACT_DIRS = new Set(['tool-results', 'memory', 'subagents'])
 const IGNORED_PROJECT_ARTIFACT_EXTENSIONS = [
   '.meta.json',
   '.json',

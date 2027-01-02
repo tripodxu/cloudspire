@@ -26,6 +26,7 @@ import {
 import {
   fileHistoryMakeSnapshot,
   fileHistoryCompleteSnapshot,
+  fileHistoryRestoreStateFromLog,
   withFileHistoryCompletion,
   migrateFileHistorySnapshot,
   readBackupFileSafely,
@@ -551,6 +552,23 @@ describe('completed turn checkpoint persistence', () => {
     await fileHistoryMakeSnapshot(updateState, randomUUID() as UUID)
     expect((await readBackupFileSafely(backup.backupFileName!)).content.toString()).toBe('first turn without LF')
     expect(getState().snapshots.find(snapshot => snapshot.messageId === target)?.completedFileBackups).toEqual(completed.completedFileBackups)
+  })
+
+  test('resumes a legacy checkpoint with the original tracking path and no fabricated after state', () => {
+    const backup = { backupFileName: null, version: 1, backupTime: new Date() }
+    const legacy = {
+      messageId: randomUUID() as UUID,
+      timestamp: new Date(),
+      trackedFileBackups: { [join(getOriginalCwd(), 'draft.txt')]: backup },
+    }
+    const restored: FileHistoryState[] = []
+    fileHistoryRestoreStateFromLog([legacy], state => restored.push(state))
+
+    expect(restored).toEqual([{
+      snapshotSequence: 1,
+      trackedFiles: new Set(['draft.txt']),
+      snapshots: [{ ...legacy, schemaVersion: 2, trackedFileBackups: { 'draft.txt': backup } }],
+    }])
   })
 
   test('migrates old before-only fixtures without fabricating completed bytes and preserves unknown fields', () => {

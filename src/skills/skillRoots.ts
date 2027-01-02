@@ -22,7 +22,7 @@ import { join, resolve } from 'path'
 import { statSync } from 'fs'
 import { getClaudeConfigHomeDir, isEnvTruthy } from '../utils/envUtils.js'
 import { isFsInaccessible } from '../utils/errors.js'
-import { walkProjectDirsUpToHome } from '../utils/markdownConfigLoader.js'
+import { walkProjectDirsUpToHome } from '../utils/projectDirs.js'
 // Import as module object so spyOn works in tests (direct imports bypass spies)
 import * as settingsModule from '../utils/settings/settings.js'
 

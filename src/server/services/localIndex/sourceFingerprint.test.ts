@@ -443,4 +443,44 @@ describe('source fingerprint transitions', () => {
     )).toBeNull()
     expect(deserializeSourceFingerprint('cloudspire-source-fingerprint:v2:not-json')).toBeNull()
   })
+
+  it('takes the zero-read stat fast path for settled unchanged files', async () => {
+    const body = Buffer.alloc(192 * 1024, 0x61)
+    const path = await tempFile(body)
+    const settledTime = new Date(Date.now() - 10_000)
+    await utimes(path, settledTime, settledTime)
+    // Capture fingerprint after utimes so previous.mtimeMs and previous.ctimeMs
+    // match the settled file on disk, then backdate previous's observed clock
+    // implicitly only when ctime is also older than the 2s freshness guard.
+    const previous = await captureSourceFingerprint({
+      path,
+      indexedBytes: body.length,
+      parserVersion: 1,
+    })
+    const diskStat = await stat(path)
+    // Simulate a file whose ctime/mtime are both older than 2s (e.g. an older
+    // session untouched since a prior turn).
+    const io = metrics()
+    const agedPrevious = {
+      ...previous,
+      mtimeMs: diskStat.mtimeMs,
+      ctimeMs: diskStat.ctimeMs,
+    }
+    const realDateNow = Date.now
+    Date.now = () => Math.max(realDateNow(), diskStat.ctimeMs + 5_000, diskStat.mtimeMs + 5_000)
+    try {
+      const change = await detectSourceChange({
+        path,
+        previous: agedPrevious,
+        parserVersion: 1,
+        metrics: io,
+      })
+      expect(change).toEqual({ kind: 'unchanged' })
+      expect(io.filesOpened).toBe(0)
+      expect(io.bytesRead).toBe(0)
+      expect(io.statCalls).toBe(1)
+    } finally {
+      Date.now = realDateNow
+    }
+  })
 })

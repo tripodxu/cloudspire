@@ -621,4 +621,102 @@ describe('server boot fast paths', () => {
       await proc.exited
     }
   })
+
+  it('keeps extracted leaf modules in parity and runs idle-trim and CLI-stop hooks without WebSocket runtime', async () => {
+    const { COST_TIER_3_15, COST_HAIKU_55, getPromptLengthCosts } = await import('../../utils/modelCostTiers.js')
+    const { COST_TIER_3_15: refTier, COST_HAIKU_55: refHaiku, getPromptLengthCosts: refPromptCosts } = await import('../../utils/modelCost.js')
+    const { OPENAI_CODEX_REDIRECT_PATH } = await import('../../services/openaiAuth/constants.js')
+    const { OPENAI_CODEX_REDIRECT_PATH: refRedirect } = await import('../../services/openaiAuth/client.js')
+    const { migrateFileHistorySnapshot } = await import('../../utils/fileHistorySnapshot.js')
+    const {
+      notifyCliSessionStopped,
+      registerCliSessionStoppedListener,
+      registerIdleTrimParticipant,
+    } = await import('../runtimeLoadState.js')
+    const { openTraceIndexDatabase } = await import('../services/localIndex/traceDatabase.js')
+    const { measureEntryWithMediaRefs } = await import('../services/toolImageMedia.js')
+
+    expect(COST_TIER_3_15).toBe(refTier)
+    expect(COST_HAIKU_55).toBe(refHaiku)
+    expect(getPromptLengthCosts(COST_HAIKU_55, 200_000)).toEqual(refPromptCosts(refHaiku, 200_000))
+    expect(OPENAI_CODEX_REDIRECT_PATH).toBe(refRedirect)
+    expect(migrateFileHistorySnapshot({
+      messageId: 'm1' as never,
+      trackedFileBackups: {},
+      timestamp: new Date('2026-01-01T00:00:00.000Z'),
+    }).schemaVersion).toBe(2)
+    expect(migrateFileHistorySnapshot({
+      messageId: 'm2' as never,
+      schemaVersion: 3,
+      trackedFileBackups: {},
+      timestamp: new Date('2026-01-01T00:00:00.000Z'),
+    }).schemaVersion).toBe(3)
+
+    let trimmed = 0
+    let stopped = 0
+    const unregTrim = registerIdleTrimParticipant({ trimIdleCaches: () => { trimmed += 1 } })
+    const unregStop = registerCliSessionStoppedListener(() => { stopped += 1 })
+    try {
+      trimIdleServerMemory()
+      notifyCliSessionStopped()
+      expect(trimmed).toBe(1)
+      expect(stopped).toBe(1)
+    } finally {
+      unregTrim()
+      unregStop()
+    }
+
+    const traceDb = openTraceIndexDatabase({ path: path.join(tmpRoot, 'trace-lru.sqlite') })
+    try {
+      for (let i = 0; i < 140; i++) {
+        expect(traceDb.read(op => op.get<{ v: number }>(`SELECT ${i} AS v`)?.v)).toBe(i)
+      }
+      expect(() => traceDb.shrinkMemory()).not.toThrow()
+      expect(traceDb.read(op => op.get<{ v: number }>('SELECT 42 AS v')?.v)).toBe(42)
+    } finally {
+      traceDb.close()
+    }
+
+    const sampleEntry = {
+      type: 'user',
+      uuid: 'u1',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'plain text result' }],
+      },
+    }
+    const rawBytes = Buffer.byteLength(JSON.stringify(sampleEntry))
+    expect(measureEntryWithMediaRefs(sampleEntry, rawBytes)).toBe(measureEntryWithMediaRefs(sampleEntry))
+  })
+
+  it('imports sessionsReadRoutes without eagerly loading heavy provider, context, proxy, or UI-preferences modules', () => {
+    const child = Bun.spawnSync([process.execPath, '-e', `
+      const { tryHandleSessionsReadFastPath } = await import('./src/server/api/sessionsReadRoutes.ts')
+      const url = new URL('http://127.0.0.1:3456/api/sessions?view=sidebar')
+      const res = await tryHandleSessionsReadFastPath(new Request(url), url, ['api', 'sessions'])
+      const loaded = [
+        './src/server/services/providerService.ts',
+        './src/server/services/openaiOfficialProvider.ts',
+        './src/server/services/grokOfficialProvider.ts',
+        './src/utils/context.ts',
+        './src/server/services/desktopUiPreferencesService.ts',
+        './src/server/services/diagnosticsService.ts',
+        './src/server/services/promptHistoryService.ts',
+      ].filter((spec) => Boolean(require.cache[require.resolve(spec)]))
+      console.log(JSON.stringify({ status: res?.status, loaded }))
+    `], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        HOME: tmpRoot,
+        USERPROFILE: tmpRoot,
+        CLAUDE_CONFIG_DIR: configDir,
+      },
+    })
+    expect(child.exitCode).toBe(0)
+    expect(JSON.parse(child.stdout.toString())).toEqual({
+      status: 200,
+      loaded: [],
+    })
+  })
 })

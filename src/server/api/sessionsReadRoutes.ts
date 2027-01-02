@@ -7,7 +7,6 @@ import { isCronSchedulerImported, isSessionRuntimeLoaded } from '../runtimeLoadS
 import { localIndexCoordinator } from '../services/localIndex/coordinator.js'
 import { powerActivityClock } from '../services/powerActivityClock.js'
 import { hasPowerActivityLeases } from '../services/powerActivityLease.js'
-import { appendPromptHistory, listPromptHistory } from '../services/promptHistoryService.js'
 import { sessionService } from '../services/sessionService.js'
 import { getTeamsDir } from '../../utils/envUtils.js'
 
@@ -146,6 +145,7 @@ export async function tryHandleSessionsReadFastPath(
         const limit = url.searchParams.get('limit')
         if (limit !== null && !/^\d+$/.test(limit)) throw ApiError.badRequest('Invalid limit parameter')
         const sessionOnlyParam = url.searchParams.get('sessionOnly')
+        const { listPromptHistory } = await import('../services/promptHistoryService.js')
         const entries = await listPromptHistory({
           project: url.searchParams.get('project') ?? undefined,
           projectRoot: url.searchParams.get('projectRoot') ?? undefined,
@@ -171,6 +171,7 @@ export async function tryHandleSessionsReadFastPath(
         if (entrySessionId !== undefined && typeof entrySessionId !== 'string') {
           throw ApiError.badRequest('sessionId must be a string when provided')
         }
+        const { appendPromptHistory } = await import('../services/promptHistoryService.js')
         await appendPromptHistory({ display, project, sessionId: entrySessionId })
         return Response.json({ ok: true })
       }

@@ -1,3 +1,4 @@
+import { feature } from 'bun:bundle'
 import { createElement, type ReactNode } from 'react'
 import { ThemeProvider } from './components/design-system/ThemeProvider.js'
 import type { Instance, RenderOptions, Root } from './ink/root.js'
@@ -14,18 +15,30 @@ export async function render(
   node: ReactNode,
   options?: NodeJS.WriteStream | RenderOptions,
 ): Promise<Instance> {
-  // Tools share terminal components with interactive sessions. Load the
-  // renderer only when mounting, preserving its existing microtask boundary.
-  const { default: inkRender } = require('./ink/root.js') as typeof import('./ink/root.js')
-  return inkRender(withTheme(node), options)
+  if (feature('CLOUDSPIRE_HEADLESS_SIDECAR')) {
+    throw new Error(
+      'Interactive Ink renderer is unavailable in headless sidecar build',
+    )
+  } else {
+    // Tools share terminal components with interactive sessions. Load the
+    // renderer only when mounting, preserving its existing microtask boundary.
+    const { default: inkRender } = require('./ink/root.js') as typeof import('./ink/root.js')
+    return inkRender(withTheme(node), options)
+  }
 }
 
 export async function createRoot(options?: RenderOptions): Promise<Root> {
-  const { createRoot: inkCreateRoot } = require('./ink/root.js') as typeof import('./ink/root.js')
-  const root = await inkCreateRoot(options)
-  return {
-    ...root,
-    render: node => root.render(withTheme(node)),
+  if (feature('CLOUDSPIRE_HEADLESS_SIDECAR')) {
+    throw new Error(
+      'Interactive Ink renderer is unavailable in headless sidecar build',
+    )
+  } else {
+    const { createRoot: inkCreateRoot } = require('./ink/root.js') as typeof import('./ink/root.js')
+    const root = await inkCreateRoot(options)
+    return {
+      ...root,
+      render: node => root.render(withTheme(node)),
+    }
   }
 }
 

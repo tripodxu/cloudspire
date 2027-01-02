@@ -117,14 +117,19 @@ export function fireRawRead(): Promise<RawReadResult> {
  * Fire raw subprocess reads once for startup. Called at main.tsx module evaluation.
  * Results are consumed via getMdmRawReadPromise().
  */
-export function startMdmRawRead(): void {
+export function startMdmRawRead(read = fireRawRead): void {
+  // Never trust policy passed through an ancestor's environment or forward it
+  // to tools. Only this process's own startup read can prime the settings cache.
+  delete process.env.CLOUDSPIRE_PREFETCHED_MDM_JSON
   if (rawReadPromise) return
-  rawReadPromise = fireRawRead()
+  rawReadPromise = read()
 }
 
 /**
- * Get the startup promise. Returns null if startMdmRawRead() wasn't called.
+ * Consume once. A cache reset must not replay an obsolete startup policy.
  */
 export function getMdmRawReadPromise(): Promise<RawReadResult> | null {
-  return rawReadPromise
+  const pending = rawReadPromise
+  rawReadPromise = null
+  return pending
 }

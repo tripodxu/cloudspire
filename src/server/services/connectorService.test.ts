@@ -1899,3 +1899,97 @@ test('editing or deleting a custom OAuth connector clears prior OAuth tokens acr
     rmSync(tmpRoot, { recursive: true, force: true })
   }
 })
+
+test('listAsync and getAsync match sync list and get across builtin, custom, and third-party plugin connectors', async () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'connector-async-parity-'))
+  const origConfigDir = process.env.CLAUDE_CONFIG_DIR
+  const origHome = process.env.HOME
+  try {
+    const configDir = join(tmpRoot, '.claude')
+    const pluginRoot = join(tmpRoot, 'third-party-plugin')
+    mkdirSync(join(configDir, 'plugins'), { recursive: true })
+    mkdirSync(join(pluginRoot, '.claude-plugin'), { recursive: true })
+    mkdirSync(join(pluginRoot, 'skills', 'demo-skill'), { recursive: true })
+    mkdirSync(join(pluginRoot, 'commands'), { recursive: true })
+    mkdirSync(join(pluginRoot, 'agents'), { recursive: true })
+    mkdirSync(join(pluginRoot, 'hooks'), { recursive: true })
+
+    writeFileSync(join(pluginRoot, '.claude-plugin', 'plugin.json'), JSON.stringify({
+      name: 'Async Parity Plugin',
+      version: '1.2.3',
+      description: 'Validates async fs.promises plugin discovery',
+      homepage: 'https://example.com/async-plugin',
+    }))
+    writeFileSync(join(pluginRoot, '.mcp.json'), JSON.stringify({
+      mcpServers: {
+        docs: { type: 'http', url: 'https://docs.example.com/mcp' },
+      },
+    }))
+    writeFileSync(join(pluginRoot, 'skills', 'demo-skill', 'SKILL.md'), '---\nname: demo-skill\ndescription: Demo skill\n---\n')
+    writeFileSync(join(pluginRoot, 'commands', 'run.md'), '# run')
+    writeFileSync(join(pluginRoot, 'agents', 'reviewer.md'), '# reviewer')
+    writeFileSync(join(pluginRoot, 'hooks', 'hooks.json'), JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo ok' }] }] },
+    }))
+    writeFileSync(join(pluginRoot, '.lsp.json'), JSON.stringify({
+      lspServers: { ts: { command: 'typescript-language-server' } },
+    }))
+    writeFileSync(join(configDir, 'plugins', 'installed_plugins.json'), JSON.stringify({
+      version: 2,
+      plugins: {
+        'async-parity@third-party': [{
+          scope: 'user',
+          installPath: pluginRoot,
+          version: '1.2.3',
+          installedAt: '2026-07-16T00:00:00.000Z',
+          lastUpdated: '2026-07-16T00:00:00.000Z',
+        }],
+      },
+    }))
+    writeFileSync(join(configDir, 'settings.json'), JSON.stringify({
+      enabledPlugins: { 'async-parity@third-party': true },
+    }))
+
+    process.env.CLAUDE_CONFIG_DIR = configDir
+    process.env.HOME = tmpRoot
+    clearInstalledPluginsCache()
+    resetSettingsCache()
+
+    const service = new ConnectorService({
+      root: join(configDir, 'connectors'),
+      definitions: [definition],
+      createAdapter: () => { throw new Error('unused') },
+      bridge: {
+        installConnectorPlugin: async () => {},
+        setConnectorPluginEnabled: async () => {},
+        removeConnectorPlugin: async () => {},
+        isConnectorPluginReady: async () => true,
+        reloadConnectorSessions: async () => {},
+      },
+      includeInstalledPlugins: true,
+    })
+
+    const syncList = service.list()
+    const asyncList = await service.listAsync()
+    expect(asyncList).toEqual(syncList)
+
+    const pluginDto = await service.getAsync('async-parity@third-party')
+    expect(pluginDto).toEqual(service.get('async-parity@third-party'))
+    expect(pluginDto.pluginComponents).toEqual({
+      skills: 1,
+      commands: 1,
+      agents: 1,
+      hooks: 1,
+      mcpServers: 1,
+      lspServers: 1,
+    })
+  } finally {
+    clearInstalledPluginsCache()
+    resetSettingsCache()
+    if (origConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = origConfigDir
+    if (origHome === undefined) delete process.env.HOME
+    else process.env.HOME = origHome
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})

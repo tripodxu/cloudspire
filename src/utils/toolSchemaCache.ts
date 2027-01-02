@@ -1,4 +1,5 @@
 import type { BetaTool } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
+import { jsonStringify } from './slowOperations.js'
 
 // Session-scoped cache of rendered tool schemas. Tool schemas render at server
 // position 2 (before system prompt), so any byte-level change busts the entire
@@ -16,6 +17,15 @@ type CachedSchema = BetaTool & {
 }
 
 const TOOL_SCHEMA_CACHE = new Map<string, CachedSchema>()
+const TOOL_INPUT_JSON_SCHEMA_KEY_CACHE = new WeakMap<object, string>()
+
+export function getSerializedToolInputSchema(schema: object): string {
+  const cached = TOOL_INPUT_JSON_SCHEMA_KEY_CACHE.get(schema)
+  if (cached !== undefined) return cached
+  const serialized = jsonStringify(schema)
+  TOOL_INPUT_JSON_SCHEMA_KEY_CACHE.set(schema, serialized)
+  return serialized
+}
 
 export function getToolSchemaCache(): Map<string, CachedSchema> {
   return TOOL_SCHEMA_CACHE

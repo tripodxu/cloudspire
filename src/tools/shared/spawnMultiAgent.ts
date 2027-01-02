@@ -40,13 +40,13 @@ import {
 import { getTeammateModeFromSnapshot } from '../../utils/swarm/backends/teammateModeSnapshot.js'
 import type { BackendType } from '../../utils/swarm/backends/types.js'
 import { isPaneBackend } from '../../utils/swarm/backends/types.js'
+import { feature } from 'bun:bundle'
 import {
   SWARM_SESSION_NAME,
   TEAM_LEAD_NAME,
   TEAMMATE_COMMAND_ENV_VAR,
   TMUX_COMMAND,
 } from '../../utils/swarm/constants.js'
-import { It2SetupPrompt } from '../../utils/swarm/It2SetupPrompt.js'
 import { startInProcessTeammate } from '../../utils/swarm/inProcessRunner.js'
 import {
   type InProcessSpawnConfig,
@@ -371,8 +371,15 @@ async function handleSpawnSplitPane(
   let detectionResult = await detectAndGetBackend()
 
   // If in iTerm2 but it2 isn't set up, prompt the user
-  if (detectionResult.needsIt2Setup && context.setToolJSX) {
-    const tmuxAvailable = await isTmuxAvailable()
+  if (
+    !feature('CLOUDSPIRE_HEADLESS_SIDECAR') &&
+    detectionResult.needsIt2Setup &&
+    context.setToolJSX
+  ) {
+    const [tmuxAvailable, { It2SetupPrompt }] = await Promise.all([
+      isTmuxAvailable(),
+      import('../../utils/swarm/It2SetupPrompt.js'),
+    ])
 
     // Show the setup prompt and wait for user decision
     const setupResult = await new Promise<

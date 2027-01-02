@@ -1,6 +1,7 @@
 import { profileCheckpoint } from '../utils/startupProfiler.js'
 import '../bootstrap/state.js'
 import '../utils/config.js'
+import { feature } from 'bun:bundle'
 import type { Attributes, MetricOptions } from '@opentelemetry/api'
 import memoize from 'lodash-es/memoize.js'
 import { getIsNonInteractiveSession } from 'src/bootstrap/state.js'
@@ -217,19 +218,19 @@ export const init = memoize(async (): Promise<void> => {
       // Skip the interactive Ink dialog when we can't safely render it.
       // The dialog breaks JSON consumers (e.g. desktop marketplace plugin
       // manager running `plugin marketplace list --json` in a VM sandbox).
-      if (getIsNonInteractiveSession()) {
+      if (feature('CLOUDSPIRE_HEADLESS_SIDECAR') || getIsNonInteractiveSession()) {
         process.stderr.write(
           `Configuration error in ${error.filePath}: ${error.message}\n`,
         )
         gracefulShutdownSync(1)
         return
+      } else {
+        // Show the invalid config dialog with the error object and wait for it to complete
+        return import('../components/InvalidConfigDialog.js').then(m =>
+          m.showInvalidConfigDialog({ error }),
+        )
+        // Dialog itself handles process.exit, so we don't need additional cleanup here
       }
-
-      // Show the invalid config dialog with the error object and wait for it to complete
-      return import('../components/InvalidConfigDialog.js').then(m =>
-        m.showInvalidConfigDialog({ error }),
-      )
-      // Dialog itself handles process.exit, so we don't need additional cleanup here
     } else {
       // For non-config errors, rethrow them
       throw error

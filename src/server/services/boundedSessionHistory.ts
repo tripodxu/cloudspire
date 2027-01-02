@@ -47,6 +47,8 @@ export type HistoryPageInfo = {
   sourceVersion: string
   scannedBytes: number
   contextScanBytes?: number
+  /** Transcript bytes read to locate an initial message, outside the page budget. */
+  anchorScanBytes?: number
   omittedOversizedEntries: number
   oversizedRecords?: OversizedRecordSummary[]
 }
@@ -209,14 +211,71 @@ function firstBytes(parts: Buffer[], limit: number): Buffer {
   return Buffer.concat(picked, length)
 }
 
-export async function readBoundedHistoryPage(filePath: string, options: {
+type HistoryPageReadOptions = {
   cursor?: string; limit?: number; signal?: AbortSignal; full?: boolean; budget?: HistoryPageBudget
+  /** Trusted internal locator. HTTP callers supply an ID, never a file offset. */
+  anchor?: { byteStart: number; sourceVersion: string }
   /** Report complete oversized records (with a bounded line head) in `oversized`. */
   captureOversized?: boolean
   /** Page-path byte cost of one parsed record; defaults to its serialized length. */
-  measure?: (entry: Record<string, unknown>) => number
-} = {}): Promise<{ entries: BoundedHistoryEntry[]; page: HistoryPageInfo; oversized?: OversizedHistoryRecord[] }> {
+  measure?: (entry: Record<string, unknown>, rawBytes?: number) => number
+}
+
+type HistorySlice = {
+  entries: BoundedHistoryEntry[]
+  page: HistoryPageInfo
+  oversized?: OversizedHistoryRecord[]
+}
+
+export async function readBoundedHistoryPage(
+  filePath: string,
+  options: HistoryPageReadOptions = {},
+): Promise<HistorySlice> {
   if (options.limit !== undefined && (!Number.isFinite(options.limit) || options.limit < 1)) throw new ApiError(400, 'History limit must be a positive finite number', 'INVALID_HISTORY_LIMIT')
+  if (!options.anchor) return readHistorySlice(filePath, options)
+  if (options.cursor || options.full) throw ApiError.badRequest('An anchor requires an initial paged read')
+
+  // Read the target first. Spend only the remaining record, render and I/O
+  // budgets on context before it, using the very same validated page reader.
+  const maxRecords = clampBudget(options.budget?.records, HISTORY_PAGE_RECORDS, HISTORY_PAGE_BUDGET_MAX.records)
+  const limit = Math.min(maxRecords, Math.floor(options.limit ?? maxRecords))
+  const newerLimit = options.anchor.byteStart ? limit - Math.floor(limit / 3) : limit
+  const remaining = {
+    bytes: clampBudget(options.budget?.bytes, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX.bytes),
+    rows: clampBudget(options.budget?.rows, HISTORY_PAGE_ROWS, HISTORY_PAGE_BUDGET_MAX.rows),
+    scan: HISTORY_SCAN_BYTES,
+  }
+  const newer = await readHistorySlice(filePath, { ...options, limit: newerLimit }, remaining)
+  const cursor = newer.page.nextCursor
+  const olderLimit = limit - newer.entries.length
+  if (!cursor || !olderLimit || remaining.bytes <= 0 || remaining.rows <= 0 ||
+      remaining.scan < 128 * 1024 || !newer.entries.length) return newer
+
+  const older = await readHistorySlice(filePath, {
+    ...options, anchor: undefined, cursor, limit: olderLimit,
+  }, remaining)
+  const omitted = older.page.omittedOversizedEntries + newer.page.omittedOversizedEntries
+  const truncated = older.page.contentTruncated || newer.page.contentTruncated
+  return {
+    entries: [...older.entries, ...newer.entries],
+    page: {
+      ...newer.page,
+      nextCursor: older.page.nextCursor,
+      hasMore: older.page.hasMore,
+      historyComplete: !older.page.nextCursor && !newer.page.previousCursor && !omitted && !truncated,
+      ...(truncated ? { contentTruncated: true } : {}),
+      scannedBytes: older.page.scannedBytes + newer.page.scannedBytes,
+      omittedOversizedEntries: omitted,
+    },
+    ...(options.captureOversized ? { oversized: [...(older.oversized ?? []), ...(newer.oversized ?? [])] } : {}),
+  }
+}
+
+async function readHistorySlice(
+  filePath: string,
+  options: HistoryPageReadOptions,
+  remaining?: { bytes: number; rows: number; scan: number },
+): Promise<HistorySlice> {
   const full = options.full === true
   return withHistoryReadBudget(options.signal, async () => {
     const handle = await open(filePath, 'r')
@@ -224,9 +283,23 @@ export async function readBoundedHistoryPage(filePath: string, options: {
       aborted(options.signal)
       const stat = await handle.stat({ bigint: true })
       const current = { dev: String(stat.dev), ino: String(stat.ino), size: Number(stat.size), mtime: String(stat.mtimeNs) }
-      const cursor: Cursor = options.cursor ? decodeCursor(options.cursor) : { version: 1, ...current, offset: current.size, skipping: false }
+      const { anchor } = options
+      const cursor: Cursor = options.cursor ? decodeCursor(options.cursor) : {
+        version: 1, ...current, offset: anchor?.byteStart ?? current.size, skipping: false,
+        ...(anchor ? { direction: 'newer' as const } : {}),
+      }
       if (cursor.dev !== current.dev || cursor.ino !== current.ino || current.size < cursor.size || (current.size === cursor.size && current.mtime !== cursor.mtime)) throw new ApiError(409, 'Session history changed; reload the newest page', 'HISTORY_CHANGED')
       let scannedBytes = 0
+      if (anchor) {
+        const stale = () => new ApiError(409, 'Session history anchor changed', 'HISTORY_CHANGED')
+        if (anchor.sourceVersion !== `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}` ||
+            !Number.isSafeInteger(anchor.byteStart) || anchor.byteStart < 0 || anchor.byteStart >= current.size) throw stale()
+        if (anchor.byteStart) {
+          const boundary = Buffer.alloc(1)
+          scannedBytes += (await handle.read(boundary, 0, 1, anchor.byteStart - 1)).bytesRead
+          if (boundary[0] !== 10) throw stale()
+        }
+      }
       // Hash fixed-size anchors, never the whole transcript. Anchors include the
       // original EOF and the requested boundary so truncate/regrow cannot be
       // silently accepted merely because inode is unchanged and size increased.
@@ -282,9 +355,9 @@ export async function readBoundedHistoryPage(filePath: string, options: {
       const budget = options.full ? undefined : options.budget
       const pageRecords = clampBudget(budget?.records, HISTORY_PAGE_RECORDS, HISTORY_PAGE_BUDGET_MAX.records)
       const recordLimit = Math.max(1, Math.min(options.full ? Number.MAX_SAFE_INTEGER : pageRecords, Math.floor(options.limit ?? (options.full ? HISTORY_FULL_ROWS : pageRecords))))
-      const byteBudget = options.full ? HISTORY_FULL_BYTES : clampBudget(budget?.bytes, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX.bytes)
-      const rowBudget = options.full ? HISTORY_FULL_ROWS : clampBudget(budget?.rows, HISTORY_PAGE_ROWS, HISTORY_PAGE_BUDGET_MAX.rows)
-      const scanBudget = options.full ? HISTORY_FULL_SCAN_BYTES : HISTORY_SCAN_BYTES
+      const byteBudget = options.full ? HISTORY_FULL_BYTES : remaining?.bytes ?? clampBudget(budget?.bytes, HISTORY_PAGE_BYTES, HISTORY_PAGE_BUDGET_MAX.bytes)
+      const rowBudget = options.full ? HISTORY_FULL_ROWS : remaining?.rows ?? clampBudget(budget?.rows, HISTORY_PAGE_ROWS, HISTORY_PAGE_BUDGET_MAX.rows)
+      const scanBudget = options.full ? HISTORY_FULL_SCAN_BYTES : remaining?.scan ?? HISTORY_SCAN_BYTES
       const load = async (): Promise<boolean> => {
         // Reserve enough I/O for post-read source anchors and both outgoing
         // boundary hashes; validation is part of the same request byte budget.
@@ -402,12 +475,13 @@ export async function readBoundedHistoryPage(filePath: string, options: {
         // tool inputs and trailing reference envelopes must remain parseable.
         // A record above the ordinary page budget owns its page; the reader's
         // semantic record and scan limits still bound memory and I/O.
-        const entryBytes = options.measure && !options.full ? options.measure(entry) : bytes
+        const entryBytes = options.measure && !options.full ? options.measure(entry, bytes) : bytes
         const content = (entry.message as { content?: unknown } | undefined)?.content
         // Each assistant block/tool result may become a separate UI row. Stop
         // before the complete record instead of clipping rows behind a cursor.
         const rowCost = Array.isArray(content) ? Math.max(1, content.length) : 1
-        if ((outputBytes + entryBytes > byteBudget || renderedRows + rowCost > rowBudget) && entries.length) { position = boundary; break }
+        const pageHasRows = entries.length > 0 || (remaining !== undefined && !anchor)
+        if ((outputBytes + entryBytes > byteBudget || renderedRows + rowCost > rowBudget) && pageHasRows) { position = boundary; break }
         renderedRows += rowCost
         entries.push({ entry, byteStart: newer ? boundary : start, byteEnd: end })
         outputBytes += entryBytes
@@ -445,6 +519,11 @@ export async function readBoundedHistoryPage(filePath: string, options: {
       } else if (!full && upper === cursor.size) {
         const end = await lastLineEnd(handle, cursor.size, options.signal)
         if (end !== undefined) tail = { tailCursor: await encodeTail(end), tailComplete: true }
+      }
+      if (remaining) {
+        remaining.bytes -= outputBytes
+        remaining.rows -= renderedRows
+        remaining.scan -= scannedBytes
       }
       const contentTruncated = entries.some(item => item.entry.bodyTruncated === true)
       return { entries: newer ? entries : entries.reverse(), page: {
@@ -666,6 +745,11 @@ type Visibility = (
 // the exact same file version and projection. Appends invalidate the cache.
 const MAX_RECORD_LAYOUT_CACHE = 8
 const recordLayoutCache = new Map<string, { visible?: Visibility; layout: RecordLayout }>()
+
+/** Clear cached oversized-record UTF-8/JSON layout summaries during idle trims. */
+export function clearRecordLayoutCache(): void {
+  recordLayoutCache.clear()
+}
 
 function isHexDigitByte(b: number): boolean {
   return (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)

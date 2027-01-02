@@ -176,7 +176,7 @@ export class TeamWatcher {
 
     let entries: fs.Dirent[]
     try {
-      entries = fs.readdirSync(teamsDir, { withFileTypes: true })
+      entries = await fs.promises.readdir(teamsDir, { withFileTypes: true })
     } catch {
       // teams directory doesn't exist yet -- nothing to watch
       // If we previously knew about teams, they are now all "deleted"
@@ -211,7 +211,7 @@ export class TeamWatcher {
       const configPath = path.join(teamsDir, teamName, 'config.json')
       let content: string
       try {
-        content = fs.readFileSync(configPath, 'utf-8')
+        content = await fs.promises.readFile(configPath, 'utf-8')
       } catch {
         // config.json not readable (missing / permissions) -- skip
         continue
@@ -237,7 +237,7 @@ export class TeamWatcher {
       const leadSessionId = currentIdentity?.leadSessionId ??
         previousIdentity?.leadSessionId ??
         this.lastLeadSessionIds.get(teamName)
-      const workbenchFingerprint = this.buildWorkbenchFingerprint(
+      const workbenchFingerprint = await this.buildWorkbenchFingerprint(
         teamsDir,
         teamName,
         content,
@@ -300,8 +300,8 @@ export class TeamWatcher {
           if (currentIdentity) this.lastTeamIdentities.set(teamName, currentIdentity)
           const members = this.extractMemberStatuses(config)
           // Merge inbox-discovered members that are missing from config
-          const inboxMembers = this.discoverInboxMembers(teamsDir, teamName, config)
-          const subagentMembers = this.discoverSubagentMembers(teamsDir, config)
+          const inboxMembers = await this.discoverInboxMembers(teamsDir, teamName, config)
+          const subagentMembers = await this.discoverSubagentMembers(teamsDir, config)
           const allMembers = [...members, ...inboxMembers, ...subagentMembers]
           this.broadcast({
             type: 'team_update',
@@ -371,32 +371,32 @@ export class TeamWatcher {
    * Hash all three read-only surfaces so the desktop can invalidate its joined
    * workbench snapshot without receiving file paths or partial file contents.
    */
-  private buildWorkbenchFingerprint(
+  private async buildWorkbenchFingerprint(
     teamsDir: string,
     teamName: string,
     configContent: string,
-  ): string {
+  ): Promise<string> {
     const hash = crypto.createHash('sha256')
     hash.update(configContent)
     const configDir = path.dirname(teamsDir)
-    this.updateHashFromJsonDirectory(
+    await this.updateHashFromJsonDirectory(
       hash,
       path.join(configDir, 'tasks', teamName),
     )
-    this.updateHashFromJsonDirectory(
+    await this.updateHashFromJsonDirectory(
       hash,
       path.join(teamsDir, teamName, 'inboxes'),
     )
     return hash.digest('hex')
   }
 
-  private updateHashFromJsonDirectory(
+  private async updateHashFromJsonDirectory(
     hash: crypto.Hash,
     directory: string,
-  ): void {
+  ): Promise<void> {
     let files: string[]
     try {
-      files = fs.readdirSync(directory).filter((file) => file.endsWith('.json')).sort()
+      files = (await fs.promises.readdir(directory)).filter((file) => file.endsWith('.json')).sort()
     } catch {
       hash.update('\u0000missing')
       return
@@ -405,7 +405,7 @@ export class TeamWatcher {
     for (const file of files) {
       hash.update('\u0000' + file + '\u0000')
       try {
-        hash.update(fs.readFileSync(path.join(directory, file)))
+        hash.update(await fs.promises.readFile(path.join(directory, file)))
       } catch {
         hash.update('unreadable')
       }
@@ -514,11 +514,11 @@ export class TeamWatcher {
    * Discover members from inboxes/ that aren't in config.json.
    * Fixes the race condition where concurrent writes to config.json lose members.
    */
-  private discoverInboxMembers(
+  private async discoverInboxMembers(
     teamsDir: string,
     teamName: string,
     config: Record<string, unknown>,
-  ): TeamMemberStatus[] {
+  ): Promise<TeamMemberStatus[]> {
     const inboxDir = path.join(teamsDir, teamName, 'inboxes')
     const configMembers = Array.isArray(config.members) ? config.members : []
     const configNames = new Set(
@@ -526,7 +526,7 @@ export class TeamWatcher {
     )
 
     try {
-      const files = fs.readdirSync(inboxDir)
+      const files = await fs.promises.readdir(inboxDir)
       const extra: TeamMemberStatus[] = []
 
       for (const file of files) {
@@ -549,10 +549,10 @@ export class TeamWatcher {
     }
   }
 
-  private discoverSubagentMembers(
+  private async discoverSubagentMembers(
     teamsDir: string,
     config: Record<string, unknown>,
-  ): TeamMemberStatus[] {
+  ): Promise<TeamMemberStatus[]> {
     const leadSessionId =
       typeof config.leadSessionId === 'string' ? config.leadSessionId : null
     const teamName = typeof config.name === 'string' ? config.name : 'team'
@@ -565,7 +565,7 @@ export class TeamWatcher {
     const projectsDir = path.join(path.dirname(teamsDir), 'projects')
 
     try {
-      const projectEntries = fs.readdirSync(projectsDir, { withFileTypes: true })
+      const projectEntries = await fs.promises.readdir(projectsDir, { withFileTypes: true })
       const extra = new Map<string, TeamMemberStatus>()
 
       for (const entry of projectEntries) {
@@ -579,7 +579,7 @@ export class TeamWatcher {
 
         let files: string[]
         try {
-          files = fs.readdirSync(subagentsDir)
+          files = await fs.promises.readdir(subagentsDir)
         } catch {
           continue
         }
@@ -587,8 +587,8 @@ export class TeamWatcher {
         for (const file of files) {
           if (!file.endsWith('.jsonl')) continue
           const filePath = path.join(subagentsDir, file)
-          const inferredName = this.extractSubagentMetadataName(filePath) ??
-            this.extractSubagentName(filePath)
+          const inferredName = (await this.extractSubagentMetadataName(filePath)) ??
+            (await this.extractSubagentNameAsync(filePath))
           if (
             inferredName &&
             inferredName !== 'team-lead' &&
@@ -648,13 +648,50 @@ export class TeamWatcher {
     return members
   }
 
-  private extractSubagentMetadataName(filePath: string): string | null {
+  private async extractSubagentMetadataName(filePath: string): Promise<string | null> {
     try {
       const metadataPath = filePath.replace(/\.jsonl$/, '.meta.json')
-      const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf-8')) as Record<string, unknown>
+      const metadata = JSON.parse(await fs.promises.readFile(metadataPath, 'utf-8')) as Record<string, unknown>
       return typeof metadata.agentType === 'string' && metadata.agentType.trim()
         ? metadata.agentType
         : null
+    } catch {
+      return null
+    }
+  }
+
+  private parseSubagentNameFromHead(head: string): string | null {
+    const lines = head.split('\n').filter((line) => line.trim().length > 0)
+
+    for (const line of lines) {
+      try {
+        const entry = JSON.parse(line) as Record<string, unknown>
+        if (typeof entry.agentName === 'string' && entry.agentName.trim()) {
+          return entry.agentName
+        }
+        if (typeof entry.agentId === 'string' && entry.agentId.includes('@')) {
+          return entry.agentId.split('@')[0] ?? null
+        }
+      } catch {
+        // Ignore malformed preview lines.
+      }
+    }
+
+    return null
+  }
+
+  private async extractSubagentNameAsync(filePath: string): Promise<string | null> {
+    try {
+      const handle = await fs.promises.open(filePath, 'r')
+      const prefix = Buffer.allocUnsafe(8192)
+      let length: number
+      try {
+        const readResult = await handle.read(prefix, 0, prefix.length, 0)
+        length = readResult.bytesRead
+      } finally {
+        await handle.close()
+      }
+      return this.parseSubagentNameFromHead(prefix.toString('utf8', 0, length))
     } catch {
       return null
     }
@@ -666,24 +703,7 @@ export class TeamWatcher {
       const prefix = Buffer.allocUnsafe(8192)
       let length: number
       try { length = fs.readSync(fd, prefix, 0, prefix.length, 0) } finally { fs.closeSync(fd) }
-      const head = prefix.toString('utf8', 0, length)
-      const lines = head.split('\n').filter((line) => line.trim().length > 0)
-
-      for (const line of lines) {
-        try {
-          const entry = JSON.parse(line) as Record<string, unknown>
-          if (typeof entry.agentName === 'string' && entry.agentName.trim()) {
-            return entry.agentName
-          }
-          if (typeof entry.agentId === 'string' && entry.agentId.includes('@')) {
-            return entry.agentId.split('@')[0] ?? null
-          }
-        } catch {
-          // Ignore malformed preview lines.
-        }
-      }
-
-      return null
+      return this.parseSubagentNameFromHead(prefix.toString('utf8', 0, length))
     } catch {
       return null
     }

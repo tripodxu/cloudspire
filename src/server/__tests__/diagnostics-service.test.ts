@@ -339,6 +339,57 @@ describe('DiagnosticsService', () => {
     expect((await service.readRecentEvents()).map((event) => event.type)).toContain('second_retry_probe')
   })
 
+  test('scans diagnostics.jsonl only once per getStatus() call with or without stale-event compaction', async () => {
+    const service = new DiagnosticsService()
+    const diagnosticsPath = service.getDiagnosticsPath()
+    await fs.mkdir(path.dirname(diagnosticsPath), { recursive: true })
+
+    // 1. Fresh events only (no compaction rewrite)
+    const freshEvent = {
+      id: 'fresh-1',
+      timestamp: new Date().toISOString(),
+      type: 'single_scan_fresh',
+      severity: 'error',
+      summary: 'fresh error',
+    }
+    await fs.writeFile(diagnosticsPath, `${JSON.stringify(freshEvent)}\n{corrupt-line\n`)
+    const originalReadFile = fs.readFile
+    let diagnosticsReads = 0
+    const readFileSpy = spyOn(fs, 'readFile').mockImplementation((async (filePath: Parameters<typeof fs.readFile>[0], ...rest: unknown[]) => {
+      if (filePath === diagnosticsPath) diagnosticsReads += 1
+      return (originalReadFile as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest)
+    }) as typeof fs.readFile)
+    try {
+      const freshStatus = await service.getStatus()
+      expect(diagnosticsReads).toBe(1)
+      expect(freshStatus.eventCount).toBe(1)
+      expect(freshStatus.physicalLineCount).toBe(2)
+      expect(freshStatus.corruptLineCount).toBe(1)
+      expect(freshStatus.recentErrorCount).toBe(1)
+      expect(freshStatus.lastEventAt).toBe(freshEvent.timestamp)
+
+      // 2. Stale event triggers compaction rewrite — still only 1 read of diagnostics.jsonl
+      const staleEvent = {
+        id: 'stale-1',
+        timestamp: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
+        type: 'single_scan_stale',
+        severity: 'warn',
+        summary: 'stale warn',
+      }
+      await fs.writeFile(diagnosticsPath, `${JSON.stringify(staleEvent)}\n${JSON.stringify(freshEvent)}\n{corrupt-during-compact\n`)
+      diagnosticsReads = 0
+      const compactedStatus = await service.getStatus()
+      expect(diagnosticsReads).toBe(1)
+      expect(compactedStatus.eventCount).toBe(1)
+      expect(compactedStatus.physicalLineCount).toBe(1)
+      expect(compactedStatus.corruptLineCount).toBe(1)
+      expect(compactedStatus.recentErrorCount).toBe(1)
+      expect(compactedStatus.lastEventAt).toBe(freshEvent.timestamp)
+    } finally {
+      readFileSpy.mockRestore()
+    }
+  })
+
   test('recovers pending corrupt evidence after rewrite succeeds but commit fails, then counts new corruption once', async () => {
     const service = new DiagnosticsService()
     const validEvent = {

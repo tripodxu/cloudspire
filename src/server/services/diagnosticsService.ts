@@ -275,10 +275,10 @@ export class DiagnosticsService {
 
   async getStatus(): Promise<DiagnosticsStatus> {
     await this.ensureLogDir()
-    await this.runRetentionSerialized(true, false)
-    const scan = await this.scanDiagnosticsFile()
+    const scan = await this.runRetentionSerialized(true, false) ?? await this.scanDiagnosticsFile()
     const events = scan.events
-    const totalBytes = await this.getDirectorySize(this.getLogDir())
+    const logFiles = await this.listFiles(this.getLogDir())
+    const totalBytes = logFiles.reduce((sum, file) => sum + file.size, 0)
     const cutoff = Date.now() - 24 * 60 * 60 * 1000
     return {
       logDir: this.getLogDir(),
@@ -290,7 +290,7 @@ export class DiagnosticsService {
       retentionDays: RETENTION_DAYS,
       maxBytes: MAX_BYTES,
       totalBytes,
-      storageLimitExceeded: totalBytes > MAX_BYTES || await this.isManagedSurfaceOverLimit(),
+      storageLimitExceeded: totalBytes > MAX_BYTES || this.isManagedSurfaceOverLimit(logFiles),
       eventCount: events.length,
       physicalLineCount: scan.physicalLineCount,
       corruptLineCount: scan.corruptLineCount,
@@ -357,11 +357,10 @@ export class DiagnosticsService {
 
   async exportBundle(): Promise<DiagnosticsExportResult> {
     await this.ensureLogDir()
-    await this.runRetentionSerialized(true, true)
+    const scan = await this.runRetentionSerialized(true, true) ?? await this.scanDiagnosticsFile()
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
     const fileName = `cloudspire-diagnostics-${timestamp}.tar.gz`
     const outPath = path.join(this.getExportDir(), fileName)
-    const scan = await this.scanDiagnosticsFile()
     const events = scan.events.slice(-MAX_SHARED_EVENTS).reverse()
     const sharedEvents = events.map(projectDiagnosticEventForSharing)
     const files = [
@@ -411,8 +410,7 @@ export class DiagnosticsService {
 
   async buildIssueReport(): Promise<string> {
     await this.ensureLogDir()
-    await this.runRetentionSerialized(true, true)
-    const scan = await this.scanDiagnosticsFile()
+    const scan = await this.runRetentionSerialized(true, true) ?? await this.scanDiagnosticsFile()
     return buildDiagnosticsIssueReport({
       generatedAt: new Date().toISOString(),
       appInfo: this.buildAppInfo(),
@@ -915,13 +913,13 @@ export class DiagnosticsService {
       : combined
   }
 
-  private async runRetentionSerialized(force: boolean, compactStructured: boolean): Promise<void> {
+  private async runRetentionSerialized(force: boolean, compactStructured: boolean): Promise<DiagnosticsScanResult | null> {
     const operation = this.writeQueue.then(() => this.enforceRetention(force, compactStructured))
     this.writeQueue = operation.then(() => undefined, () => undefined)
-    await operation
+    return await operation
   }
 
-  private async enforceRetention(force = false, compactStructured = true): Promise<void> {
+  private async enforceRetention(force = false, compactStructured = true): Promise<DiagnosticsScanResult | null> {
     const diagnosticsPath = this.getDiagnosticsPath()
     const cutoff = Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000
     const stat = await fs.stat(diagnosticsPath).catch((error: NodeJS.ErrnoException) => {
@@ -930,7 +928,8 @@ export class DiagnosticsService {
     })
     const forceCompaction = (stat?.size ?? 0) > MAX_DIAGNOSTICS_BYTES
     const now = Date.now()
-    if (!force && !forceCompaction && now - this.lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_MS) return
+    if (!force && !forceCompaction && now - this.lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_MS) return null
+    let postRetentionScan: DiagnosticsScanResult | null = null
     if (stat) {
       const scan = await this.scanDiagnosticsFile()
       const hasStaleEvent = scan.events.some((event) => Date.parse(event.timestamp) < cutoff)
@@ -945,9 +944,19 @@ export class DiagnosticsService {
         const retained = scan.events
           .filter((event) => Date.parse(event.timestamp) >= cutoff)
           .sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp))
-        const newestLinesThatFit = this.keepNewestCompleteLinesWithinBytes(retained, MAX_DIAGNOSTICS_BYTES)
-        await this.rewriteDiagnosticsAtomically(newestLinesThatFit)
+        const newest = this.keepNewestCompleteEventsWithinBytes(retained, MAX_DIAGNOSTICS_BYTES)
+        await this.rewriteDiagnosticsAtomically(newest.lines)
         if (scan.rawCorruptLineCount > 0) await this.commitPendingCorruptLineCount()
+        postRetentionScan = {
+          events: newest.events,
+          physicalLineCount: newest.lines.length,
+          corruptLineCount: scan.corruptLineCount,
+          rawCorruptLineCount: 0,
+          sourceBytes: newest.totalBytes,
+          sourceDigest: '',
+        }
+      } else {
+        postRetentionScan = scan
       }
     }
 
@@ -958,6 +967,7 @@ export class DiagnosticsService {
     ])
     await this.enforceExportRetention(cutoff)
     this.lastRetentionSweepAt = now
+    return postRetentionScan
   }
 
   private async readPersistedCorruptLineCount(
@@ -1132,8 +1142,9 @@ export class DiagnosticsService {
     return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   }
 
-  private async isManagedSurfaceOverLimit(): Promise<boolean> {
-    const files = await this.listFiles(this.getLogDir())
+  private isManagedSurfaceOverLimit(
+    files: Array<{ path: string; size: number; mtimeMs: number }>,
+  ): boolean {
     const sizeOf = (filePath: string) => files.find((file) => file.path === filePath)?.size ?? 0
     const cliBaseName = path.basename(this.getCliDiagnosticsPath())
     const cliBytes = files
@@ -1153,17 +1164,27 @@ export class DiagnosticsService {
       exportBytes > MAX_EXPORT_DIRECTORY_BYTES
   }
 
-  private keepNewestCompleteLinesWithinBytes(events: DiagnosticEvent[], maxBytes: number): string[] {
-    const kept: string[] = []
+  private keepNewestCompleteEventsWithinBytes(
+    events: DiagnosticEvent[],
+    maxBytes: number,
+  ): { events: DiagnosticEvent[]; lines: string[]; totalBytes: number } {
+    const keptEvents: DiagnosticEvent[] = []
+    const keptLines: string[] = []
     let totalBytes = 0
     for (let index = events.length - 1; index >= 0; index -= 1) {
-      const line = JSON.stringify(events[index])
+      const event = events[index]!
+      const line = JSON.stringify(event)
       const lineBytes = Buffer.byteLength(line, 'utf-8') + 1
       if (lineBytes > maxBytes - totalBytes) break
-      kept.push(line)
+      keptEvents.push(event)
+      keptLines.push(line)
       totalBytes += lineBytes
     }
-    return kept.reverse()
+    return {
+      events: keptEvents.reverse(),
+      lines: keptLines.reverse(),
+      totalBytes,
+    }
   }
 
   private async rewriteDiagnosticsAtomically(lines: string[]): Promise<void> {
@@ -1193,10 +1214,6 @@ export class DiagnosticsService {
       (event.severity === 'debug' || event.severity === 'info' || event.severity === 'warn' || event.severity === 'error') &&
       typeof event.summary === 'string' &&
       (event.sessionId === undefined || typeof event.sessionId === 'string')
-  }
-
-  private async getDirectorySize(dir: string): Promise<number> {
-    return (await this.listFiles(dir)).reduce((sum, file) => sum + file.size, 0)
   }
 
   private async listFiles(dir: string): Promise<Array<{ path: string; size: number; mtimeMs: number }>> {

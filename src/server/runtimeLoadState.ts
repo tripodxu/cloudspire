@@ -63,3 +63,46 @@ export function isWsHandlerImported(): boolean {
 export function markWsHandlerImported(): void {
   wsHandlerImported = true
 }
+
+export type IdleTrimParticipant = {
+  trimIdleCaches?: () => void
+  hasRecentHistoryActivity?: (graceMs: number) => boolean
+}
+
+const idleTrimParticipants = new Set<IdleTrimParticipant>()
+const cliSessionStoppedListeners = new Set<() => void>()
+
+export function registerIdleTrimParticipant(participant: IdleTrimParticipant): () => void {
+  idleTrimParticipants.add(participant)
+  return () => {
+    idleTrimParticipants.delete(participant)
+  }
+}
+
+export function runIdleTrimParticipants(): void {
+  for (const participant of idleTrimParticipants) {
+    participant.trimIdleCaches?.()
+  }
+}
+
+export function hasRecentIdleTrimHistoryActivity(graceMs: number): boolean {
+  for (const participant of idleTrimParticipants) {
+    if (participant.hasRecentHistoryActivity?.(graceMs)) {
+      return true
+    }
+  }
+  return false
+}
+
+export function registerCliSessionStoppedListener(listener: () => void): () => void {
+  cliSessionStoppedListeners.add(listener)
+  return () => {
+    cliSessionStoppedListeners.delete(listener)
+  }
+}
+
+export function notifyCliSessionStopped(): void {
+  for (const listener of cliSessionStoppedListeners) {
+    listener()
+  }
+}

@@ -62,7 +62,10 @@ import { getPlatform } from './platform.js'
 import { countFilesRoundedRg } from './ripgrep.js'
 import { jsonStringify } from './slowOperations.js'
 import type { SystemPrompt } from './systemPromptType.js'
-import { getToolSchemaCache } from './toolSchemaCache.js'
+import {
+  getSerializedToolInputSchema,
+  getToolSchemaCache,
+} from './toolSchemaCache.js'
 import { windowsPathToPosixPath } from './windowsPaths.js'
 import { zodToJsonSchema } from './zodToJsonSchema.js'
 import { readProviderEnv } from './model/providerEnvScope.js'
@@ -148,7 +151,7 @@ export async function toolToAPISchema(
   // so including it preserves their GB-flip cache stability.
   const cacheKey =
     'inputJSONSchema' in tool && tool.inputJSONSchema
-      ? `${tool.name}:${jsonStringify(tool.inputJSONSchema)}`
+      ? `${tool.name}:${getSerializedToolInputSchema(tool.inputJSONSchema)}`
       : tool.name
   const cache = getToolSchemaCache()
   let base = cache.get(cacheKey)

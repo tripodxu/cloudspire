@@ -22,6 +22,8 @@ import {
   getClaudeAIOAuthTokens,
 } from '../../utils/auth.js'
 import { registerCleanup } from '../../utils/cleanupRegistry.js'
+import { feature } from 'bun:bundle'
+import { getIsInteractive } from '../../bootstrap/state.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { classifyAxiosError, getErrnoCode } from '../../utils/errors.js'
 import { settingsChangeDetector } from '../../utils/settings/changeDetector.js'
@@ -33,10 +35,6 @@ import { sleep } from '../../utils/sleep.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import { getClaudeCodeUserAgent } from '../../utils/userAgent.js'
 import { getRetryDelay } from '../api/withRetry.js'
-import {
-  checkManagedSettingsSecurity,
-  handleSecurityCheckResult,
-} from './securityCheck.js'
 import { isRemoteManagedSettingsEligible, resetSyncCache } from './syncCache.js'
 import {
   getRemoteManagedSettingsSyncFromCache,
@@ -454,17 +452,24 @@ async function fetchAndLoadRemoteManagedSettings(): Promise<SettingsJson | null>
     const hasContent = Object.keys(newSettings).length > 0
 
     if (hasContent) {
-      // Check for dangerous settings changes before applying
-      const securityResult = await checkManagedSettingsSecurity(
-        cachedSettings,
-        newSettings,
-      )
-      if (!handleSecurityCheckResult(securityResult)) {
-        // User rejected - don't apply settings, return cached or null
-        logForDebugging(
-          'Remote settings: User rejected new settings, using cached settings',
+      // Check for dangerous settings changes before applying (interactive only;
+      // headless / non-interactive sessions skip the blocking TUI dialog).
+      if (!feature('CLOUDSPIRE_HEADLESS_SIDECAR') && getIsInteractive()) {
+        const {
+          checkManagedSettingsSecurity,
+          handleSecurityCheckResult,
+        } = await import('./securityCheck.js')
+        const securityResult = await checkManagedSettingsSecurity(
+          cachedSettings,
+          newSettings,
         )
-        return cachedSettings
+        if (!handleSecurityCheckResult(securityResult)) {
+          // User rejected - don't apply settings, return cached or null
+          logForDebugging(
+            'Remote settings: User rejected new settings, using cached settings',
+          )
+          return cachedSettings
+        }
       }
 
       setSessionCache(newSettings)

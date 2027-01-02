@@ -8,11 +8,53 @@
  * Usage: Call initializeAnalyticsSink() during app startup to attach the sink.
  */
 
-import { trackDatadogEvent } from './datadog.js'
-import { logEventTo1P, shouldSampleEvent } from './firstPartyEventLogger.js'
+import { isAnalyticsDisabled } from './config.js'
+import { shouldSampleEvent } from './eventSampling.js'
 import { checkStatsigFeatureGate_CACHED_MAY_BE_STALE } from './growthbook.js'
 import { attachAnalyticsSink, stripProtoFields } from './index.js'
 import { isSinkKilled } from './sinkKillswitch.js'
+
+let firstPartyLoggerPromise: Promise<
+  typeof import('./firstPartyEventLogger.js')['logEventTo1P']
+> | null = null
+
+let datadogTrackerPromise: Promise<
+  typeof import('./datadog.js')['trackDatadogEvent']
+> | null = null
+
+function dispatchDatadogEvent(eventName: string, metadata: LogEventMetadata): void {
+  if (isAnalyticsDisabled() || isSinkKilled('datadog')) {
+    return
+  }
+  datadogTrackerPromise ??= import('./datadog.js').then(
+    (mod) => mod.trackDatadogEvent,
+  )
+  void datadogTrackerPromise.then(
+    (trackDatadogEvent) => {
+      void trackDatadogEvent(eventName, metadata)
+    },
+    () => {
+      // Ignore lazy-load failures so telemetry never disrupts the main flow.
+    },
+  )
+}
+
+function dispatch1PEvent(eventName: string, metadata: LogEventMetadata): void {
+  if (isAnalyticsDisabled() || isSinkKilled('1p')) {
+    return
+  }
+  firstPartyLoggerPromise ??= import('./firstPartyEventLogger.js').then(
+    (mod) => mod.logEventTo1P,
+  )
+  void firstPartyLoggerPromise.then(
+    (logEventTo1P) => {
+      logEventTo1P(eventName, metadata)
+    },
+    () => {
+      // Ignore lazy-load failures so telemetry never disrupts the main flow.
+    },
+  )
+}
 
 // Local type matching the logEvent metadata signature
 type LogEventMetadata = { [key: string]: boolean | number | undefined }
@@ -46,6 +88,9 @@ function shouldTrackDatadog(): boolean {
  * Log an event (synchronous implementation)
  */
 function logEventImpl(eventName: string, metadata: LogEventMetadata): void {
+  if (isAnalyticsDisabled()) {
+    return
+  }
   // Check if this event should be sampled
   const sampleResult = shouldSampleEvent(eventName)
 
@@ -63,12 +108,12 @@ function logEventImpl(eventName: string, metadata: LogEventMetadata): void {
   if (shouldTrackDatadog()) {
     // Datadog is a general-access backend — strip _PROTO_* keys
     // (unredacted PII-tagged values meant only for the 1P privileged column).
-    void trackDatadogEvent(eventName, stripProtoFields(metadataWithSampleRate))
+    dispatchDatadogEvent(eventName, stripProtoFields(metadataWithSampleRate))
   }
 
   // 1P receives the full payload including _PROTO_* — the exporter
   // destructures and routes those keys to proto fields itself.
-  logEventTo1P(eventName, metadataWithSampleRate)
+  dispatch1PEvent(eventName, metadataWithSampleRate)
 }
 
 /**

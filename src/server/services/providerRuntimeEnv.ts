@@ -652,15 +652,78 @@ export function buildProviderManagedEnv(
   }
 }
 
+type CachedProvidersFileEntry = {
+  mtimeNs: bigint
+  ctimeNs: bigint
+  size: bigint
+  ino: bigint
+  schemaVersion: number
+  index: ProvidersIndex | null
+}
+
+const PROVIDERS_FILE_CACHE_MAX_ENTRIES = 16
+// Skip serving from cache when the file was modified within the last 50ms so
+// back-to-back writes inside the same coarse OS mtime tick (e.g. Linux 4ms HZ
+// ticks in tests or rapid Settings saves) always re-read fresh bytes.
+const PROVIDERS_FILE_FRESHNESS_GUARD_MS = 50
+const providersFileCache = new Map<string, CachedProvidersFileEntry>()
+
+export function clearProvidersFileCacheForTests(): void {
+  providersFileCache.clear()
+}
+
+function readCachedProvidersFile(
+  configDir: string,
+): { schemaVersion: number; index: ProvidersIndex | null } | null {
+  const filePath = path.join(configDir, 'cloudspire', 'providers.json')
+  try {
+    const stat = fs.statSync(filePath, { bigint: true })
+    const ageMs = Date.now() - Number(stat.mtimeNs / 1_000_000n)
+    const cached = providersFileCache.get(filePath)
+    if (
+      cached &&
+      ageMs >= PROVIDERS_FILE_FRESHNESS_GUARD_MS &&
+      cached.mtimeNs === stat.mtimeNs &&
+      cached.ctimeNs === stat.ctimeNs &&
+      cached.size === stat.size &&
+      cached.ino === stat.ino
+    ) {
+      return { schemaVersion: cached.schemaVersion, index: cached.index }
+    }
+
+    const raw = fs.readFileSync(filePath, 'utf-8')
+    const value = JSON.parse(raw)
+    const index = normalizeProvidersIndex(value)
+    const schemaVersion = typeof value?.schemaVersion === 'number' ? value.schemaVersion : 1
+    if (providersFileCache.has(filePath)) {
+      providersFileCache.delete(filePath)
+    } else if (providersFileCache.size >= PROVIDERS_FILE_CACHE_MAX_ENTRIES) {
+      const oldestKey = providersFileCache.keys().next().value
+      if (oldestKey !== undefined) providersFileCache.delete(oldestKey)
+    }
+    providersFileCache.set(filePath, {
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      size: stat.size,
+      ino: stat.ino,
+      schemaVersion,
+      index,
+    })
+    return { schemaVersion, index }
+  } catch {
+    providersFileCache.delete(filePath)
+    return null
+  }
+}
+
 function readActiveProviderSnapshot(
   configDir: string,
   options?: { serverPort?: number },
 ): { providerId: string; schemaVersion: number; env: Record<string, string> } | null {
   try {
-    const raw = fs.readFileSync(path.join(configDir, 'cloudspire', 'providers.json'), 'utf-8')
-    const value = JSON.parse(raw)
-    const index = normalizeProvidersIndex(value)
-    if (!index?.activeId) return null
+    const parsed = readCachedProvidersFile(configDir)
+    const index = parsed?.index
+    if (!parsed || !index?.activeId) return null
 
     let env: Record<string, string>
     if (isOpenAIOfficialProviderId(index.activeId)) {
@@ -684,7 +747,7 @@ function readActiveProviderSnapshot(
       if (!provider) return null
       env = buildProviderManagedEnv(provider, { serverPort: options?.serverPort })
     }
-    return { providerId: index.activeId, schemaVersion: typeof value.schemaVersion === 'number' ? value.schemaVersion : 1, env }
+    return { providerId: index.activeId, schemaVersion: parsed.schemaVersion, env }
   } catch {
     return null
   }
@@ -713,8 +776,7 @@ export function readSavedProviderRuntime(
   providerId: string,
 ): SavedProviderRuntime | null {
   try {
-    const raw = fs.readFileSync(path.join(configDir, 'cloudspire', 'providers.json'), 'utf-8')
-    const index = normalizeProvidersIndex(JSON.parse(raw))
+    const index = readCachedProvidersFile(configDir)?.index
     const provider = index?.providers.find((entry) => entry.id === providerId)
     if (
       !provider ||
@@ -722,7 +784,10 @@ export function readSavedProviderRuntime(
       provider.presetId === 'official'
     ) return null
     return {
-      provider,
+      provider: {
+        ...provider,
+        models: { ...provider.models },
+      },
       needsProxy: providerNeedsProxy(
         resolveProviderApiFormat(provider),
         provider.supportsNestedToolResultMedia,
@@ -735,8 +800,7 @@ export function readSavedProviderRuntime(
 
 export function activeProviderNeedsProxy(configDir: string): boolean {
   try {
-    const raw = fs.readFileSync(path.join(configDir, 'cloudspire', 'providers.json'), 'utf-8')
-    const index = normalizeProvidersIndex(JSON.parse(raw))
+    const index = readCachedProvidersFile(configDir)?.index
     if (
       !index?.activeId ||
       isOpenAIOfficialProviderId(index.activeId) ||

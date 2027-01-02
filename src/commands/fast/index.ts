@@ -1,3 +1,4 @@
+import { feature } from 'bun:bundle'
 import { getIsNonInteractiveSession } from '../../bootstrap/state.js'
 import type { Command } from '../../commands.js'
 import {
@@ -21,7 +22,10 @@ export const fast = {
   get immediate() {
     return shouldInferenceConfigCommandBeImmediate()
   },
-  load: () => import('./fast.js'),
+  load: () =>
+    feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+      ? Promise.reject(new Error('Interactive /fast UI is unavailable in headless sidecar build'))
+      : import('./fast.js'),
 } satisfies Command
 
 export const fastNonInteractive = {

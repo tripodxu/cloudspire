@@ -172,8 +172,11 @@ export function projectMessageMedia<T extends { content?: unknown; toolUseResult
  * holding one screenshot owns a whole page, so a turn with a few screenshots
  * spans more pages than a client walks back to find its own prompt.
  */
-export function measureEntryWithMediaRefs(entry: Record<string, unknown>): number {
-  let bytes = Buffer.byteLength(JSON.stringify(entry))
+export function measureEntryWithMediaRefs(
+  entry: Record<string, unknown>,
+  rawBytes?: number,
+): number {
+  let bytes = rawBytes !== undefined ? rawBytes : Buffer.byteLength(JSON.stringify(entry))
   const content = (entry.message as { content?: unknown } | undefined)?.content
   if (Array.isArray(content)) {
     const hasToolResult = findLastToolResultUseId(content) !== null
@@ -320,6 +323,24 @@ export async function findToolImage(
 export type RenderedToolImage = { bytes: Buffer; mediaType: string }
 const rendered = new Map<string, RenderedToolImage>()
 let renderedBytes = 0
+
+/** Evict all in-memory live tool images cached for one disconnected session. */
+export function releaseSessionToolImages(sessionId: string): void {
+  const prefix = `${sessionId}\n`
+  for (const [key, entry] of liveImages) {
+    if (!key.startsWith(prefix)) continue
+    liveImages.delete(key)
+    liveBytes = Math.max(0, liveBytes - entry.bytes)
+  }
+}
+
+/** Drop regenerable live/thumbnail tool image buffers during idle server memory trims. */
+export function trimToolImageCaches(): void {
+  liveImages.clear()
+  liveBytes = 0
+  rendered.clear()
+  renderedBytes = 0
+}
 
 export function isServedToolImageType(mediaType: string): boolean {
   return SERVED_MEDIA_TYPES.has(mediaType)

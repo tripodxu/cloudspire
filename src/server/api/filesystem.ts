@@ -205,7 +205,7 @@ async function handleServeFile(url: URL, reqHeaders?: Headers): Promise<Response
   }
 
   try {
-    const stat = fs.statSync(canonicalPath)
+    const stat = await fs.promises.stat(canonicalPath)
     if (!stat.isFile()) {
       return json({ error: 'Not a file' }, 400)
     }
@@ -214,7 +214,7 @@ async function handleServeFile(url: URL, reqHeaders?: Headers): Promise<Response
       return json({ error: 'File too large' }, 400)
     }
 
-    const data = fs.readFileSync(canonicalPath)
+    const data = await fs.promises.readFile(canonicalPath)
     return new Response(data, {
       status: 200,
       headers: {
@@ -250,7 +250,7 @@ async function handleBrowse(url: URL, requestSignal?: AbortSignal): Promise<Resp
   const maxResults = Math.min(parseInt(url.searchParams.get('maxResults') || '200', 10), 200)
 
   try {
-    const stat = fs.statSync(canonicalPath)
+    const stat = await fs.promises.stat(canonicalPath)
     if (!stat.isDirectory()) {
       return json({ error: 'Not a directory', path: canonicalPath }, 400)
     }
@@ -287,7 +287,7 @@ async function handleBrowse(url: URL, requestSignal?: AbortSignal): Promise<Resp
       })
     }
 
-    const entries = fs.readdirSync(canonicalPath, { withFileTypes: true })
+    const entries = await fs.promises.readdir(canonicalPath, { withFileTypes: true })
 
     // Browse mode: show dot-prefixed project entries while keeping VCS internals hidden.
     const filtered = entries.filter((e) => {

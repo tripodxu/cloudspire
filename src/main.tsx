@@ -26,14 +26,12 @@ import { readFileSync } from 'fs';
 import mapValues from 'lodash-es/mapValues.js';
 import pickBy from 'lodash-es/pickBy.js';
 import uniqBy from 'lodash-es/uniqBy.js';
-import React from 'react';
 import { getOauthConfig } from './constants/oauth.js';
 import { getRemoteSessionUrl } from './constants/product.js';
 import { getSystemContext, getUserContext } from './context.js';
 import { init, initializeTelemetryAfterTrust } from './entrypoints/init.js';
 import { addToHistory } from './history.js';
 import type { Root } from './ink.js';
-import { launchRepl } from './replLauncher.js';
 import { hasGrowthBookEnvOverride, initializeGrowthBook, refreshGrowthBookAfterAuthChange } from './services/analytics/growthbook.js';
 import { fetchBootstrapData } from './services/api/bootstrap.js';
 import { type DownloadResult, downloadSessionFiles, type FilesApiConfig, parseFileSpecs } from './services/api/filesApi.js';
@@ -49,7 +47,6 @@ import { canUserConfigureAdvisor, getInitialAdvisorSetting, isAdvisorEnabled, is
 import { isAgentSwarmsEnabled } from './utils/agentSwarmsEnabled.js';
 import { isComputerUseSupportedPlatform } from './utils/computerUse/common.js'
 import { count, uniq } from './utils/array.js';
-import { installAsciicastRecorder } from './utils/asciicast.js';
 import { getSubscriptionType, isClaudeAISubscriber, prefetchAwsCredentialsAndBedRockInfoIfSafe, prefetchGcpCredentialsIfSafe, validateForceLoginOrg } from './utils/auth.js';
 import { checkHasTrustDialogAccepted, getGlobalConfig, getRemoteControlAtStartup, isAutoUpdaterDisabled, saveGlobalConfig } from './utils/config.js';
 import { seedEarlyInput, stopCapturingEarlyInput } from './utils/earlyInput.js';
@@ -60,7 +57,6 @@ import { getInitialFastModeSetting, isFastModeEnabled, prefetchFastModeStatus, r
 import { applyConfigEnvironmentVariables } from './utils/managedEnv.js';
 import { createSystemMessage, createUserMessage } from './utils/messages.js';
 import { getPlatform } from './utils/platform.js';
-import { getBaseRenderOptions } from './utils/renderOptions.js';
 import { getSessionIngressAuthToken } from './utils/sessionIngressAuth.js';
 import { settingsChangeDetector } from './utils/settings/changeDetector.js';
 import { skillChangeDetector } from './utils/skills/skillChangeDetector.js';
@@ -92,11 +88,10 @@ import { getOriginalCwd, setAdditionalDirectoriesForClaudeMd, setIsRemoteMode, s
 import { filterCommandsForRemoteMode, getCommands } from './commands.js';
 import { filterCommandsForHeadlessMode } from './commands/headless.js';
 import type { StatsStore } from './context/stats.js';
-import { launchAssistantInstallWizard, launchAssistantSessionChooser, launchInvalidSettingsDialog, launchResumeChooser, launchSnapshotUpdateDialog, launchTeleportRepoMismatchDialog, launchTeleportResumeWrapper } from './dialogLaunchers.js';
-import { SHOW_CURSOR } from './ink/termio/dec.js';
-import { exitWithError, exitWithMessage, getRenderContext, renderAndRun, showSetupScreens } from './interactiveHelpers.js';
 import { initBuiltinPlugins } from './plugins/bundled/index.js';
 /* eslint-enable @typescript-eslint/no-require-imports */
+// DEC CSI ?25h (show cursor) — inlined so headless CLI never loads src/ink/.
+const SHOW_CURSOR = '\x1b[?25h';
 import { checkQuotaStatus } from './services/claudeAiLimits.js';
 import { getMcpToolsCommandsAndResources, prefetchAllMcpResources } from './services/mcp/client.js';
 import { VALID_INSTALLABLE_SCOPES, VALID_UPDATE_SCOPES } from './services/plugins/pluginCliCommands.js';
@@ -152,7 +147,6 @@ import { clearServerCache } from 'src/services/mcp/client.js';
 import { areMcpConfigsAllowedWithEnterpriseMcpConfig, dedupClaudeAiMcpServers, doesEnterpriseMcpConfigExist, filterMcpServersByPolicy, getClaudeCodeMcpConfigs, getMcpServerSignature, parseMcpConfig, parseMcpConfigFromFilePath } from 'src/services/mcp/config.js';
 import { excludeCommandsByServer, excludeResourcesByServer } from 'src/services/mcp/utils.js';
 import { isXaaEnabled } from 'src/services/mcp/xaaIdpLogin.js';
-import { getRelevantTips } from 'src/services/tips/tipRegistry.js';
 import { logContextMetrics } from 'src/utils/api.js';
 import { CLAUDE_IN_CHROME_MCP_SERVER_NAME, isClaudeInChromeMCPServer } from 'src/utils/claudeInChrome/common.js';
 import { registerCleanup } from 'src/utils/cleanupRegistry.js';
@@ -188,10 +182,8 @@ import { migrateSonnet1mToSonnet45 } from './migrations/migrateSonnet1mToSonnet4
 import { migrateSonnet45ToSonnet46 } from './migrations/migrateSonnet45ToSonnet46.js';
 import { resetAutoModeOptInForDefaultOffer } from './migrations/resetAutoModeOptInForDefaultOffer.js';
 import { resetProToOpusDefault } from './migrations/resetProToOpusDefault.js';
-import { createRemoteSessionConfig } from './remote/RemoteSessionManager.js';
 /* eslint-enable @typescript-eslint/no-require-imports */
-// teleportWithProgress dynamically imported at call site
-import { createDirectConnectSession, DirectConnectError } from './server/createDirectConnectSession.js';
+// Interactive REPL / teleport / direct-connect launchers are dynamically imported at call sites
 import { initializeLspServerManager } from './services/lsp/manager.js';
 import { shouldEnablePromptSuggestion } from './services/PromptSuggestion/promptSuggestion.js';
 import { type AppState, getDefaultAppState, IDLE_SPECULATION_STATE } from './state/AppStateStore.js';
@@ -206,7 +198,6 @@ import { clearPluginCache, loadAllPluginsCacheOnly } from './utils/plugins/plugi
 import { migrateChangelogFromConfig } from './utils/releaseNotes.js';
 import { SandboxManager } from './utils/sandbox/sandbox-adapter.js';
 import { fetchSession, prepareApiRequest } from './utils/teleport/api.js';
-import { checkOutTeleportedSessionBranch, processMessagesForTeleportResume, teleportToRemoteWithErrorHandling, validateGitState, validateSessionRepository } from './utils/teleport.js';
 import { shouldEnableThinkingByDefault, type ThinkingConfig } from './utils/thinking.js';
 import { initUser, resetUserCache } from './utils/user.js';
 import { getTmuxInstallInstructions, isTmuxAvailable, parsePRReference } from './utils/worktree.js';
@@ -410,7 +401,9 @@ export function startDeferredPrefetches(): void {
   void initUser();
   void getUserContext();
   prefetchSystemContextIfSafe();
-  void getRelevantTips();
+  if (!feature('CLOUDSPIRE_HEADLESS_SIDECAR') && !getIsNonInteractiveSession()) {
+    void import('src/services/tips/tipRegistry.js').then(m => m.getRelevantTips());
+  }
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) && !isEnvTruthy(process.env.CLAUDE_CODE_SKIP_BEDROCK_AUTH)) {
     void prefetchAwsCredentialsAndBedRockInfoIfSafe();
   }
@@ -2268,17 +2261,24 @@ async function run(): Promise<CommanderCommand> {
     let stats!: StatsStore;
 
     // Show setup screens after commands are loaded
-    if (!isNonInteractiveSession) {
+    if (!feature('CLOUDSPIRE_HEADLESS_SIDECAR') && !isNonInteractiveSession) {
+      const [{
+        exitWithError,
+        getRenderContext,
+        showSetupScreens
+      }, {
+        createRoot
+      }] = await Promise.all([import('./interactiveHelpers.js'), import('./ink.js')]);
       const ctx = getRenderContext(false);
       getFpsMetrics = ctx.getFpsMetrics;
       stats = ctx.stats;
       // Install asciicast recorder before Ink mounts (ant-only, opt-in via CLAUDE_CODE_TERMINAL_RECORDING=1)
       if ("external" === 'ant') {
+        const {
+          installAsciicastRecorder
+        } = await import('./utils/asciicast.js');
         installAsciicastRecorder();
       }
-      const {
-        createRoot
-      } = await import('./ink.js');
       root = await createRoot(ctx.renderOptions);
 
       // Log startup time now, before any blocking dialog renders. Logging
@@ -2310,6 +2310,9 @@ async function run(): Promise<CommanderCommand> {
       // Check for pending agent memory snapshot updates (only for --agent mode, ant-only)
       if (feature('AGENT_MEMORY_SNAPSHOT') && mainThreadAgentDefinition && isCustomAgent(mainThreadAgentDefinition) && mainThreadAgentDefinition.memory && mainThreadAgentDefinition.pendingSnapshotUpdate) {
         const agentDef = mainThreadAgentDefinition;
+        const {
+          launchSnapshotUpdateDialog
+        } = await import('./dialogLaunchers.js');
         const choice = await launchSnapshotUpdateDialog(root, {
           agentType: agentDef.agentType,
           scope: agentDef.memory!,
@@ -2375,12 +2378,15 @@ async function run(): Promise<CommanderCommand> {
 
     // Show settings validation errors after trust is established
     // MCP config errors don't block settings from loading, so exclude them
-    if (!isNonInteractiveSession) {
+    if (!feature('CLOUDSPIRE_HEADLESS_SIDECAR') && !isNonInteractiveSession) {
       const {
         errors
       } = getSettingsWithErrors();
       const nonMcpErrors = errors.filter(e => !e.mcpErrorMetadata);
       if (nonMcpErrors.length > 0) {
+        const {
+          launchInvalidSettingsDialog
+        } = await import('./dialogLaunchers.js');
         await launchInvalidSettingsDialog(root, {
           settingsErrors: nonMcpErrors,
           onExit: () => gracefulShutdownSync(1)
@@ -2952,6 +2958,30 @@ async function run(): Promise<CommanderCommand> {
       return;
     }
 
+    if (feature('CLOUDSPIRE_HEADLESS_SIDECAR')) {
+      process.stderr.write(
+        'Error: Interactive terminal UI is unavailable in the headless desktop sidecar. Pass --print or --sdk-url, or use the standalone CLI.\n',
+      );
+      process.exit(1);
+    } else {
+    const [{
+      launchRepl
+    }, {
+      exitWithError,
+      exitWithMessage,
+      renderAndRun
+    }, {
+      launchAssistantInstallWizard,
+      launchAssistantSessionChooser,
+      launchResumeChooser,
+      launchTeleportRepoMismatchDialog,
+      launchTeleportResumeWrapper
+    }] = await Promise.all([
+      import('./replLauncher.js'),
+      import('./interactiveHelpers.js'),
+      import('./dialogLaunchers.js'),
+    ]);
+
     // Log model config at startup
     logEvent('tengu_startup_manual_model_config', {
       cli_flag: options.model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -3252,6 +3282,10 @@ async function run(): Promise<CommanderCommand> {
       }
     } else if (feature('DIRECT_CONNECT') && _pendingConnect?.url) {
       // `claude connect <url>` — full interactive TUI connected to a remote server
+      const {
+        createDirectConnectSession,
+        DirectConnectError
+      } = await import('./server/createDirectConnectSession.js');
       let directConnectConfig;
       try {
         const session = await createDirectConnectSession({
@@ -3423,6 +3457,9 @@ async function run(): Promise<CommanderCommand> {
       setKairosActive(true);
       setUserMsgOptIn(true);
       setIsRemoteMode(true);
+      const {
+        createRemoteSessionConfig
+      } = await import('./remote/RemoteSessionManager.js');
       const remoteSessionConfig = createRemoteSessionConfig(targetSessionId, getAccessToken, apiCreds.orgUUID, /* hasInitialPrompt */false, /* viewerOnly */true);
       const infoMessage = createSystemMessage(`Attached to assistant session ${targetSessionId.slice(0, 8)}…`, 'info');
       const assistantInitialState: AppState = {
@@ -3518,6 +3555,9 @@ async function run(): Promise<CommanderCommand> {
 
         // Pass current branch so CCR clones the repo at the right revision
         const currentBranch = await getBranch();
+        const {
+          teleportToRemoteWithErrorHandling
+        } = await import('./utils/teleport.js');
         const createdSession = await teleportToRemoteWithErrorHandling(root, hasInitialPrompt ? remote : null, new AbortController().signal, currentBranch || undefined);
         if (!createdSession) {
           logEvent('tengu_remote_create_session_error', {
@@ -3557,9 +3597,14 @@ async function run(): Promise<CommanderCommand> {
         }
 
         // Create remote session config for the REPL
-        const {
+        const [{
           getClaudeAIOAuthTokens: getTokensForRemote
-        } = await import('./utils/auth.js');
+        }, {
+          createRemoteSessionConfig
+        }] = await Promise.all([
+          import('./utils/auth.js'),
+          import('./remote/RemoteSessionManager.js'),
+        ]);
         const getAccessTokenForRemote = (): string => getTokensForRemote()?.accessToken ?? apiCreds.accessToken;
         const remoteSessionConfig = createRemoteSessionConfig(createdSession.id, getAccessTokenForRemote, apiCreds.orgUUID, hasInitialPrompt);
 
@@ -3610,6 +3655,10 @@ async function run(): Promise<CommanderCommand> {
             process.exit(0);
           }
           const {
+            checkOutTeleportedSessionBranch,
+            processMessagesForTeleportResume
+          } = await import('./utils/teleport.js');
+          const {
             branchError
           } = await checkOutTeleportedSessionBranch(teleportResult.branch);
           messages = processMessagesForTeleportResume(teleportResult.log, branchError);
@@ -3618,6 +3667,10 @@ async function run(): Promise<CommanderCommand> {
             mode: 'direct' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
           });
           try {
+            const {
+              validateGitState,
+              validateSessionRepository
+            } = await import('./utils/teleport.js');
             // First, fetch session and validate repository before checking git state
             const sessionData = await fetchSession(teleport);
             const repoValidation = await validateSessionRepository(sessionData);
@@ -3902,6 +3955,7 @@ async function run(): Promise<CommanderCommand> {
         pendingHookMessages
       }, renderAndRun);
     }
+    }
   }).version(`${MACRO.VERSION} (Claude Code)`, '-v, --version', 'Output the version number');
 
   // Worktree flags
@@ -4165,6 +4219,10 @@ async function run(): Promise<CommanderCommand> {
         serverUrl,
         authToken
       } = parseConnectUrl(ccUrl);
+      const {
+        createDirectConnectSession,
+        DirectConnectError
+      } = await import('./server/createDirectConnectSession.js');
       let connectConfig;
       try {
         const session = await createDirectConnectSession({
@@ -4369,13 +4427,24 @@ async function run(): Promise<CommanderCommand> {
 
   // Setup token command
   program.command('setup-token').description('Set up a long-lived authentication token (requires Claude subscription)').action(async () => {
-    const [{
-      setupTokenHandler
-    }, {
-      createRoot
-    }] = await Promise.all([import('./cli/handlers/util.js'), import('./ink.js')]);
-    const root = await createRoot(getBaseRenderOptions(false));
-    await setupTokenHandler(root);
+    if (feature('CLOUDSPIRE_HEADLESS_SIDECAR')) {
+      process.stderr.write('Error: setup-token requires interactive CLI mode.\n');
+      process.exit(1);
+    } else {
+      const [{
+        setupTokenHandler
+      }, {
+        createRoot
+      }, {
+        getBaseRenderOptions
+      }] = await Promise.all([
+        import('./cli/handlers/util.js'),
+        import('./ink.js'),
+        import('./utils/renderOptions.js'),
+      ]);
+      const root = await createRoot(getBaseRenderOptions(false));
+      await setupTokenHandler(root);
+    }
   });
 
   // Agents command - list configured agents
@@ -4448,13 +4517,24 @@ async function run(): Promise<CommanderCommand> {
 
   // Doctor command - check installation health
   program.command('doctor').description('Check the health of your Claude Code auto-updater. Note: The workspace trust dialog is skipped and stdio servers from .mcp.json are spawned for health checks. Only use this command in directories you trust.').action(async () => {
-    const [{
-      doctorHandler
-    }, {
-      createRoot
-    }] = await Promise.all([import('./cli/handlers/util.js'), import('./ink.js')]);
-    const root = await createRoot(getBaseRenderOptions(false));
-    await doctorHandler(root);
+    if (feature('CLOUDSPIRE_HEADLESS_SIDECAR')) {
+      process.stderr.write('Error: doctor requires interactive CLI mode.\n');
+      process.exit(1);
+    } else {
+      const [{
+        doctorHandler
+      }, {
+        createRoot
+      }, {
+        getBaseRenderOptions
+      }] = await Promise.all([
+        import('./cli/handlers/util.js'),
+        import('./ink.js'),
+        import('./utils/renderOptions.js'),
+      ]);
+      const root = await createRoot(getBaseRenderOptions(false));
+      await doctorHandler(root);
+    }
   });
 
   // claude update
@@ -4499,10 +4579,15 @@ async function run(): Promise<CommanderCommand> {
   program.command('install [target]').description('Install Claude Code native build. Use [target] to specify version (stable, latest, or specific version)').option('--force', 'Force installation even if already installed').action(async (target: string | undefined, options: {
     force?: boolean;
   }) => {
-    const {
-      installHandler
-    } = await import('./cli/handlers/util.js');
-    await installHandler(target, options);
+    if (feature('CLOUDSPIRE_HEADLESS_SIDECAR')) {
+      process.stderr.write('Error: install requires interactive CLI mode.\n');
+      process.exit(1);
+    } else {
+      const {
+        installHandler
+      } = await import('./cli/handlers/util.js');
+      await installHandler(target, options);
+    }
   });
 
   // ant-only commands

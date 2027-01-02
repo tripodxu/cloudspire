@@ -14,7 +14,7 @@ import {
   COST_TIER_30_150,
   getPromptLengthCosts,
   type ModelCosts,
-} from './modelCost.js'
+} from './modelCostTiers.js'
 
 /**
  * Shared token-accounting rules for activity stats.

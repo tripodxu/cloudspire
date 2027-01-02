@@ -1,7 +1,12 @@
 import chalk from 'chalk'
-import { ctrlOToExpand } from '../components/CtrlOToExpand.js'
 import { stringWidth } from '../ink/stringWidth.js'
+import { getShortcutDisplay } from '../keybindings/shortcutFormat.js'
 import sliceAnsi from './sliceAnsi.js'
+
+function ctrlOToExpand(): string {
+  const shortcut = getShortcutDisplay('app:toggleTranscript', 'Global', 'ctrl+o')
+  return chalk.dim(`(${shortcut} to expand)`)
+}
 
 // Text rendering utilities for terminal display
 const MAX_LINES_TO_SHOW = 3

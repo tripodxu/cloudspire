@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import * as fsPromises from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type {
   ConnectorAction,
@@ -373,6 +374,69 @@ function resolvePluginManifestPathSync(
   return null
 }
 
+async function pathExistsAsync(targetPath: string): Promise<boolean> {
+  try {
+    await fsPromises.access(targetPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function resolveContainedPluginFileAsync(pluginRoot: string, relPath: string): Promise<string | null> {
+  if (!relPath || isAbsolute(relPath) || relPath.includes('\0')) return null
+  const absRoot = resolve(pluginRoot)
+  const candidate = resolve(absRoot, relPath)
+  const rel = relative(absRoot, candidate)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
+  try {
+    const [realRoot, realCandidate] = await Promise.all([
+      fsPromises.realpath(absRoot),
+      fsPromises.realpath(candidate),
+    ])
+    if (realCandidate !== realRoot && !realCandidate.startsWith(realRoot + sep)) {
+      return null
+    }
+    if (!(await fsPromises.stat(realCandidate)).isFile()) return null
+    return realCandidate
+  } catch {
+    return null
+  }
+}
+
+async function resolveContainedPluginDirAsync(pluginRoot: string, relPath: string): Promise<string | null> {
+  if (!relPath || isAbsolute(relPath) || relPath.includes('\0')) return null
+  const absRoot = resolve(pluginRoot)
+  const candidate = resolve(absRoot, relPath)
+  const rel = relative(absRoot, candidate)
+  if (rel.startsWith('..') || isAbsolute(rel)) return null
+  try {
+    const [realRoot, realCandidate] = await Promise.all([
+      fsPromises.realpath(absRoot),
+      fsPromises.realpath(candidate),
+    ])
+    if (realCandidate !== realRoot && !realCandidate.startsWith(realRoot + sep)) {
+      return null
+    }
+    if (!(await fsPromises.stat(realCandidate)).isDirectory()) return null
+    return realCandidate
+  } catch {
+    return null
+  }
+}
+
+async function resolvePluginManifestPathAsync(
+  installPath: string,
+): Promise<{ manifestPath: string, format: PluginManifestFormat } | null> {
+  for (const candidate of PORTABLE_MANIFEST_CANDIDATES) {
+    const safePath = await resolveContainedPluginFileAsync(installPath, candidate.rel)
+    if (safePath) {
+      return { manifestPath: safePath, format: candidate.format }
+    }
+  }
+  return null
+}
+
 function safeHttpsHomepage(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined
   try {
@@ -521,6 +585,121 @@ function readPluginMcpEndpoints(installPath: string, manifestMcpServers: unknown
   return { hasMcp: servers.length > 0, serverCount: servers.length, remoteUrls, transport, servers }
 }
 
+async function readPluginMcpEndpointsAsync(
+  installPath: string,
+  manifestMcpServers: unknown,
+  pluginName: string,
+): Promise<{
+  hasMcp: boolean
+  serverCount: number
+  remoteUrls: string[]
+  transport?: 'http' | 'sse' | 'stdio'
+  servers: ConnectorPluginMcpServer[]
+}> {
+  const remoteUrls: string[] = []
+  const seenUrls = new Set<string>()
+  const serversByName = new Map<string, ConnectorPluginMcpServer>()
+  let transport: 'http' | 'sse' | 'stdio' | undefined
+
+  const inspectServersMap = (servers: unknown, wrapped: boolean) => {
+    if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return
+    for (const [serverName, cfg] of Object.entries(servers as Record<string, unknown>)) {
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue
+      const rec = cfg as Record<string, unknown>
+      const looksLikeMcpServer =
+        typeof rec.url === 'string' ||
+        typeof rec.command === 'string' ||
+        typeof rec.type === 'string'
+      if (!wrapped && !looksLikeMcpServer) continue
+      const requiresEnvVars = extractEnvVarPlaceholders({
+        url: rec.url,
+        headers: rec.headers,
+        env: rec.env,
+        args: rec.args,
+      })
+      const missingEnvVars = requiresEnvVars.filter((varName) => !process.env[varName]?.trim())
+      const headers = rec.headers && typeof rec.headers === 'object' && !Array.isArray(rec.headers)
+        ? (rec.headers as Record<string, unknown>)
+        : undefined
+      const authHeaderEntries = headers
+        ? Object.entries(headers).filter(
+            ([k, v]) =>
+              /^(?:authorization|x-api-key|api-key|open-authorization)$/i.test(k) &&
+              typeof v === 'string' &&
+              v.trim().length > 0,
+          )
+        : []
+      const hasAuthHeader = authHeaderEntries.length > 0
+      const hasStaticAuthHeader = authHeaderEntries.some(([, v]) => !(v as string).includes('${'))
+      if (typeof rec.url === 'string') {
+        const normalized = normalizeEndpointUrl(rec.url)
+        if (normalized && !seenUrls.has(normalized)) {
+          seenUrls.add(normalized)
+          remoteUrls.push(normalized)
+        }
+        const serverTransport: 'http' | 'sse' = rec.type === 'sse' ? 'sse' : 'http'
+        if (!transport) {
+          transport = serverTransport
+        }
+        serversByName.set(serverName, {
+          name: serverName,
+          runtimeName: `plugin:${pluginName}:${serverName}`,
+          transport: serverTransport,
+          ...(normalized ? { url: normalized } : {}),
+          ...(requiresEnvVars.length > 0 ? { requiresEnvVars, missingEnvVars } : {}),
+          ...(hasStaticAuthHeader ? { hasStaticAuthHeader } : {}),
+          ...(hasAuthHeader ? { hasAuthHeader } : {}),
+        })
+      } else if (typeof rec.command === 'string') {
+        if (!transport) {
+          transport = 'stdio'
+        }
+        serversByName.set(serverName, {
+          name: serverName,
+          runtimeName: `plugin:${pluginName}:${serverName}`,
+          transport: 'stdio',
+          ...(requiresEnvVars.length > 0 ? { requiresEnvVars, missingEnvVars } : {}),
+        })
+      }
+    }
+  }
+
+  const readContainedJsonFile = async (relPath: string) => {
+    const safePath = await resolveContainedPluginFileAsync(installPath, relPath)
+    if (!safePath) return
+    try {
+      const parsed = JSON.parse(await fsPromises.readFile(safePath, 'utf8')) as Record<string, unknown>
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
+          inspectServersMap(parsed.mcpServers, true)
+        } else {
+          inspectServersMap(parsed, false)
+        }
+      }
+    } catch {
+      // Ignore malformed third-party MCP files during discovery
+    }
+  }
+
+  if (typeof manifestMcpServers === 'string') {
+    await readContainedJsonFile(manifestMcpServers)
+  } else if (Array.isArray(manifestMcpServers)) {
+    for (const item of manifestMcpServers) {
+      if (typeof item === 'string') await readContainedJsonFile(item)
+      else if (item && typeof item === 'object') inspectServersMap(item, true)
+    }
+  } else if (manifestMcpServers && typeof manifestMcpServers === 'object') {
+    inspectServersMap(manifestMcpServers, true)
+  }
+
+  // Also check standard .mcp.json and portable root mcp.json
+  await readContainedJsonFile('.mcp.json')
+  await readContainedJsonFile('mcp.json')
+
+  const servers = [...serversByName.values()]
+  return { hasMcp: servers.length > 0, serverCount: servers.length, remoteUrls, transport, servers }
+}
+
 function readPluginSkills(installPath: string, manifestSkills?: unknown): ConnectorSkillInfo[] {
   const skills: ConnectorSkillInfo[] = []
   const seenFiles = new Set<string>()
@@ -569,6 +748,253 @@ function readPluginSkills(installPath: string, manifestSkills?: unknown): Connec
   }
 
   return skills
+}
+
+async function readPluginSkillsAsync(installPath: string, manifestSkills?: unknown): Promise<ConnectorSkillInfo[]> {
+  const skills: ConnectorSkillInfo[] = []
+  const seenFiles = new Set<string>()
+
+  const pushSkillFile = async (relPath: string, fallbackName: string) => {
+    const safeSkillFile = await resolveContainedPluginFileAsync(installPath, relPath)
+    if (!safeSkillFile || seenFiles.has(safeSkillFile)) return
+    seenFiles.add(safeSkillFile)
+    try {
+      const content = await fsPromises.readFile(safeSkillFile, 'utf8')
+      const nameMatch = content.match(/^name:\s*(.+)$/m)
+      const descMatch = content.match(/^description:\s*(.+)$/m)
+      const name = nameMatch?.[1]?.trim().replace(/^['"]|['"]$/g, '') || fallbackName
+      const description = descMatch?.[1]?.trim().replace(/^['"]|['"]$/g, '')
+      skills.push({
+        name,
+        ...(description ? { description } : {}),
+      })
+    } catch {
+      // Ignore unreadable skill files during discovery
+    }
+  }
+
+  const scanSkillsDir = async (relDir: string) => {
+    const safeDir = await resolveContainedPluginDirAsync(installPath, relDir)
+    if (!safeDir) return
+    await pushSkillFile(join(relDir, 'SKILL.md'), basename(safeDir))
+    try {
+      const entries = await fsPromises.readdir(safeDir)
+      for (const entry of entries) {
+        await pushSkillFile(join(relDir, entry, 'SKILL.md'), entry)
+      }
+    } catch {
+      // Ignore unreadable directories
+    }
+  }
+
+  await scanSkillsDir('skills')
+  if (typeof manifestSkills === 'string') {
+    await scanSkillsDir(manifestSkills)
+  } else if (Array.isArray(manifestSkills)) {
+    for (const item of manifestSkills) {
+      if (typeof item === 'string') await scanSkillsDir(item)
+    }
+  }
+
+  return skills
+}
+
+async function collectContainedMarkdownFilesAsync(
+  realRoot: string,
+  dirPath: string,
+  outFiles: Set<string>,
+  depth = 0,
+): Promise<void> {
+  if (depth > 5) return
+  let entries: string[]
+  try {
+    entries = await fsPromises.readdir(dirPath)
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    const full = join(dirPath, entry)
+    try {
+      const realEntry = await fsPromises.realpath(full)
+      if (realEntry !== realRoot && !realEntry.startsWith(realRoot + sep)) {
+        continue
+      }
+      const stat = await fsPromises.stat(realEntry)
+      if (stat.isDirectory()) {
+        await collectContainedMarkdownFilesAsync(realRoot, realEntry, outFiles, depth + 1)
+      } else if (stat.isFile() && entry.toLowerCase().endsWith('.md')) {
+        outFiles.add(realEntry)
+      }
+    } catch {
+      continue
+    }
+  }
+}
+
+async function countPluginCommandsAsync(installPath: string, manifestCommands: unknown): Promise<number> {
+  let realRoot: string
+  try {
+    realRoot = await fsPromises.realpath(resolve(installPath))
+  } catch {
+    return 0
+  }
+  const files = new Set<string>()
+  let inlineCount = 0
+
+  const standardDir = await resolveContainedPluginDirAsync(installPath, 'commands')
+  if (standardDir) {
+    await collectContainedMarkdownFilesAsync(realRoot, standardDir, files)
+  }
+
+  const inspectPath = async (relPath: string) => {
+    const safeFile = await resolveContainedPluginFileAsync(installPath, relPath)
+    if (safeFile) {
+      files.add(safeFile)
+      return
+    }
+    const safeDir = await resolveContainedPluginDirAsync(installPath, relPath)
+    if (safeDir) {
+      await collectContainedMarkdownFilesAsync(realRoot, safeDir, files)
+    }
+  }
+
+  if (typeof manifestCommands === 'string') {
+    await inspectPath(manifestCommands)
+  } else if (Array.isArray(manifestCommands)) {
+    for (const item of manifestCommands) {
+      if (typeof item === 'string') await inspectPath(item)
+    }
+  } else if (manifestCommands && typeof manifestCommands === 'object') {
+    for (const meta of Object.values(manifestCommands as Record<string, unknown>)) {
+      if (!meta || typeof meta !== 'object' || Array.isArray(meta)) continue
+      const rec = meta as Record<string, unknown>
+      if (typeof rec.source === 'string') {
+        const safeFile = await resolveContainedPluginFileAsync(installPath, rec.source)
+        if (safeFile) files.add(safeFile)
+      } else if (typeof rec.content === 'string' && rec.content.trim().length > 0) {
+        inlineCount++
+      }
+    }
+  }
+
+  return files.size + inlineCount
+}
+
+async function countPluginAgentsAsync(installPath: string, manifestAgents: unknown): Promise<number> {
+  let realRoot: string
+  try {
+    realRoot = await fsPromises.realpath(resolve(installPath))
+  } catch {
+    return 0
+  }
+  const files = new Set<string>()
+
+  const standardDir = await resolveContainedPluginDirAsync(installPath, 'agents')
+  if (standardDir) {
+    await collectContainedMarkdownFilesAsync(realRoot, standardDir, files)
+  }
+
+  const inspectPath = async (relPath: string) => {
+    const safeFile = await resolveContainedPluginFileAsync(installPath, relPath)
+    if (safeFile) {
+      files.add(safeFile)
+      return
+    }
+    const safeDir = await resolveContainedPluginDirAsync(installPath, relPath)
+    if (safeDir) {
+      await collectContainedMarkdownFilesAsync(realRoot, safeDir, files)
+    }
+  }
+
+  if (typeof manifestAgents === 'string') {
+    await inspectPath(manifestAgents)
+  } else if (Array.isArray(manifestAgents)) {
+    for (const item of manifestAgents) {
+      if (typeof item === 'string') await inspectPath(item)
+    }
+  }
+
+  return files.size
+}
+
+async function countPluginHooksAsync(installPath: string, manifestHooks: unknown): Promise<number> {
+  const seenFiles = new Set<string>()
+  let count = 0
+
+  const inspectFile = async (relPath: string) => {
+    const safeFile = await resolveContainedPluginFileAsync(installPath, relPath)
+    if (!safeFile || seenFiles.has(safeFile)) return
+    seenFiles.add(safeFile)
+    try {
+      const parsed = JSON.parse(await fsPromises.readFile(safeFile, 'utf8')) as unknown
+      count += countHooksInConfig(parsed)
+    } catch {
+      // Ignore malformed hooks files during discovery
+    }
+  }
+
+  await inspectFile('hooks/hooks.json')
+
+  const specs = Array.isArray(manifestHooks)
+    ? manifestHooks
+    : manifestHooks !== undefined
+      ? [manifestHooks]
+      : []
+  for (const spec of specs) {
+    if (typeof spec === 'string') {
+      await inspectFile(spec)
+    } else if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+      count += countHooksInConfig(spec)
+    }
+  }
+
+  return count
+}
+
+async function countPluginLspServersAsync(installPath: string, manifestLspServers: unknown): Promise<number> {
+  const serverNames = new Set<string>()
+
+  const inspectMap = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    const obj = raw as Record<string, unknown>
+    const map =
+      obj.lspServers && typeof obj.lspServers === 'object' && !Array.isArray(obj.lspServers)
+        ? (obj.lspServers as Record<string, unknown>)
+        : obj
+    for (const [name, cfg] of Object.entries(map)) {
+      if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+        serverNames.add(name)
+      }
+    }
+  }
+
+  const inspectFile = async (relPath: string) => {
+    const safeFile = await resolveContainedPluginFileAsync(installPath, relPath)
+    if (!safeFile) return
+    try {
+      const parsed = JSON.parse(await fsPromises.readFile(safeFile, 'utf8')) as unknown
+      inspectMap(parsed)
+    } catch {
+      // Ignore malformed LSP files during discovery
+    }
+  }
+
+  await inspectFile('.lsp.json')
+
+  const specs = Array.isArray(manifestLspServers)
+    ? manifestLspServers
+    : manifestLspServers !== undefined
+      ? [manifestLspServers]
+      : []
+  for (const spec of specs) {
+    if (typeof spec === 'string') {
+      await inspectFile(spec)
+    } else if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+      inspectMap(spec)
+    }
+  }
+
+  return serverNames.size
 }
 
 function collectContainedMarkdownFilesSync(
@@ -1010,6 +1436,210 @@ function discoverThirdPartyPluginConnectors(
   return results
 }
 
+async function discoverThirdPartyPluginConnectorsAsync(
+  existingPluginIds: ReadonlySet<string>,
+  connectedUrls: ReadonlyMap<string, ConnectorDto>,
+  optionStore: ConnectorOptionStore,
+  userEnabledPluginsSnapshot?: Record<string, unknown> | null,
+): Promise<ConnectorDto[]> {
+  let installedV2
+  try {
+    installedV2 = loadInstalledPluginsV2()
+  } catch {
+    return []
+  }
+  let enabledPlugins: Record<string, unknown>
+  if (userEnabledPluginsSnapshot !== undefined && userEnabledPluginsSnapshot !== null) {
+    enabledPlugins = userEnabledPluginsSnapshot
+  } else {
+    try {
+      resetSettingsCache()
+      enabledPlugins = (getSettingsForSource('userSettings')?.enabledPlugins as Record<string, unknown> | undefined) ?? {}
+    } catch {
+      enabledPlugins = {}
+    }
+  }
+  const results: ConnectorDto[] = []
+
+  for (const [pluginId, entries] of Object.entries(installedV2.plugins)) {
+    try {
+      if (!entries?.length) continue
+      if (existingPluginIds.has(pluginId)) continue
+      const atIndex = pluginId.lastIndexOf('@')
+      const pluginName = atIndex > 0 ? pluginId.slice(0, atIndex) : pluginId
+      const marketplace = atIndex > 0 ? pluginId.slice(atIndex + 1) : ''
+      if (managedConnectorMarketplace(marketplace)) continue
+
+      let entry = entries[0]!
+      for (const item of entries) {
+        if (item?.installPath && await pathExistsAsync(item.installPath)) {
+          entry = item
+          break
+        }
+      }
+      const installPath = entry?.installPath
+      if (!installPath || !(await pathExistsAsync(installPath))) continue
+
+      let manifest: Record<string, unknown> = {}
+      try {
+        const resolved = await resolvePluginManifestPathAsync(installPath)
+        if (resolved) {
+          const raw = JSON.parse(await fsPromises.readFile(resolved.manifestPath, 'utf8')) as Record<string, unknown>
+          const normalized = normalizePortablePluginManifest(raw, {
+            fallbackName: pluginName,
+            format: resolved.format,
+          })
+          if (normalized && typeof normalized === 'object' && !Array.isArray(normalized)) {
+            manifest = normalized as Record<string, unknown>
+          }
+        }
+      } catch {
+        manifest = {}
+      }
+
+      const displayName = typeof manifest.name === 'string' && manifest.name.trim() ? manifest.name.trim() : pluginName
+      const [mcpInfo, skills, commands, agents, hooks, lspServers] = await Promise.all([
+        readPluginMcpEndpointsAsync(installPath, manifest.mcpServers, displayName),
+        readPluginSkillsAsync(installPath, manifest.skills),
+        countPluginCommandsAsync(installPath, manifest.commands),
+        countPluginAgentsAsync(installPath, manifest.agents),
+        countPluginHooksAsync(installPath, manifest.hooks),
+        countPluginLspServersAsync(installPath, manifest.lspServers),
+      ])
+      const pluginComponents: ConnectorPluginComponents = {
+        skills: skills.length,
+        commands,
+        agents,
+        hooks,
+        mcpServers: mcpInfo.serverCount,
+        lspServers,
+      }
+
+      const pluginScope: 'user' | 'project' | 'local' =
+        entry.scope === 'project' || entry.scope === 'local' ? entry.scope : 'user'
+      const pluginProjectPath =
+        typeof entry.projectPath === 'string' && entry.projectPath.trim()
+          ? entry.projectPath.trim()
+          : undefined
+      const enabled = resolveInstalledPluginEnabled(
+        pluginId,
+        pluginScope,
+        pluginProjectPath,
+        enabledPlugins,
+      )
+      const schema = normalizePluginUserConfigSchema(manifest.userConfig)
+      const userConfigFields = schemaToUserConfigFields(schema)
+      let summary: {
+        configuredFields: Record<string, string | number | boolean>
+        configuredSecretKeys: string[]
+      } = { configuredFields: {}, configuredSecretKeys: [] }
+      try {
+        summary = optionStore.getSummary(pluginId, schema)
+      } catch {
+        // Keep plugin discoverable even if option storage is unreadable
+      }
+      const configuredSecretSet = new Set(summary.configuredSecretKeys)
+      const hasMissingRequiredConfig = userConfigFields.some((field) => {
+        if (field.required !== true) return false
+        if (field.default !== undefined) return false
+        if (configuredSecretSet.has(field.key)) return false
+        const value = summary.configuredFields[field.key]
+        if (typeof value === 'string') return value.trim().length === 0
+        return value === undefined
+      })
+
+      let linkedConnector: ConnectorDto | undefined
+      for (const url of mcpInfo.remoteUrls) {
+        const matched = connectedUrls.get(url)
+        if (matched) {
+          linkedConnector = matched
+          break
+        }
+      }
+
+      const version =
+        (typeof entry.version === 'string' && entry.version) ||
+        (typeof manifest.version === 'string' && manifest.version) ||
+        '1.0.0'
+      const description = typeof manifest.description === 'string' ? manifest.description : ''
+      const homepage =
+        safeHttpsHomepage(manifest.homepage) ?? 'https://github.com/tripodxu/cloudspire'
+
+      const hasMissingEnvVars = mcpInfo.servers.some((srv) => (srv.missingEnvVars?.length ?? 0) > 0)
+
+      let connection: ConnectorDto['connection']
+      let status: ConnectorDto['status']
+      let runtime: ConnectorDto['runtime']
+      if (!enabled) {
+        connection = 'disconnected'
+        status = 'disabled'
+        runtime = 'missing'
+      } else if (hasMissingRequiredConfig || hasMissingEnvVars) {
+        connection = 'needs-auth'
+        status = 'needs-auth'
+        runtime = 'missing'
+      } else if (linkedConnector) {
+        connection = 'connected'
+        status = 'ready'
+        runtime = 'ready'
+      } else {
+        connection = 'connected'
+        status = 'configured'
+        runtime = 'ready'
+      }
+
+      results.push({
+        id: pluginId,
+        displayName,
+        description,
+        category: 'development',
+        collection: mcpInfo.hasMcp ? 'services' : 'tools',
+        transport: mcpInfo.hasMcp ? 'mcp' : 'skills',
+        pluginId,
+        packageName: pluginName,
+        version,
+        homepage,
+        credentialMode: 'isolated',
+        platforms: [`${process.platform}-${process.arch}`],
+        supported: true,
+        installed: true,
+        installedVersion: version,
+        updateAvailable: false,
+        enabled,
+        connection,
+        runtime,
+        status,
+        ...(linkedConnector
+          ? {
+              accountLabel:
+                linkedConnector.accountLabel ??
+                `Linked via ${linkedConnector.displayName ?? linkedConnector.id}`,
+            }
+          : {}),
+        source: 'plugin',
+        ...(mcpInfo.transport ? { mcpTransport: mcpInfo.transport } : {}),
+        editable: false,
+        removable: false,
+        ...(userConfigFields.length > 0 ? { userConfigFields } : {}),
+        ...(Object.keys(summary.configuredFields).length > 0 ? { configuredFields: summary.configuredFields } : {}),
+        ...(summary.configuredSecretKeys.length > 0 ? { configuredSecretKeys: summary.configuredSecretKeys } : {}),
+        ...(skills.length > 0 ? { skills } : {}),
+        ...(mcpInfo.remoteUrls[0] ? { endpoint: mcpInfo.remoteUrls[0] } : {}),
+        pluginScope,
+        ...(pluginProjectPath ? { pluginProjectPath } : {}),
+        ...(marketplace ? { pluginMarketplace: marketplace } : {}),
+        pluginComponents,
+        ...(mcpInfo.servers.length > 0 ? { pluginMcpServers: mcpInfo.servers } : {}),
+      })
+    } catch {
+      // Never let a single malformed third-party plugin crash connector discovery
+      continue
+    }
+  }
+
+  return results
+}
+
 function applyDisabledToolsOverlay(
   tools: ConnectorToolInfo[] | undefined,
   disabledTools: readonly string[] | undefined,
@@ -1340,6 +1970,40 @@ export class ConnectorService {
     )
   }
 
+  private async listPluginDtosAsync(
+    known: ConnectorDto[],
+    enabledPluginsSnapshot?: Record<string, unknown> | null,
+  ): Promise<ConnectorDto[]> {
+    const connectedUrls = new Map<string, ConnectorDto>()
+    const existingPluginIds = new Set<string>()
+    for (const item of known) {
+      existingPluginIds.add(item.pluginId)
+      if (item.connection === 'connected') {
+        const endpointUrls = [
+          ...(item.endpoint ? [item.endpoint] : []),
+          ...Object.values(item.authEndpoints ?? {}),
+        ]
+        const candidates = endpointUrls.length > 0 ? endpointUrls : [item.homepage]
+        for (const candidate of candidates) {
+          const normalized = normalizeEndpointUrl(candidate)
+          if (normalized && !connectedUrls.has(normalized)) {
+            connectedUrls.set(normalized, item)
+          }
+        }
+      }
+    }
+    if (this.deps.listExternalPlugins) {
+      return this.deps.listExternalPlugins(connectedUrls).filter((item) => !existingPluginIds.has(item.pluginId))
+    }
+    if (!this.deps.includeInstalledPlugins) return []
+    return discoverThirdPartyPluginConnectorsAsync(
+      existingPluginIds,
+      connectedUrls,
+      this.optionStore,
+      enabledPluginsSnapshot,
+    )
+  }
+
   get(id: string): ConnectorDto {
     const enabledPluginsSnapshot = this.readUserEnabledPlugins(true)
     const builtin = this.deps.definitions.find((item) => item.id === id)
@@ -1357,12 +2021,38 @@ export class ConnectorService {
     throw ConnectorServiceError.notFound('Unknown connector')
   }
 
+  async getAsync(id: string): Promise<ConnectorDto> {
+    const enabledPluginsSnapshot = this.readUserEnabledPlugins(true)
+    const builtin = this.deps.definitions.find((item) => item.id === id)
+    if (builtin) return this.buildBuiltinDto(builtin, enabledPluginsSnapshot)
+    const custom = this.getCustomRecord(id)
+    if (custom) return this.buildCustomDto(custom, enabledPluginsSnapshot)
+    const known = [
+      ...this.deps.definitions.map((def) => this.buildBuiltinDto(def, enabledPluginsSnapshot)),
+      ...listCustomConnectors(this.deps.root).map((rec) => this.buildCustomDto(rec, enabledPluginsSnapshot)),
+    ]
+    const external = (await this.listPluginDtosAsync(known, enabledPluginsSnapshot)).find(
+      (item) => item.id === id || item.pluginId === id,
+    )
+    if (external) return external
+    throw ConnectorServiceError.notFound('Unknown connector')
+  }
+
   list(): ConnectorDto[] {
     const enabledPluginsSnapshot = this.readUserEnabledPlugins(true)
     const builtins = this.deps.definitions.map((def) => this.buildBuiltinDto(def, enabledPluginsSnapshot))
     const customs = listCustomConnectors(this.deps.root).map((rec) => this.buildCustomDto(rec, enabledPluginsSnapshot))
     const known = [...builtins, ...customs]
     const plugins = this.listPluginDtos(known, enabledPluginsSnapshot)
+    return [...known, ...plugins]
+  }
+
+  async listAsync(): Promise<ConnectorDto[]> {
+    const enabledPluginsSnapshot = this.readUserEnabledPlugins(true)
+    const builtins = this.deps.definitions.map((def) => this.buildBuiltinDto(def, enabledPluginsSnapshot))
+    const customs = listCustomConnectors(this.deps.root).map((rec) => this.buildCustomDto(rec, enabledPluginsSnapshot))
+    const known = [...builtins, ...customs]
+    const plugins = await this.listPluginDtosAsync(known, enabledPluginsSnapshot)
     return [...known, ...plugins]
   }
 
@@ -1518,7 +2208,7 @@ export class ConnectorService {
       // Best-effort cleanup
     }
     try {
-      rmSync(join(this.deps.root, 'custom', id), { recursive: true, force: true })
+      await fsPromises.rm(join(this.deps.root, 'custom', id), { recursive: true, force: true })
     } catch {
       // Best-effort cleanup of materialized bridge files even if never prepared
     }
@@ -1570,7 +2260,7 @@ export class ConnectorService {
       ...(updatedTools ? { tools: updatedTools } : {}),
     })
     await this.deps.bridge.reloadConnectorSessions(sessionId).catch(() => {})
-    return this.get(id)
+    return await this.getAsync(id)
   }
 
   importPreview(
@@ -1679,7 +2369,7 @@ export class ConnectorService {
             this.optionStore.saveCustomConfiguration(record, entry.secrets)
           }
         }
-        created.push(this.get(dto.id))
+        created.push(await this.getAsync(dto.id))
       } catch (error) {
         errors.push(
           `Failed to import "${entry.input.displayName}": ${error instanceof Error ? error.message : String(error)}`,

@@ -652,6 +652,7 @@ describe('local index reconciliation watcher', () => {
       // Non-transcript artifacts inside a project directory must not trigger full sweeps.
       listeners.get(projectDir)?.('change', join('session-1', 'subagents', 'agent-a.meta.json'))
       listeners.get(projectDir)?.('rename', join('session-1', 'subagents', 'agent-a.meta.json'))
+      listeners.get(projectDir)?.('rename', join('session-1', 'subagents', 'agent-a.jsonl'))
       listeners.get(projectDir)?.('rename', join('session-1', 'tool-results', 'call_1.txt'))
       listeners.get(projectDir)?.('rename', join('memory', 'MEMORY.md'))
       listeners.get(projectDir)?.('rename', 'sessions-index.json')

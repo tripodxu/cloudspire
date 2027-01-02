@@ -1,66 +1,283 @@
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
-import addDir from './commands/add-dir/index.js'
-import autofixPr from './commands/autofix-pr/index.js'
-import backfillSessions from './commands/backfill-sessions/index.js'
-import btw from './commands/btw/index.js'
-import goodClaude from './commands/good-claude/index.js'
-import issue from './commands/issue/index.js'
-import feedback from './commands/feedback/index.js'
-import goal from './commands/goal/index.js'
+import { feature } from 'bun:bundle'
+import advisor from './commands/advisor.js'
+import agent from './commands/agent.js'
+import { builtInCommandNames as getStaticBuiltInCommandNames } from './commands/builtInCommandNames.js'
 import clear from './commands/clear/index.js'
-import color from './commands/color/index.js'
-import commit from './commands/commit.js'
-import copy from './commands/copy/index.js'
-import desktop from './commands/desktop/index.js'
-import commitPushPr from './commands/commit-push-pr.js'
 import compact from './commands/compact/index.js'
-import config from './commands/config/index.js'
 import { context, contextNonInteractive } from './commands/context/index.js'
 import cost from './commands/cost/index.js'
-import diff from './commands/diff/index.js'
-import ctx_viz from './commands/ctx_viz/index.js'
-import doctor from './commands/doctor/index.js'
-import memory from './commands/memory/index.js'
-import help from './commands/help/index.js'
-import ide from './commands/ide/index.js'
+import {
+  extraUsage,
+  extraUsageNonInteractive,
+} from './commands/extra-usage/index.js'
+import fast, { fastNonInteractive } from './commands/fast/index.js'
+import files from './commands/files/index.js'
+import goal from './commands/goal/index.js'
+import heapDump from './commands/heapdump/index.js'
 import init from './commands/init.js'
-import initVerifiers from './commands/init-verifiers.js'
-import keybindings from './commands/keybindings/index.js'
-import login from './commands/login/index.js'
-import logout from './commands/logout/index.js'
-import installGitHubApp from './commands/install-github-app/index.js'
-import installSlackApp from './commands/install-slack-app/index.js'
-import breakCache from './commands/break-cache/index.js'
-import mcp from './commands/mcp/index.js'
-import mobile from './commands/mobile/index.js'
-import onboarding from './commands/onboarding/index.js'
 import pr_comments from './commands/pr_comments/index.js'
 import releaseNotes from './commands/release-notes/index.js'
-import rename from './commands/rename/index.js'
-import resume from './commands/resume/index.js'
 import review, { ultrareview } from './commands/review.js'
-import session from './commands/session/index.js'
-import share from './commands/share/index.js'
-import skills from './commands/skills/index.js'
-import status from './commands/status/index.js'
-import tasks from './commands/tasks/index.js'
+import securityReview from './commands/security-review.js'
 import team from './commands/team.js'
-import teleport from './commands/teleport/index.js'
+
+// Dead code elimination: TUI-only interactive commands are omitted from the
+// headless desktop sidecar build (CLOUDSPIRE_HEADLESS_SIDECAR) so Ink/React
+// command panels (Config, ManagePlugins, LogSelector, Doctor, Stats, etc.)
+// tree-shake cleanly out of claude-sidecar while the interactive CLI stays
+// 100% untouched.
 /* eslint-disable @typescript-eslint/no-require-imports */
+const addDir = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/add-dir/index.js') as typeof import('./commands/add-dir/index.js')).default
+  : null
+const agents = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/agents/index.js') as typeof import('./commands/agents/index.js')).default
+  : null
+const branch = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/branch/index.js') as typeof import('./commands/branch/index.js')).default
+  : null
+const btw = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/btw/index.js') as typeof import('./commands/btw/index.js')).default
+  : null
+const chrome = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/chrome/index.js') as typeof import('./commands/chrome/index.js')).default
+  : null
+const color = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/color/index.js') as typeof import('./commands/color/index.js')).default
+  : null
+const config = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/config/index.js') as typeof import('./commands/config/index.js')).default
+  : null
+const copy = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/copy/index.js') as typeof import('./commands/copy/index.js')).default
+  : null
+const desktop = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/desktop/index.js') as typeof import('./commands/desktop/index.js')).default
+  : null
+const diff = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/diff/index.js') as typeof import('./commands/diff/index.js')).default
+  : null
+const doctor = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/doctor/index.js') as typeof import('./commands/doctor/index.js')).default
+  : null
+const effort = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/effort/index.js') as typeof import('./commands/effort/index.js')).default
+  : null
+const exit = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/exit/index.js') as typeof import('./commands/exit/index.js')).default
+  : null
+const exportCommand = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/export/index.js') as typeof import('./commands/export/index.js')).default
+  : null
+const feedback = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/feedback/index.js') as typeof import('./commands/feedback/index.js')).default
+  : null
+const help = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/help/index.js') as typeof import('./commands/help/index.js')).default
+  : null
+const hooks = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/hooks/index.js') as typeof import('./commands/hooks/index.js')).default
+  : null
+const ide = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/ide/index.js') as typeof import('./commands/ide/index.js')).default
+  : null
+const installGitHubApp = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/install-github-app/index.js') as typeof import('./commands/install-github-app/index.js')).default
+  : null
+const installSlackApp = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/install-slack-app/index.js') as typeof import('./commands/install-slack-app/index.js')).default
+  : null
+const keybindings = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/keybindings/index.js') as typeof import('./commands/keybindings/index.js')).default
+  : null
+const login = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/login/index.js') as typeof import('./commands/login/index.js')).default
+  : null
+const logout = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/logout/index.js') as typeof import('./commands/logout/index.js')).default
+  : null
+const mcp = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/mcp/index.js') as typeof import('./commands/mcp/index.js')).default
+  : null
+const memory = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/memory/index.js') as typeof import('./commands/memory/index.js')).default
+  : null
+const mobile = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/mobile/index.js') as typeof import('./commands/mobile/index.js')).default
+  : null
+const model = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/model/index.js') as typeof import('./commands/model/index.js')).default
+  : null
+const outputStyle = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/output-style/index.js') as typeof import('./commands/output-style/index.js')).default
+  : null
+const passes = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/passes/index.js') as typeof import('./commands/passes/index.js')).default
+  : null
+const permissions = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/permissions/index.js') as typeof import('./commands/permissions/index.js')).default
+  : null
+const plan = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/plan/index.js') as typeof import('./commands/plan/index.js')).default
+  : null
+const plugin = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/plugin/index.js') as typeof import('./commands/plugin/index.js')).default
+  : null
+const privacySettings = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/privacy-settings/index.js') as typeof import('./commands/privacy-settings/index.js')).default
+  : null
+const rateLimitOptions = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/rate-limit-options/index.js') as typeof import('./commands/rate-limit-options/index.js')).default
+  : null
+const reloadPlugins = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/reload-plugins/index.js') as typeof import('./commands/reload-plugins/index.js')).default
+  : null
+const remoteEnv = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/remote-env/index.js') as typeof import('./commands/remote-env/index.js')).default
+  : null
+const rename = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/rename/index.js') as typeof import('./commands/rename/index.js')).default
+  : null
+const resume = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/resume/index.js') as typeof import('./commands/resume/index.js')).default
+  : null
+const rewind = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/rewind/index.js') as typeof import('./commands/rewind/index.js')).default
+  : null
+const sandboxToggle = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/sandbox-toggle/index.js') as typeof import('./commands/sandbox-toggle/index.js')).default
+  : null
+const session = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/session/index.js') as typeof import('./commands/session/index.js')).default
+  : null
+const skills = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/skills/index.js') as typeof import('./commands/skills/index.js')).default
+  : null
+const stats = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/stats/index.js') as typeof import('./commands/stats/index.js')).default
+  : null
+const status = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/status/index.js') as typeof import('./commands/status/index.js')).default
+  : null
+const statusline = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/statusline.js') as typeof import('./commands/statusline.js')).default
+  : null
+const stickers = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/stickers/index.js') as typeof import('./commands/stickers/index.js')).default
+  : null
+const tag = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/tag/index.js') as typeof import('./commands/tag/index.js')).default
+  : null
+const tasks = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/tasks/index.js') as typeof import('./commands/tasks/index.js')).default
+  : null
+const terminalSetup = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/terminalSetup/index.js') as typeof import('./commands/terminalSetup/index.js')).default
+  : null
+const theme = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/theme/index.js') as typeof import('./commands/theme/index.js')).default
+  : null
+const thinkback = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/thinkback/index.js') as typeof import('./commands/thinkback/index.js')).default
+  : null
+const thinkbackPlay = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/thinkback-play/index.js') as typeof import('./commands/thinkback-play/index.js')).default
+  : null
+const upgrade = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/upgrade/index.js') as typeof import('./commands/upgrade/index.js')).default
+  : null
+const usage = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/usage/index.js') as typeof import('./commands/usage/index.js')).default
+  : null
+const vim = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/vim/index.js') as typeof import('./commands/vim/index.js')).default
+  : null
+const workflowsCmd = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/workflows/index.js') as typeof import('./commands/workflows/index.js')).default
+  : null
+const buddy = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/buddy/index.js') as typeof import('./commands/buddy/index.js')).default
+  : null
+
+// Internal-only commands (also eliminated from headless desktop sidecar)
+const antTrace = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/ant-trace/index.js') as typeof import('./commands/ant-trace/index.js')).default
+  : null
+const autofixPr = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/autofix-pr/index.js') as typeof import('./commands/autofix-pr/index.js')).default
+  : null
+const backfillSessions = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/backfill-sessions/index.js') as typeof import('./commands/backfill-sessions/index.js')).default
+  : null
+const breakCache = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/break-cache/index.js') as typeof import('./commands/break-cache/index.js')).default
+  : null
+const bridgeKick = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/bridge-kick.js') as typeof import('./commands/bridge-kick.js')).default
+  : null
+const bughunter = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/bughunter/index.js') as typeof import('./commands/bughunter/index.js')).default
+  : null
+const commit = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/commit.js') as typeof import('./commands/commit.js')).default
+  : null
+const commitPushPr = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/commit-push-pr.js') as typeof import('./commands/commit-push-pr.js')).default
+  : null
+const ctx_viz = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/ctx_viz/index.js') as typeof import('./commands/ctx_viz/index.js')).default
+  : null
+const debugToolCall = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/debug-tool-call/index.js') as typeof import('./commands/debug-tool-call/index.js')).default
+  : null
+const env = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/env/index.js') as typeof import('./commands/env/index.js')).default
+  : null
+const goodClaude = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/good-claude/index.js') as typeof import('./commands/good-claude/index.js')).default
+  : null
+const initVerifiers = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/init-verifiers.js') as typeof import('./commands/init-verifiers.js')).default
+  : null
+const issue = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/issue/index.js') as typeof import('./commands/issue/index.js')).default
+  : null
+const mockLimits = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/mock-limits/index.js') as typeof import('./commands/mock-limits/index.js')).default
+  : null
+const oauthRefresh = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/oauth-refresh/index.js') as typeof import('./commands/oauth-refresh/index.js')).default
+  : null
+const onboarding = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/onboarding/index.js') as typeof import('./commands/onboarding/index.js')).default
+  : null
+const perfIssue = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/perf-issue/index.js') as typeof import('./commands/perf-issue/index.js')).default
+  : null
+const resetLimitsMod = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/reset-limits/index.js') as typeof import('./commands/reset-limits/index.js'))
+  : null
+const resetLimits = resetLimitsMod?.resetLimits ?? null
+const resetLimitsNonInteractive = resetLimitsMod?.resetLimitsNonInteractive ?? null
+const share = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/share/index.js') as typeof import('./commands/share/index.js')).default
+  : null
+const summary = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/summary/index.js') as typeof import('./commands/summary/index.js')).default
+  : null
+const teleport = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/teleport/index.js') as typeof import('./commands/teleport/index.js')).default
+  : null
+const version = !feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+  ? (require('./commands/version.js') as typeof import('./commands/version.js')).default
+  : null
 const agentsPlatform =
-  process.env.USER_TYPE === 'ant'
+  !feature('CLOUDSPIRE_HEADLESS_SIDECAR') && process.env.USER_TYPE === 'ant'
     ? require('./commands/agents-platform/index.js').default
     : null
-/* eslint-enable @typescript-eslint/no-require-imports */
-import securityReview from './commands/security-review.js'
-import bughunter from './commands/bughunter/index.js'
-import terminalSetup from './commands/terminalSetup/index.js'
-import usage from './commands/usage/index.js'
-import theme from './commands/theme/index.js'
-import vim from './commands/vim/index.js'
-import { feature } from 'bun:bundle'
-// Dead code elimination: conditional imports
-/* eslint-disable @typescript-eslint/no-require-imports */
+
+// Dead code elimination: conditional feature imports
 const proactive =
   feature('PROACTIVE') || feature('KAIROS')
     ? require('./commands/proactive.js').default
@@ -85,9 +302,6 @@ const voiceCommand = feature('VOICE_MODE')
 const forceSnip = feature('HISTORY_SNIP')
   ? require('./commands/force-snip.js').default
   : null
-const workflowsCmd = (
-  require('./commands/workflows/index.js') as typeof import('./commands/workflows/index.js')
-).default
 const webCmd = feature('CCR_REMOTE_SETUP')
   ? (
       require('./commands/remote-setup/index.js') as typeof import('./commands/remote-setup/index.js')
@@ -115,40 +329,7 @@ const forkCmd = feature('FORK_SUBAGENT')
       require('./commands/fork/index.js') as typeof import('./commands/fork/index.js')
     ).default
   : null
-const buddy = (
-  require('./commands/buddy/index.js') as typeof import('./commands/buddy/index.js')
-).default
 /* eslint-enable @typescript-eslint/no-require-imports */
-import thinkback from './commands/thinkback/index.js'
-import thinkbackPlay from './commands/thinkback-play/index.js'
-import permissions from './commands/permissions/index.js'
-import plan from './commands/plan/index.js'
-import fast, { fastNonInteractive } from './commands/fast/index.js'
-import passes from './commands/passes/index.js'
-import privacySettings from './commands/privacy-settings/index.js'
-import hooks from './commands/hooks/index.js'
-import files from './commands/files/index.js'
-import branch from './commands/branch/index.js'
-import agent from './commands/agent.js'
-import agents from './commands/agents/index.js'
-import plugin from './commands/plugin/index.js'
-import reloadPlugins from './commands/reload-plugins/index.js'
-import rewind from './commands/rewind/index.js'
-import heapDump from './commands/heapdump/index.js'
-import mockLimits from './commands/mock-limits/index.js'
-import bridgeKick from './commands/bridge-kick.js'
-import version from './commands/version.js'
-import summary from './commands/summary/index.js'
-import {
-  resetLimits,
-  resetLimitsNonInteractive,
-} from './commands/reset-limits/index.js'
-import antTrace from './commands/ant-trace/index.js'
-import perfIssue from './commands/perf-issue/index.js'
-import sandboxToggle from './commands/sandbox-toggle/index.js'
-import chrome from './commands/chrome/index.js'
-import stickers from './commands/stickers/index.js'
-import advisor from './commands/advisor.js'
 import { logError } from './utils/log.js'
 import { toError } from './utils/errors.js'
 import { logForDebugging } from './utils/debug.js'
@@ -169,22 +350,6 @@ import {
 import memoize from 'lodash-es/memoize.js'
 import { isUsing3PServices, isClaudeAISubscriber } from './utils/auth.js'
 import { isFirstPartyAnthropicBaseUrl } from './utils/model/providers.js'
-import env from './commands/env/index.js'
-import exit from './commands/exit/index.js'
-import exportCommand from './commands/export/index.js'
-import model from './commands/model/index.js'
-import tag from './commands/tag/index.js'
-import outputStyle from './commands/output-style/index.js'
-import remoteEnv from './commands/remote-env/index.js'
-import upgrade from './commands/upgrade/index.js'
-import {
-  extraUsage,
-  extraUsageNonInteractive,
-} from './commands/extra-usage/index.js'
-import rateLimitOptions from './commands/rate-limit-options/index.js'
-import statusline from './commands/statusline.js'
-import effort from './commands/effort/index.js'
-import stats from './commands/stats/index.js'
 // insights.ts is 113KB (3200 lines, includes diffLines/html rendering). Lazy
 // shim defers the heavy module until /insights is actually invoked.
 const usageReport: Command = {
@@ -200,8 +365,6 @@ const usageReport: Command = {
     return real.getPromptForCommand(args, context)
   },
 }
-import oauthRefresh from './commands/oauth-refresh/index.js'
-import debugToolCall from './commands/debug-tool-call/index.js'
 import { getSettingSourceName } from './utils/settings/constants.js'
 import {
   type Command,
@@ -255,104 +418,108 @@ export const INTERNAL_ONLY_COMMANDS = [
 
 // Declared as a function so that we don't run this until getCommands is called,
 // since underlying functions read from config, which can't be read at module initialization time
-const COMMANDS = memoize((): Command[] => [
-  addDir,
-  advisor,
-  agent,
-  agents,
-  branch,
-  btw,
-  chrome,
-  clear,
-  color,
-  compact,
-  config,
-  copy,
-  desktop,
-  context,
-  contextNonInteractive,
-  cost,
-  diff,
-  doctor,
-  effort,
-  exit,
-  fast,
-  fastNonInteractive,
-  files,
-  heapDump,
-  help,
-  ide,
-  init,
-  keybindings,
-  installGitHubApp,
-  installSlackApp,
-  mcp,
-  memory,
-  mobile,
-  model,
-  outputStyle,
-  remoteEnv,
-  plugin,
-  pr_comments,
-  releaseNotes,
-  reloadPlugins,
-  rename,
-  resume,
-  session,
-  skills,
-  stats,
-  status,
-  statusline,
-  stickers,
-  tag,
-  team,
-  theme,
-  feedback,
-  goal,
-  review,
-  ultrareview,
-  rewind,
-  securityReview,
-  terminalSetup,
-  upgrade,
-  extraUsage,
-  extraUsageNonInteractive,
-  rateLimitOptions,
-  usage,
-  usageReport,
-  vim,
-  ...(webCmd ? [webCmd] : []),
-  ...(forkCmd ? [forkCmd] : []),
-  buddy,
-  ...(proactive ? [proactive] : []),
-  ...(briefCommand ? [briefCommand] : []),
-  ...(assistantCommand ? [assistantCommand] : []),
-  ...(bridge ? [bridge] : []),
-  ...(remoteControlServerCommand ? [remoteControlServerCommand] : []),
-  ...(voiceCommand ? [voiceCommand] : []),
-  thinkback,
-  thinkbackPlay,
-  permissions,
-  plan,
-  privacySettings,
-  hooks,
-  exportCommand,
-  sandboxToggle,
-  ...(!isUsing3PServices() ? [logout, login()] : []),
-  passes,
-  ...(peersCmd ? [peersCmd] : []),
-  tasks,
-  ...(workflowsCmd ? [workflowsCmd] : []),
-  ...(torch ? [torch] : []),
-  ...(process.env.USER_TYPE === 'ant' && !process.env.IS_DEMO
-    ? INTERNAL_ONLY_COMMANDS
-    : []),
-])
-
-export const builtInCommandNames = memoize(
-  (): Set<string> =>
-    new Set(COMMANDS().flatMap(_ => [_.name, ...(_.aliases ?? [])])),
+const COMMANDS = memoize((): Command[] =>
+  [
+    addDir,
+    advisor,
+    agent,
+    agents,
+    branch,
+    btw,
+    chrome,
+    clear,
+    color,
+    compact,
+    config,
+    copy,
+    desktop,
+    ...(!feature('CLOUDSPIRE_HEADLESS_SIDECAR') ? [context] : []),
+    contextNonInteractive,
+    cost,
+    diff,
+    doctor,
+    effort,
+    exit,
+    ...(!feature('CLOUDSPIRE_HEADLESS_SIDECAR') ? [fast] : []),
+    fastNonInteractive,
+    files,
+    heapDump,
+    help,
+    ide,
+    init,
+    keybindings,
+    installGitHubApp,
+    installSlackApp,
+    mcp,
+    memory,
+    mobile,
+    model,
+    outputStyle,
+    remoteEnv,
+    plugin,
+    pr_comments,
+    releaseNotes,
+    reloadPlugins,
+    rename,
+    resume,
+    session,
+    skills,
+    stats,
+    status,
+    statusline,
+    stickers,
+    tag,
+    team,
+    theme,
+    feedback,
+    goal,
+    review,
+    ...(!feature('CLOUDSPIRE_HEADLESS_SIDECAR') ? [ultrareview] : []),
+    rewind,
+    securityReview,
+    terminalSetup,
+    upgrade,
+    ...(!feature('CLOUDSPIRE_HEADLESS_SIDECAR') ? [extraUsage] : []),
+    extraUsageNonInteractive,
+    rateLimitOptions,
+    usage,
+    usageReport,
+    vim,
+    ...(webCmd ? [webCmd] : []),
+    ...(forkCmd ? [forkCmd] : []),
+    ...(buddy ? [buddy] : []),
+    ...(proactive ? [proactive] : []),
+    ...(briefCommand ? [briefCommand] : []),
+    ...(assistantCommand ? [assistantCommand] : []),
+    ...(bridge ? [bridge] : []),
+    ...(remoteControlServerCommand ? [remoteControlServerCommand] : []),
+    ...(voiceCommand ? [voiceCommand] : []),
+    thinkback,
+    thinkbackPlay,
+    permissions,
+    plan,
+    privacySettings,
+    hooks,
+    exportCommand,
+    sandboxToggle,
+    ...(!isUsing3PServices() && logout && login ? [logout, login()] : []),
+    passes,
+    ...(peersCmd ? [peersCmd] : []),
+    tasks,
+    ...(workflowsCmd ? [workflowsCmd] : []),
+    ...(torch ? [torch] : []),
+    ...(process.env.USER_TYPE === 'ant' && !process.env.IS_DEMO
+      ? INTERNAL_ONLY_COMMANDS
+      : []),
+  ].filter((c): c is Command => c !== null),
 )
+
+export const builtInCommandNames = memoize((): Set<string> => {
+  if (feature('CLOUDSPIRE_HEADLESS_SIDECAR')) {
+    return getStaticBuiltInCommandNames()
+  }
+  return new Set(COMMANDS().flatMap(_ => [_.name, ...(_.aliases ?? [])]))
+})
 
 /**
  * The commands that live inside the binary — built-ins plus bundled skills —
@@ -653,25 +820,27 @@ export const getSlashCommandToolSkills = memoize(
  * 1. Pre-filtering commands in main.tsx before REPL renders (prevents race with CCR init)
  * 2. Preserving local-only commands in REPL's handleRemoteInit after CCR filters
  */
-export const REMOTE_SAFE_COMMANDS: Set<Command> = new Set([
-  session, // Shows QR code / URL for remote session
-  exit, // Exit the TUI
-  clear, // Clear screen
-  help, // Show help
-  theme, // Change terminal theme
-  color, // Change agent color
-  vim, // Toggle vim mode
-  cost, // Show session cost (local cost tracking)
-  usage, // Show usage info
-  copy, // Copy last message
-  btw, // Quick note
-  feedback, // Send feedback
-  plan, // Plan mode toggle
-  keybindings, // Keybinding management
-  statusline, // Status line toggle
-  stickers, // Stickers
-  mobile, // Mobile QR code
-])
+export const REMOTE_SAFE_COMMANDS: Set<Command> = new Set(
+  [
+    session, // Shows QR code / URL for remote session
+    exit, // Exit the TUI
+    clear, // Clear screen
+    help, // Show help
+    theme, // Change terminal theme
+    color, // Change agent color
+    vim, // Toggle vim mode
+    cost, // Show session cost (local cost tracking)
+    usage, // Show usage info
+    copy, // Copy last message
+    btw, // Quick note
+    feedback, // Send feedback
+    plan, // Plan mode toggle
+    keybindings, // Keybinding management
+    statusline, // Status line toggle
+    stickers, // Stickers
+    mobile, // Mobile QR code
+  ].filter((c): c is Command => c !== null),
+)
 
 /**
  * Builtin commands of type 'local' that ARE safe to execute when received

@@ -33,12 +33,24 @@ export class CircularBuffer<T> {
   }
 
   /**
+   * Remove and return the oldest item in the buffer, or undefined if empty.
+   */
+  shift(): T | undefined {
+    if (this.size === 0) return undefined
+    const oldestIndex = (this.head - this.size + this.capacity) % this.capacity
+    const item = this.buffer[oldestIndex]
+    this.buffer[oldestIndex] = undefined as unknown as T
+    this.size--
+    return item
+  }
+
+  /**
    * Get the most recent N items from the buffer.
    * Returns fewer items if the buffer contains less than N items.
    */
   getRecent(count: number): T[] {
     const result: T[] = []
-    const start = this.size < this.capacity ? 0 : this.head
+    const start = (this.head - this.size + this.capacity) % this.capacity
     const available = Math.min(count, this.size)
 
     for (let i = 0; i < available; i++) {
@@ -56,7 +68,7 @@ export class CircularBuffer<T> {
     if (this.size === 0) return []
 
     const result: T[] = []
-    const start = this.size < this.capacity ? 0 : this.head
+    const start = (this.head - this.size + this.capacity) % this.capacity
 
     for (let i = 0; i < this.size; i++) {
       const index = (start + i) % this.capacity
@@ -70,7 +82,7 @@ export class CircularBuffer<T> {
    * Clear all items from the buffer.
    */
   clear(): void {
-    this.buffer.length = 0
+    this.buffer = new Array(this.capacity)
     this.head = 0
     this.size = 0
   }

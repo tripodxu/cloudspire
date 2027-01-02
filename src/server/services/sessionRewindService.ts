@@ -832,11 +832,30 @@ function isKnownNonFileTool(toolName: string): boolean {
  * allowlist does not recognize stays unverified, so `bun test` or `npm install`
  * still downgrades coverage while `git status` no longer does.
  */
+const READ_ONLY_SHELL_CACHE_LIMIT = 512
+let cachedRecordedCommandIsReadOnly: ((command: string) => boolean) | null = null
+const readOnlyShellCommandCache = new Map<string, boolean>()
+
 async function isReadOnlyShellCall(input: unknown): Promise<boolean> {
   const command = (input as { command?: unknown } | null | undefined)?.command
   if (typeof command !== 'string') return false
-  const { recordedCommandIsReadOnly } = await import('../../tools/BashTool/readOnlyValidation.js')
-  return recordedCommandIsReadOnly(command)
+  const cached = readOnlyShellCommandCache.get(command)
+  if (cached !== undefined) {
+    readOnlyShellCommandCache.delete(command)
+    readOnlyShellCommandCache.set(command, cached)
+    return cached
+  }
+  if (!cachedRecordedCommandIsReadOnly) {
+    const { recordedCommandIsReadOnly } = await import('../../tools/BashTool/readOnlyValidation.js')
+    cachedRecordedCommandIsReadOnly = recordedCommandIsReadOnly
+  }
+  const result = cachedRecordedCommandIsReadOnly(command)
+  readOnlyShellCommandCache.set(command, result)
+  if (readOnlyShellCommandCache.size > READ_ONLY_SHELL_CACHE_LIMIT) {
+    const oldest = readOnlyShellCommandCache.keys().next().value
+    if (oldest !== undefined) readOnlyShellCommandCache.delete(oldest)
+  }
+  return result
 }
 
 function getToolUseIds(messages: MessageEntry[]): Set<string> {

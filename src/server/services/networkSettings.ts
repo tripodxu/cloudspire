@@ -1,3 +1,6 @@
+import { stat } from 'node:fs/promises'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { SettingsService } from './settingsService.js'
 import type { ProviderProxyConfig } from '../types/provider.js'
 import { getProxyFetchOptions, getProxyUrl, shouldBypassProxy } from '../../utils/proxy.js'
@@ -244,9 +247,70 @@ export function getNetworkProxyFetchOptions(
   })
 }
 
+type CachedNetworkSettingsEntry = {
+  filePath: string
+  mtimeNs: bigint
+  ctimeNs: bigint
+  ino: bigint
+  size: bigint
+  value: NetworkSettings
+}
+
+const NETWORK_SETTINGS_CACHE_SETTLE_MS = 50
+let cachedNetworkSettings: CachedNetworkSettingsEntry | null = null
+
+export function resetNetworkSettingsCacheForTests(): void {
+  cachedNetworkSettings = null
+}
+
+function resolveUserSettingsFilePath(): string {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')
+  return path.join(configDir, 'settings.json')
+}
+
 export async function loadNetworkSettings(): Promise<NetworkSettings> {
+  const filePath = resolveUserSettingsFilePath()
+  let mtimeNs = -1n
+  let ctimeNs = -1n
+  let ino = -1n
+  let size = -1n
+  let cacheable = false
+  try {
+    const info = await stat(filePath, { bigint: true })
+    if (info.isFile()) {
+      mtimeNs = info.mtimeNs
+      ctimeNs = info.ctimeNs
+      ino = info.ino
+      size = info.size
+      // Avoid caching freshly-mutated files within the coarse filesystem tick
+      // so rapid same-length in-place edits never observe a stale snapshot.
+      const mtimeMs = Number(info.mtimeNs / 1_000_000n)
+      cacheable = Date.now() - mtimeMs >= NETWORK_SETTINGS_CACHE_SETTLE_MS
+    }
+  } catch {
+    // Missing settings file is safe to cache by (-1n) sentinel; any later
+    // creation immediately produces a real stat tuple and invalidates.
+    cacheable = true
+  }
+
+  if (
+    cacheable &&
+    cachedNetworkSettings &&
+    cachedNetworkSettings.filePath === filePath &&
+    cachedNetworkSettings.mtimeNs === mtimeNs &&
+    cachedNetworkSettings.ctimeNs === ctimeNs &&
+    cachedNetworkSettings.ino === ino &&
+    cachedNetworkSettings.size === size
+  ) {
+    return cachedNetworkSettings.value
+  }
+
   const settings = await new SettingsService().getUserSettings()
-  return normalizeNetworkSettings(settings)
+  const normalized = normalizeNetworkSettings(settings)
+  cachedNetworkSettings = cacheable
+    ? { filePath, mtimeNs, ctimeNs, ino, size, value: normalized }
+    : null
+  return normalized
 }
 
 /**

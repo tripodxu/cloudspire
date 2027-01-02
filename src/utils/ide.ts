@@ -1,5 +1,6 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import axios from 'axios'
+import { feature } from 'bun:bundle'
 import { execa } from 'execa'
 import capitalize from 'lodash-es/capitalize.js'
 import memoize from 'lodash-es/memoize.js'
@@ -32,7 +33,11 @@ import { lt } from './semver.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const ideOnboardingDialog =
   (): typeof import('src/components/IdeOnboardingDialog.js') =>
-    require('src/components/IdeOnboardingDialog.js')
+    feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+      ? ({
+          hasIdeOnboardingDialogBeenShown: () => true,
+        } as typeof import('src/components/IdeOnboardingDialog.js'))
+      : require('src/components/IdeOnboardingDialog.js')
 
 import { createAbortController } from './abortController.js'
 import { logForDebugging } from './debug.js'

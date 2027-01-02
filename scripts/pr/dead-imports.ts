@@ -82,7 +82,14 @@ function endsExpressionBeforeSlash(blanked: readonly string[], slashIndex: numbe
   cursor -= 1
   while (cursor >= 0 && /\s/.test(blanked[cursor]!)) cursor -= 1
   if (cursor < 0) return false
-  return /[\w$)\]'"`]/.test(blanked[cursor]!)
+  if (!/[\w$)\]'"`]/.test(blanked[cursor]!)) return false
+  if (/[\w$]/.test(blanked[cursor]!)) {
+    let start = cursor
+    while (start > 0 && /[\w$]/.test(blanked[start - 1]!)) start -= 1
+    const token = blanked.slice(start, cursor + 1).join('')
+    if (REGEX_MAY_FOLLOW_KEYWORD.has(token)) return false
+  }
+  return true
 }
 
 /**

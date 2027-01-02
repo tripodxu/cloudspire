@@ -29,6 +29,7 @@ export type TraceIndexDatabase = {
   read<T>(operation: (database: TraceIndexReadOperation) => T): T
   write<T>(operation: (database: TraceIndexWriteOperation) => T): T
   transaction<T>(operation: (database: TraceIndexWriteOperation) => T): T
+  shrinkMemory(): void
   close(): void
 }
 
@@ -46,11 +47,15 @@ export function getTraceIndexDatabasePath(): string {
   return join(getCloudspireDir(), 'db', 'trace-index-v1.sqlite')
 }
 
+const MAX_CACHED_STATEMENTS = 128
+
 function configureConnection(database: Database): void {
   database.exec(`PRAGMA busy_timeout = ${LOCAL_INDEX_BUSY_TIMEOUT_MS}`)
   database.exec('PRAGMA journal_mode = WAL')
   database.exec('PRAGMA synchronous = NORMAL')
   database.exec('PRAGMA foreign_keys = ON')
+  database.exec('PRAGMA cache_size = -2048')
+  database.exec('PRAGMA temp_store = FILE')
   database.exec('PRAGMA wal_autocheckpoint = 1000')
   database.exec(`PRAGMA journal_size_limit = ${8 * 1024 * 1024}`)
 }
@@ -87,9 +92,20 @@ export function openTraceIndexDatabase(options?: {
   }
   const statement = (sql: string): OwnedStatement => {
     const cached = statements.get(sql)
-    if (cached) return cached
+    if (cached) {
+      statements.delete(sql)
+      statements.set(sql, cached)
+      return cached
+    }
     const created = database.query(sql) as unknown as OwnedStatement
     statements.set(sql, created)
+    while (statements.size > MAX_CACHED_STATEMENTS) {
+      const oldestKey = statements.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = statements.get(oldestKey)
+      statements.delete(oldestKey)
+      oldest?.finalize()
+    }
     return created
   }
   const readOperation = (): TraceIndexReadOperation => ({
@@ -148,6 +164,18 @@ export function openTraceIndexDatabase(options?: {
         }
       } finally {
         transactionDepth -= 1
+      }
+    },
+    shrinkMemory() {
+      if (closed || transactionDepth > 0) return
+      for (const stmt of statements.values()) stmt.finalize()
+      statements.clear()
+      database.clearQueryCache()
+      try {
+        database.exec('PRAGMA wal_checkpoint(PASSIVE)')
+        database.exec('PRAGMA shrink_memory')
+      } catch {
+        // Best-effort idle memory shrink; ignore transient busy states.
       }
     },
     close() {

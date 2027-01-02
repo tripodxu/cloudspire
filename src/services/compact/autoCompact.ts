@@ -16,7 +16,10 @@ import { logError } from '../../utils/log.js'
 import { findLastCompactBoundaryIndex } from '../../utils/messages.js'
 import { roughContextTokenCountEstimation } from '../../services/tokenEstimation.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
-import { getToolSchemaCache } from '../../utils/toolSchemaCache.js'
+import {
+  getSerializedToolInputSchema,
+  getToolSchemaCache,
+} from '../../utils/toolSchemaCache.js'
 import {
   getTokenUsage,
   getCurrentUsage,
@@ -261,7 +264,7 @@ export function estimateFallbackFixedContextTokens(
   const schemaCache = getToolSchemaCache()
   const tools = cacheSafeParams.toolUseContext.options.tools.map(tool => {
     const cacheKey = tool.inputJSONSchema
-      ? `${tool.name}:${jsonStringify(tool.inputJSONSchema)}`
+      ? `${tool.name}:${getSerializedToolInputSchema(tool.inputJSONSchema)}`
       : tool.name
     return schemaCache.get(cacheKey) ?? {
       name: tool.name,

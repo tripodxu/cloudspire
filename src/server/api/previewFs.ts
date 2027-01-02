@@ -247,7 +247,7 @@ async function servePreviewFsFile(
 
   let stat: fs.Stats
   try {
-    stat = fs.statSync(target)
+    stat = await fs.promises.stat(target)
   } catch {
     return new Response('not found', { status: 404 })
   }
@@ -296,7 +296,7 @@ export async function serveFileWithRange(
   )
   let stat: fs.Stats
   try {
-    stat = fs.statSync(target)
+    stat = await fs.promises.stat(target)
   } catch {
     return new Response('not found', { status: 404 })
   }

@@ -366,6 +366,12 @@ export class ProjectSessionHistory {
     throw new ApiError(409, 'Project history changed during loading; retry from the first page', 'PROJECT_HISTORY_CHANGED')
   }
 
+  /** Drop the short-lived catalog and expired pagination snapshots without invalidating active cursors. */
+  trimIdle(): void {
+    this.catalog = null
+    this.prune(this.source.scope())
+  }
+
   private decodeCursor(cursor: string): { snapshot: string; offset: number } {
     try {
       if (typeof cursor !== 'string' || cursor.length > 256 || !/^[A-Za-z0-9_-]+$/.test(cursor)) throw new Error()

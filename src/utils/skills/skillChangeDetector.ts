@@ -52,8 +52,17 @@ const RELOAD_DEBOUNCE_MS = 300
  * Polling interval for chokidar when usePolling is enabled.
  * Skill files change rarely (manual edits, git operations), so a 2s interval
  * trades negligible latency for far fewer stat() calls than the default 100ms.
+ * In desktop headless workers, skills are reloaded infrequently across multiple
+ * concurrent CLI workers, so a 15s polling cadence cuts idle stat() wakeups 7.5x.
  */
 const POLLING_INTERVAL_MS = 2000
+const DESKTOP_HEADLESS_POLLING_INTERVAL_MS = 15_000
+
+export function getDefaultSkillPollingIntervalMs(): number {
+  return process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop'
+    ? DESKTOP_HEADLESS_POLLING_INTERVAL_MS
+    : POLLING_INTERVAL_MS
+}
 
 /**
  * Bun's native fs.watch() has a PathWatcherManager deadlock (oven-sh/bun#27469,
@@ -133,7 +142,7 @@ export async function initialize(): Promise<void> {
     },
     ignorePermissionErrors: true,
     usePolling: USE_POLLING,
-    interval: testOverrides?.chokidarInterval ?? POLLING_INTERVAL_MS,
+    interval: testOverrides?.chokidarInterval ?? getDefaultSkillPollingIntervalMs(),
     atomic: true,
   })
 

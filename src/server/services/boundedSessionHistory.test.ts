@@ -12,6 +12,51 @@ beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), 'history-budge
 afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 const row = (id: string, text = id) => JSON.stringify({ type: 'assistant', uuid: id, message: { role: 'assistant', content: [{ type: 'text', text }] } }) + '\n'
 
+describe('anchored history windows', () => {
+  test('includes a target and its neighbours with both cursors and no overlapping rows', async () => {
+    const lines = Array.from({ length: 16 }, (_, i) => row(String(i), '窗口🌧️').replace('\n', '\r\n'))
+    await writeFile(file, lines.join(''))
+    const { page: { sourceVersion } } = await readBoundedHistoryPage(file, { limit: 1 })
+    const anchor = { byteStart: Buffer.byteLength(lines.slice(0, 7).join('')), sourceVersion }
+    const window = await readBoundedHistoryPage(file, { anchor, limit: 6 })
+    expect(window.entries.map(item => item.entry.uuid)).toEqual(['5', '6', '7', '8', '9', '10'])
+    expect(window.page.scannedBytes).toBeLessThanOrEqual(HISTORY_SCAN_BYTES)
+    expect(window.page.historyComplete).toBe(false)
+    expect(window.page.tailCursor).toBeUndefined()
+    const earlier = await readBoundedHistoryPage(file, { cursor: window.page.nextCursor! })
+    const later = await readBoundedHistoryPage(file, { cursor: window.page.previousCursor! })
+    expect(earlier.entries.map(item => item.entry.uuid)).toEqual(['0', '1', '2', '3', '4'])
+    expect(later.entries.map(item => item.entry.uuid)).toEqual(['11', '12', '13', '14', '15'])
+    expect(later.page.tailCursor).toBeTruthy()
+    expect((await readBoundedHistoryPage(file, { anchor, limit: 1 })).entries.map(item => item.entry.uuid)).toEqual(['7'])
+    const first = await readBoundedHistoryPage(file, { anchor: { byteStart: 0, sourceVersion }, limit: 3 })
+    expect(first.entries.map(item => item.entry.uuid)).toEqual(['0', '1', '2'])
+    expect(first.page.nextCursor).toBeNull()
+    const last = await readBoundedHistoryPage(file, {
+      anchor: { byteStart: Buffer.byteLength(lines.slice(0, 15).join('')), sourceVersion }, limit: 3,
+    })
+    expect(last.entries.map(item => item.entry.uuid)).toEqual(['13', '14', '15'])
+    expect(last.page.previousCursor).toBeNull()
+    expect(last.page.tailCursor).toBeTruthy()
+  })
+
+  test('rejects stale or unaligned offsets, and never lets an oversized neighbour displace a target', async () => {
+    const before = row('big', 'z'.repeat(HISTORY_PAGE_BYTES + 20))
+    await writeFile(file, before + row('target') + row('tail'))
+    const { page: { sourceVersion } } = await readBoundedHistoryPage(file)
+    const anchor = { byteStart: Buffer.byteLength(before), sourceVersion }
+    const slice = await readBoundedHistoryPage(file, { anchor, limit: 4 })
+    expect(slice.entries.map(item => item.entry.uuid)).toEqual(['target', 'tail'])
+    expect(slice.page.nextCursor).toBeTruthy()
+    const older = await readBoundedHistoryPage(file, { cursor: slice.page.nextCursor! })
+    expect(older.entries.map(item => item.entry.uuid)).toEqual(['big'])
+    await expect(readBoundedHistoryPage(file, { anchor: { ...anchor, byteStart: 1 } }))
+      .rejects.toMatchObject({ code: 'HISTORY_CHANGED' })
+    await appendFile(file, row('new'))
+    await expect(readBoundedHistoryPage(file, { anchor })).rejects.toMatchObject({ code: 'HISTORY_CHANGED' })
+  })
+})
+
 describe('oversized history UTF-8 chunks', () => {
   test('preserves text across input buffer, page and JSON escape boundaries', async () => {
     const prefix = '中'.repeat(21845) // 65,535 bytes, one byte left in the read buffer
@@ -197,7 +242,7 @@ describe('bounded history pages', () => {
     const result = await readBoundedHistoryPage(file)
     expect(result.entries[0]!.entry).toEqual(entry)
     const image = (result.entries[0]!.entry.message as typeof entry.message).content[0]!
-    expect(Buffer.from(image.source.data, 'base64')).toEqual(png)
+    expect(Buffer.from(image.source.data, 'base64').equals(png)).toBe(true)
     expect((await sharp(Buffer.from(image.source.data, 'base64')).metadata()).width).toBe(128)
     expect(result.page.historyComplete).toBe(true)
   })

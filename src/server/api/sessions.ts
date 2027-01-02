@@ -76,7 +76,10 @@ import {
   runSessionRewind,
 } from '../ws/handler.js'
 import type { SkillSlashCommand } from './skills.js'
-import { needsSessionCommandDiscovery } from '../services/capabilityMentionService.js'
+import {
+  needsSessionCommandDiscovery,
+  tryFastBundledSlashCommands,
+} from '../services/capabilityMentionService.js'
 import type { WorkspaceService, WorkspaceRawFile } from '../services/workspaceService.js'
 import type { ReviewService, ReviewSource } from '../services/reviewService.js'
 import {
@@ -776,6 +779,8 @@ async function getSessionMessages(req: Request, sessionId: string, url: URL): Pr
   const mode = url.searchParams.get('mode')
   if (mode !== null && mode !== 'full' && mode !== 'page') throw ApiError.badRequest('Invalid history mode')
   const cursor = url.searchParams.get('cursor') ?? undefined
+  const anchors = url.searchParams.getAll('aroundMessageId')
+  if (anchors.length > 1) throw ApiError.badRequest('Expected a single history message ID')
   // A full read always starts from the tail; mixing it with a cursor would
   // silently turn it back into a paged read with a larger budget.
   if (mode === 'full' && cursor) throw ApiError.badRequest('mode=full does not take a cursor')
@@ -791,6 +796,7 @@ async function getSessionMessages(req: Request, sessionId: string, url: URL): Pr
   }
   const snapshot = await sessionService.getSessionHistoryPageSnapshot(sessionId, {
     cursor,
+    ...(anchors.length ? { aroundMessageId: anchors[0] } : {}),
     ...(limit !== undefined ? { limit } : {}),
     // `mode=full` returns the whole transcript up to the reader's byte budget in
     // one response so the desktop timeline never stitches pages together.
@@ -1766,8 +1772,14 @@ async function listSkillSlashCommands(
   workDir: string,
   options: { includeCompiledIn: boolean; agentProfile?: 'lean' },
 ): Promise<SkillSlashCommand[]> {
-  if (!options.includeCompiledIn && !options.agentProfile && !needsSessionCommandDiscovery(workDir)) {
-    return []
+  if (!options.agentProfile && !needsSessionCommandDiscovery(workDir)) {
+    if (!options.includeCompiledIn) {
+      return []
+    }
+    const fastCommands = tryFastBundledSlashCommands(workDir, {})
+    if (fastCommands) {
+      return fastCommands
+    }
   }
   const skills = await import('./skills.js')
   return skills.listSkillSlashCommands(workDir, options)

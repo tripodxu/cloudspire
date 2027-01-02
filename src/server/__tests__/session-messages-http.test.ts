@@ -137,6 +137,48 @@ afterEach(async () => {
 })
 
 describe('session messages HTTP surface', () => {
+  it('anchors simultaneous requests at separate encoded IDs and lets both cursors resume the same snapshot', async () => {
+    const id = crypto.randomUUID()
+    const ids = Array.from({ length: 16 }, (_, i) => `段落 /?# +${i}`)
+    await writeJsonl(path.join(tmpDir, 'projects', '-tmp-http-invariant', `${id}.jsonl`),
+      ids.map(uuid => ({ uuid, type: 'user', message: { role: 'user', content: uuid }, sessionId: id })))
+    const url = `/api/sessions/${id}/messages?mode=page&media=ref&`
+    const fetch = async (query: string) => {
+      const response = await api('GET', url + query)
+      expect(response.status).toBe(200)
+      const { messages, page } = await response.json() as {
+        messages: { id: string }[]
+        page: { previousCursor: string; nextCursor: string; sourceVersion: string; anchorScanBytes?: number }
+      }
+      return { ids: messages.map(message => message.id), page }
+    }
+    const [middle, first] = await Promise.all([7, 0].map(i =>
+      fetch('limit=6&aroundMessageId=' + encodeURIComponent(ids[i]!))))
+    expect(middle!.ids).toEqual(ids.slice(5, 11))
+    expect(first!.ids).toEqual(ids.slice(0, 6))
+    expect(middle!.page.anchorScanBytes).toBeGreaterThan(0)
+    const older = await fetch('cursor=' + encodeURIComponent(middle!.page.nextCursor))
+    const newer = await fetch('cursor=' + encodeURIComponent(middle!.page.previousCursor))
+    expect([...older.ids, ...middle!.ids, ...newer.ids]).toEqual(ids)
+    expect(older.page.sourceVersion).toBe(newer.page.sourceVersion)
+    expect(newer.page.anchorScanBytes).toBeUndefined()
+  })
+
+  it('rejects ambiguous anchors and never resolves a linked child transcript or nested tool ID', async () => {
+    const id = await seedSessionWithSubagent()
+    const url = `/api/sessions/${id}/messages?aroundMessageId=`
+    for (const query of ['', '%20', 'x&mode=full', 'x&cursor=', 'x&cursor=bogus', 'x&aroundMessageId=y']) {
+      expect((await api('GET', url + query)).status).toBe(400)
+    }
+    const childPath = path.join(tmpDir, 'projects', '-tmp-http-invariant', id, 'subagents', 'agent-httpinvariant1.jsonl')
+    const child = JSON.parse((await fs.readFile(childPath, 'utf8')).split('\n')[0]!) as { uuid: string }
+    for (const target of [child.uuid, 'Agent:0', 'Read:0', 'missing']) {
+      const response = await api('GET', url + encodeURIComponent(target))
+      expect(response.status).toBe(404)
+      expect(await response.json()).toMatchObject({ error: 'MESSAGE_NOT_FOUND' })
+    }
+  })
+
   it('sends the exact JSON checked against the page budget without serializing each HTTP waiter again', async () => {
     const id = await seedSessionWithSubagent()
     const url = '/api/sessions/' + id + '/messages?mode=page'
@@ -303,7 +345,7 @@ describe('session messages HTTP surface', () => {
       const url = `/api/sessions/${id}/messages`
       const first = await (await api('GET', url + '?media=ref')).json() as { page: { tailCursor: string } }
       const start = (await fs.stat(file)).size
-      const line = JSON.stringify({ type: 'user', message: { role: 'user', content: 'INTERNAL' + 'm'.repeat(9 * 1024 * 1024) }, ...hidden })
+      const line = JSON.stringify({ type: 'user', message: { role: 'user', content: 'INTERNAL' + 'm'.repeat(9 * 1024 * 1024) }, uuid: 'internal', ...hidden })
       await fs.appendFile(file, line + '\n')
       for (const query of ['?mode=page', '?media=ref&cursor=' + encodeURIComponent(first.page.tailCursor)]) {
         const response = await api('GET', url + query)
@@ -311,6 +353,7 @@ describe('session messages HTTP surface', () => {
         const body = await response.json() as { page: { oversizedRecords?: unknown[] } }
         expect(body.page.oversizedRecords ?? []).toEqual([])
       }
+      expect((await api('GET', url + '?aroundMessageId=internal')).status).toBe(404)
       expect((await api('GET', url + `/oversized?start=${start}&end=${start + line.length}`)).status).toBe(404)
     })
   }
@@ -324,11 +367,14 @@ describe('session messages HTTP surface', () => {
       { type: 'tool_result', content: [{ type: 'text', text: 'FIRST' }, { type: 'text', text: payload }], tool_use_id: 'one' },
       { type: 'tool_result', tool_use_id: 'two', content: 'SECOND' },
     ] }
-    await fs.appendFile(file, JSON.stringify({ type: 'user', toolUseResult: { stdout: 'MIRROR' }, message }) + '\r\n')
+    await fs.appendFile(file, JSON.stringify({ type: 'user', toolUseResult: { stdout: 'MIRROR' }, message, uuid: 'huge' }) + '\r\n')
     type Summary = { toolUseId: string; headPreview: string; tailPreview: string; initialCursor: string }
     const body = await (await api('GET', url + '?mode=page')).json() as { page: { oversizedRecords: Summary[] } }
     const records = body.page.oversizedRecords
     expect(records.map(record => record.toolUseId)).toEqual(['one', 'two'])
+    const anchored = await api('GET', url + '?aroundMessageId=huge')
+    expect(anchored.status).toBe(200)
+    expect(await anchored.json()).toMatchObject({ page: { oversizedRecords: records } })
     expect(records[0]!.headPreview.startsWith('FIRSTA')).toBe(true)
     expect(records[0]!.tailPreview.endsWith('END')).toBe(true)
     expect(records[1]!.headPreview).toBe('SECOND')

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import pMap from 'p-map'
 import {
   API_IMAGE_MAX_BASE64_SIZE,
@@ -124,6 +125,51 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 type NormalizedImage =
   | { data: string; media_type: string; dimensions?: ImageDimensions }
   | { omitted: string }
+
+const NORMALIZED_IMAGE_CACHE_MAX_ENTRIES = 64
+const NORMALIZED_IMAGE_CACHE_MAX_BYTES = 24 * 1024 * 1024
+const normalizedImageCache = new Map<string, { value: NormalizedImage; bytes: number }>()
+let normalizedImageCacheBytes = 0
+const defaultOptimizeImageForContext = optimizeImageForContext
+
+function normalizedImageCacheKey(data: string, dimensionLimit: number, targetBytes: number): string {
+  return `${dimensionLimit}:${targetBytes}:${data.length}:${createHash('sha256').update(data).digest('hex')}`
+}
+
+function getCachedNormalizedImage(key: string): NormalizedImage | undefined {
+  const entry = normalizedImageCache.get(key)
+  if (!entry) return undefined
+  normalizedImageCache.delete(key)
+  normalizedImageCache.set(key, entry)
+  return entry.value
+}
+
+function setCachedNormalizedImage(key: string, value: NormalizedImage): void {
+  const bytes = 'data' in value ? value.data.length : 0
+  if (bytes > NORMALIZED_IMAGE_CACHE_MAX_BYTES) return
+  const existing = normalizedImageCache.get(key)
+  if (existing) {
+    normalizedImageCacheBytes -= existing.bytes
+    normalizedImageCache.delete(key)
+  }
+  while (
+    normalizedImageCache.size >= NORMALIZED_IMAGE_CACHE_MAX_ENTRIES ||
+    (normalizedImageCacheBytes + bytes > NORMALIZED_IMAGE_CACHE_MAX_BYTES && normalizedImageCache.size > 0)
+  ) {
+    const oldestKey = normalizedImageCache.keys().next().value
+    if (oldestKey === undefined) break
+    const oldest = normalizedImageCache.get(oldestKey)
+    normalizedImageCache.delete(oldestKey)
+    if (oldest) normalizedImageCacheBytes -= oldest.bytes
+  }
+  normalizedImageCache.set(key, { value, bytes })
+  normalizedImageCacheBytes += bytes
+}
+
+export function clearNormalizedImageCacheForTests(): void {
+  normalizedImageCache.clear()
+  normalizedImageCacheBytes = 0
+}
 
 // Follow only API content containers, never arbitrary JSON inside tool inputs.
 function nestedContent(block: Record<string, unknown>): unknown {
@@ -265,10 +311,19 @@ export async function normalizeImagesForAPI<T extends { message: { content: unkn
   while (protectedStart > 0 && !isAssistantMessage(messages[protectedStart - 1])) protectedStart--
   // Callers that merge messages supply block provenance captured before merging.
   const [currentStart, currentEnd] = options.protectedInputImages ? [-1, -1] : currentInputRange(messages)
-  // Bound concurrency and reuse identical payloads only within this request.
-  // A cross-request cache would need the count-dependent dimension limit too.
+  // Bound concurrency and reuse normalized outputs across turns via a
+  // content-addressed LRU keyed by (dimensionLimit, targetBytes, length, sha256).
+  // Historical screenshots replayed on every turn skip repeated sharp decodes/encodes (~9x faster).
   const resized = new Map<string, NormalizedImage>()
+  const useCrossTurnCache = optimizeImageForContext === defaultOptimizeImageForContext
   async function normalizeImage(data: string): Promise<NormalizedImage> {
+    const cacheKey = useCrossTurnCache
+      ? normalizedImageCacheKey(data, dimensionLimit, targetBytes)
+      : ''
+    if (useCrossTurnCache) {
+      const cached = getCachedNormalizedImage(cacheKey)
+      if (cached) return cached
+    }
     const buffer = Buffer.from(data, 'base64')
     try {
       const result = await optimizeImageForContext(
@@ -285,11 +340,13 @@ export async function normalizeImagesForAPI<T extends { message: { content: unkn
         }
         dimensions = { ...dimensions, displayWidth: width, displayHeight: height }
       }
-      return {
+      const normalized: NormalizedImage = {
         data: result.buffer === buffer ? data : result.buffer.toString('base64'),
         media_type: `image/${result.mediaType}`,
         dimensions,
       }
+      if (useCrossTurnCache) setCachedNormalizedImage(cacheKey, normalized)
+      return normalized
     } catch (error) {
       // History is immutable and replayed into every request, so one image that
       // cannot be made compliant would fail this turn and every later one. It is

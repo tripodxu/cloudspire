@@ -238,6 +238,19 @@ describe('findDeadImports', () => {
     expect(findDeadImports(source)).toEqual([])
   })
 
+  it('recognizes a negated regex literal directly after return', () => {
+    const source = [
+      "import { helper } from './x.js'",
+      'export function check(text: string): boolean {',
+      "  return !/don't/.test(helper(text))",
+      '}',
+      '',
+    ].join('\n')
+
+    expect(blankingIsSound(source)).toBe(true)
+    expect(findDeadImports(source)).toEqual([])
+  })
+
   it('tells a non-null assertion apart from a negated regex test', () => {
     // `estimates[i]! / total` divides; `!/re/.test(x)` negates. Both put `!`
     // immediately before the slash.

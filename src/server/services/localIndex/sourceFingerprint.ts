@@ -76,6 +76,10 @@ type VerifySourceFingerprintOptions = {
 }
 
 const FINGERPRINT_WINDOW_BYTES = 64 * 1024
+// Files untouched for at least 2s cannot race with coarse filesystem timestamp
+// ticks; when size, mtimeMs, ctimeMs, and inode identity all match, we can skip
+// opening and hashing up to 192 KiB of unchanged transcript windows.
+const STAT_FAST_PATH_MIN_AGE_MS = 2_000
 const STORED_FINGERPRINT_PREFIX = 'cloudspire-source-fingerprint:v2:'
 
 const defaultIo: SourceFingerprintIo = {
@@ -285,6 +289,36 @@ async function detectPresentSourceChange(
 ): Promise<SourceChange> {
   const identityResolver = options.identityResolver ?? defaultFileIdentity
   const io = options.io ?? defaultIo
+  // Stat-only fast path for settled, unchanged files: avoids open + 3x64 KiB
+  // window reads + SHA-256 during full sweeps when nothing on disk changed.
+  // Custom I/O harnesses (and freshly modified files within 2s) fall through
+  // to the full handle-based window verification path.
+  if (
+    options.io === undefined &&
+    options.previous.indexedBytes === options.previous.size &&
+    Number.isFinite(options.previous.mtimeMs) &&
+    Number.isFinite(options.previous.ctimeMs)
+  ) {
+    let quickStat: StatsLike
+    try {
+      quickStat = await pathStat(options.path, io, options.metrics)
+    } catch (error) {
+      if (isMissing(error)) throw new SourceMissingBeforeFingerprintError()
+      throw error
+    }
+    const now = Date.now()
+    const quickIdentity = identityResolver(quickStat)
+    if (
+      quickStat.size === options.previous.size &&
+      quickStat.mtimeMs === options.previous.mtimeMs &&
+      quickStat.ctimeMs === options.previous.ctimeMs &&
+      quickIdentity === options.previous.fileIdentity &&
+      now - quickStat.mtimeMs >= STAT_FAST_PATH_MIN_AGE_MS &&
+      now - quickStat.ctimeMs >= STAT_FAST_PATH_MIN_AGE_MS
+    ) {
+      return { kind: 'unchanged' }
+    }
+  }
   const handle = await openReadonly(options.path, io, options.metrics)
   try {
     const current = await handleStat(handle, options.metrics)

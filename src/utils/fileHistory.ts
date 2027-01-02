@@ -29,6 +29,7 @@ import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { getErrnoCode, isENOENT } from './errors.js'
 import { pathExists } from './file.js'
+import { migrateFileHistorySnapshot } from './fileHistorySnapshot.js'
 import { logError } from './log.js'
 import { recordFileHistorySnapshot } from './sessionStorage.js'
 
@@ -361,10 +362,7 @@ export async function fileHistoryMakeSnapshot(
   })
 }
 
-/** Upgrade old snapshots without inventing an after boundary from today's files. */
-export function migrateFileHistorySnapshot(snapshot: FileHistorySnapshot): FileHistorySnapshot {
-  return { ...snapshot, schemaVersion: snapshot.schemaVersion && snapshot.schemaVersion >= 2 ? snapshot.schemaVersion : 2 }
-}
+export { migrateFileHistorySnapshot }
 
 /** Finish the checkpoint on normal exhaustion, cancellation, or a thrown query. */
 export async function* withFileHistoryCompletion<T>(query: AsyncIterable<T>, complete: () => Promise<void>): AsyncGenerator<T> {

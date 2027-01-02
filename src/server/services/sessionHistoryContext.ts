@@ -33,6 +33,19 @@ export function closeHistoryContexts(): void {
     rmSync(entry.directory, { recursive: true, force: true })
   }
 }
+
+/** Release only idle temporary SQLite handles that have no active reader flight. */
+export function trimIdleHistoryContexts(): void {
+  for (const key of [...verifiedLineBounds.keys()]) {
+    if (!flights.has(key)) verifiedLineBounds.delete(key)
+  }
+  for (const [key, entry] of cache) {
+    if (flights.has(key)) continue
+    entry.database.close()
+    cache.delete(key)
+    rmSync(entry.directory, { recursive: true, force: true })
+  }
+}
 process.once('exit', closeHistoryContexts)
 
 async function sourceAnchors(filePath: string, size: number, signal?: AbortSignal, opened?: Awaited<ReturnType<typeof open>>): Promise<string> {

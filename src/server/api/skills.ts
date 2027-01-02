@@ -21,7 +21,7 @@ import {
   type SkillRoot,
   type SkillRootFlavor,
 } from '../../skills/skillRoots.js'
-import { walkProjectDirsUpToHome } from '../../utils/markdownConfigLoader.js'
+import { walkProjectDirsUpToHome } from '../../utils/projectDirs.js'
 import { clearInstalledPluginsCache } from '../../utils/plugins/installedPluginsManager.js'
 import {
   isWithinPluginRoot,

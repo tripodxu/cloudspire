@@ -21,6 +21,8 @@ type ConnectorsApiService = Pick<ConnectorService, 'list' | 'get' | 'action'> &
   Partial<
     Pick<
       ConnectorService,
+      | 'listAsync'
+      | 'getAsync'
       | 'createCustom'
       | 'updateCustom'
       | 'deleteCustom'
@@ -102,7 +104,7 @@ export function createConnectorsApi(getService: () => Promise<ConnectorsApiServi
       if (!rawSegment2) {
         if (req.method === 'GET') {
           const service = await getService()
-          return Response.json({ items: service.list() })
+          return Response.json({ items: service.listAsync ? await service.listAsync() : service.list() })
         }
         if (req.method === 'POST') {
           const body = await parseJsonObject(req)
@@ -178,7 +180,7 @@ export function createConnectorsApi(getService: () => Promise<ConnectorsApiServi
       if (!rawSegment3) {
         if (req.method === 'GET') {
           const service = await getService()
-          return Response.json({ connector: service.get(id) })
+          return Response.json({ connector: service.getAsync ? await service.getAsync(id) : service.get(id) })
         }
         if (req.method === 'PUT') {
           const body = await parseJsonObject(req)

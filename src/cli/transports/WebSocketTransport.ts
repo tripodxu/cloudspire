@@ -20,6 +20,10 @@ import type { Transport } from './Transport.js'
 const KEEP_ALIVE_FRAME = '{"type":"keep_alive"}\n'
 
 const DEFAULT_MAX_BUFFER_SIZE = 1000
+const DEFAULT_MAX_BUFFER_BYTES = 4 * 1024 * 1024
+// One maximum-size desktop image envelope plus the normal replay window.
+const MAX_SDK_FRAME_BYTES = 64 * 1024 * 1024
+type ReplayEntry = { uuid: string; line: string; bytes: number }
 const DEFAULT_BASE_RECONNECT_DELAY = 1000
 const DEFAULT_MAX_RECONNECT_DELAY = 30000
 /** Time budget for reconnection attempts before giving up (10 minutes). */
@@ -60,6 +64,8 @@ export type WebSocketTransportOptions = {
    *  Cloudflare-idle-timeout population) emit; print-mode workers stay
    *  silent. Defaults to false. */
   isBridge?: boolean
+  /** Byte budget for sent messages, plus at most one larger SDK frame. */
+  maxBufferBytes?: number
 }
 
 type WebSocketTransportState =
@@ -107,8 +113,13 @@ export class WebSocketTransport implements Transport {
   // Periodic keep_alive data frames to reset proxy idle timers
   private keepAliveInterval: NodeJS.Timeout | null = null
 
-  // Message buffering for replay on reconnection
-  private messageBuffer: CircularBuffer<StdoutMessage>
+  // Keep pending output out of the rolling window of already sent messages.
+  private messageBuffer = new CircularBuffer<ReplayEntry>(DEFAULT_MAX_BUFFER_SIZE)
+  private messageBufferBytes = 0
+  private largeReplayBytes = 0
+  private maxBufferBytes: number
+  private unsent: ReplayEntry[] = []
+  private unsentBytes = 0
   // Track which runtime's WS we're using so we can detach listeners
   // with the matching API (removeEventListener vs. off).
   private isBunWs = false
@@ -134,7 +145,7 @@ export class WebSocketTransport implements Transport {
     this.refreshHeaders = refreshHeaders
     this.autoReconnect = options?.autoReconnect ?? true
     this.isBridge = options?.isBridge ?? false
-    this.messageBuffer = new CircularBuffer(DEFAULT_MAX_BUFFER_SIZE)
+    this.maxBufferBytes = options?.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES
   }
 
   public async connect(): Promise<void> {
@@ -204,12 +215,8 @@ export class WebSocketTransport implements Transport {
   // instability. Mirrors the pattern in src/utils/mcpWebSocketTransport.ts.
 
   private onBunOpen = () => {
-    this.handleOpenEvent()
-    // Bun's WebSocket doesn't expose upgrade response headers,
-    // so replay all buffered messages. The server deduplicates by UUID.
-    if (this.lastSentId) {
-      this.replayBufferedMessages('')
-    }
+    // Bun doesn't expose upgrade response headers. The server deduplicates by UUID.
+    this.handleOpenEvent('')
   }
 
   private onBunMessage = (event: MessageEvent) => {
@@ -246,21 +253,12 @@ export class WebSocketTransport implements Transport {
   // --- Node (ws package) event handlers ---
 
   private onNodeOpen = () => {
-    // Capture ws before handleOpenEvent() invokes onConnectCallback — if the
-    // callback synchronously closes the transport, this.ws becomes null.
-    // The old inline-closure code had this safety implicitly via closure capture.
-    const ws = this.ws
-    this.handleOpenEvent()
-    if (!ws) return
-    // Check for last-id in upgrade response headers (ws package only)
-    const nws = ws as unknown as WsWebSocket & {
+    const ws = this.ws as (WsWebSocket & {
       upgradeReq?: { headers?: Record<string, string> }
-    }
-    const upgradeResponse = nws.upgradeReq
-    if (upgradeResponse?.headers?.['x-last-request-id']) {
-      const serverLastId = upgradeResponse.headers['x-last-request-id']
-      this.replayBufferedMessages(serverLastId)
-    }
+    }) | null
+    // Without a resume header Node peers historically skipped already sent
+    // messages. They still need the messages queued during the outage.
+    this.handleOpenEvent(ws?.upgradeReq?.headers?.['x-last-request-id'] ?? this.lastSentId ?? '')
   }
 
   private onNodeMessage = (data: Buffer) => {
@@ -298,7 +296,7 @@ export class WebSocketTransport implements Transport {
     this.pongReceived = true
   }
 
-  private handleOpenEvent(): void {
+  private handleOpenEvent(lastId: string): void {
     const connectDuration = Date.now() - this.connectStartTime
     logForDebugging('WebSocketTransport: Connected')
     logForDiagnosticsNoPII('info', 'cli_websocket_connect_connected', {
@@ -319,7 +317,10 @@ export class WebSocketTransport implements Transport {
     this.lastReconnectAttemptTime = null
     this.lastActivityTime = Date.now()
     this.state = 'connected'
+    this.replayBufferedMessages(lastId)
+    if (!this.ws || this.state !== 'connected') return
     this.onConnectCallback?.()
+    if (!this.ws || this.state !== 'connected') return
 
     // Start periodic pings to detect dead connections
     this.startPingInterval()
@@ -454,16 +455,14 @@ export class WebSocketTransport implements Transport {
       logForDiagnosticsNoPII('error', 'cli_websocket_permanent_close', {
         closeCode,
       })
-      this.state = 'closed'
-      this.onCloseCallback?.(closeCode)
+      this.finishClose(closeCode)
       return
     }
 
     // When autoReconnect is disabled, go straight to closed state.
     // The caller (e.g. REPL bridge poll loop) handles recovery.
     if (!this.autoReconnect) {
-      this.state = 'closed'
-      this.onCloseCallback?.(closeCode)
+      this.finishClose(closeCode)
       return
     }
 
@@ -549,13 +548,14 @@ export class WebSocketTransport implements Transport {
         reconnectAttempts: this.reconnectAttempts,
         elapsedMs: elapsed,
       })
-      this.state = 'closed'
-
-      // Notify close callback
-      if (this.onCloseCallback) {
-        this.onCloseCallback(closeCode)
-      }
+      this.finishClose(closeCode)
     }
+  }
+
+  private finishClose(closeCode?: number): void {
+    this.state = 'closed'
+    this.clearReplayBuffers()
+    this.onCloseCallback?.(closeCode)
   }
 
   close(): void {
@@ -573,69 +573,62 @@ export class WebSocketTransport implements Transport {
     unregisterSessionActivityCallback()
 
     this.state = 'closing'
+    this.clearReplayBuffers()
     this.doDisconnect()
   }
 
+  private clearReplayBuffers(): void {
+    this.messageBuffer.clear()
+    this.messageBufferBytes = 0
+    this.largeReplayBytes = 0
+    this.lastSentId = null
+    this.unsent = []
+    this.unsentBytes = 0
+  }
+
+  private forgetOldest(): void {
+    const removed = this.messageBuffer.shift()!
+    this.messageBufferBytes -= removed.bytes
+    if (removed.bytes > this.maxBufferBytes) this.largeReplayBytes = 0
+  }
+
+  private rememberSent(entry: ReplayEntry): void {
+    // A small status/result following an image must not immediately erase
+    // the image. Reserve space for one large frame up to the SDK limit.
+    if (entry.bytes > MAX_SDK_FRAME_BYTES) return
+    const large = entry.bytes > this.maxBufferBytes
+    while (this.messageBuffer.length()) {
+      const overBudget = large
+        ? this.largeReplayBytes > 0
+        : this.messageBufferBytes - this.largeReplayBytes + entry.bytes > this.maxBufferBytes
+      if (!overBudget && this.messageBuffer.length() < DEFAULT_MAX_BUFFER_SIZE) break
+      this.forgetOldest()
+    }
+    this.messageBuffer.add(entry)
+    this.messageBufferBytes += entry.bytes
+    if (large) this.largeReplayBytes = entry.bytes
+    this.lastSentId = entry.uuid
+  }
+
   private replayBufferedMessages(lastId: string): void {
-    const messages = this.messageBuffer.toArray()
-    if (messages.length === 0) return
+    const entries = this.messageBuffer.toArray()
+    const confirmed = lastId ? entries.findIndex(entry => entry.uuid === lastId) : -1
+    for (let i = 0; i <= confirmed; i++) this.forgetOldest()
+    if (!this.messageBuffer.length()) this.lastSentId = null
 
-    // Find where to start replay based on server's last received message
-    let startIndex = 0
-    if (lastId) {
-      const lastConfirmedIndex = messages.findIndex(
-        message => 'uuid' in message && message.uuid === lastId,
-      )
-      if (lastConfirmedIndex >= 0) {
-        // Server confirmed messages up to lastConfirmedIndex — evict them
-        startIndex = lastConfirmedIndex + 1
-        // Rebuild the buffer with only unconfirmed messages
-        const remaining = messages.slice(startIndex)
-        this.messageBuffer.clear()
-        this.messageBuffer.addAll(remaining)
-        if (remaining.length === 0) {
-          this.lastSentId = null
-        }
-        logForDebugging(
-          `WebSocketTransport: Evicted ${startIndex} confirmed messages, ${remaining.length} remaining`,
-        )
-        logForDiagnosticsNoPII(
-          'info',
-          'cli_websocket_evicted_confirmed_messages',
-          {
-            evicted: startIndex,
-            remaining: remaining.length,
-          },
-        )
-      }
+    for (let i = confirmed + 1; i < entries.length; i++) {
+      if (!this.sendLine(entries[i]!.line)) return
     }
 
-    const messagesToReplay = messages.slice(startIndex)
-    if (messagesToReplay.length === 0) {
-      logForDebugging('WebSocketTransport: No new messages to replay')
-      logForDiagnosticsNoPII('info', 'cli_websocket_no_messages_to_replay')
-      return
+    // If replay itself disconnects, leave the failed frame and its successors pending.
+    let sent = 0
+    for (const entry of this.unsent) {
+      if (!this.sendLine(entry.line)) break
+      this.rememberSent(entry)
+      this.unsentBytes -= entry.bytes
+      sent++
     }
-
-    logForDebugging(
-      `WebSocketTransport: Replaying ${messagesToReplay.length} buffered messages`,
-    )
-    logForDiagnosticsNoPII('info', 'cli_websocket_messages_to_replay', {
-      count: messagesToReplay.length,
-    })
-
-    for (const message of messagesToReplay) {
-      const line = jsonStringify(message) + '\n'
-      const success = this.sendLine(line)
-      if (!success) {
-        this.handleConnectionError()
-        break
-      }
-    }
-    // Do NOT clear the buffer after replay — messages remain buffered until
-    // the server confirms receipt on the next reconnection. This prevents
-    // message loss if the connection drops after replay but before the server
-    // processes the messages.
+    if (sent && !this.isClosedStatus()) this.unsent.splice(0, sent)
   }
 
   isConnectedStatus(): boolean {
@@ -663,26 +656,34 @@ export class WebSocketTransport implements Transport {
   }
 
   async write(message: StdoutMessage): Promise<void> {
-    if ('uuid' in message && typeof message.uuid === 'string') {
-      this.messageBuffer.add(message)
-      this.lastSentId = message.uuid
-    }
-
+    if (this.state === 'closed' || this.state === 'closing') return
+    // Snapshot once. Later SDK mutations must not change replay data or its byte accounting.
     const line = jsonStringify(message) + '\n'
+    const entry = 'uuid' in message && typeof message.uuid === 'string'
+      ? { uuid: message.uuid, line, bytes: Buffer.byteLength(line, 'utf8') }
+      : undefined
 
-    if (this.state !== 'connected') {
-      // Message buffered for replay when connected (if it has a UUID)
-      return
+    if (this.state === 'connected') {
+      const sessionLabel = this.sessionId ? ` session=${this.sessionId}` : ''
+      const detailLabel = this.getControlMessageDetailLabel(message)
+      logForDebugging(
+        `WebSocketTransport: Sending message type=${message.type}${sessionLabel}${detailLabel}`,
+      )
+      if (this.sendLine(line)) {
+        if (entry) this.rememberSent(entry)
+        return
+      }
     }
-
-    const sessionLabel = this.sessionId ? ` session=${this.sessionId}` : ''
-    const detailLabel = this.getControlMessageDetailLabel(message)
-
-    logForDebugging(
-      `WebSocketTransport: Sending message type=${message.type}${sessionLabel}${detailLabel}`,
-    )
-
-    this.sendLine(line)
+    if (!entry || this.isClosedStatus()) return
+    if (
+      this.unsent.length >= DEFAULT_MAX_BUFFER_SIZE ||
+      entry.bytes > MAX_SDK_FRAME_BYTES ||
+      this.unsentBytes + entry.bytes > MAX_SDK_FRAME_BYTES + this.maxBufferBytes
+    ) {
+      throw new Error('WebSocket pending output limit exceeded while disconnected')
+    }
+    this.unsent.push(entry)
+    this.unsentBytes += entry.bytes
   }
 
   private getControlMessageDetailLabel(message: StdoutMessage): string {

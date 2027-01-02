@@ -1,3 +1,4 @@
+import { feature } from 'bun:bundle'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.js'
 import type { Command } from '../commands.js'
 import { isUltrareviewEnabled } from './review/ultrareviewEnabled.js'
@@ -50,7 +51,10 @@ const ultrareview: Command = {
   name: 'ultrareview',
   description: `~10–20 min · Finds and verifies bugs in your branch. Runs in Claude Code on the web. See ${CCR_TERMS_URL}`,
   isEnabled: () => isUltrareviewEnabled(),
-  load: () => import('./review/ultrareviewCommand.js'),
+  load: () =>
+    feature('CLOUDSPIRE_HEADLESS_SIDECAR')
+      ? Promise.reject(new Error('Interactive /ultrareview UI is unavailable in headless sidecar build'))
+      : import('./review/ultrareviewCommand.js'),
 }
 
 export default review
