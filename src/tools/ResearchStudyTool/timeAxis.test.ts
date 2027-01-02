@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { groupTimeAxis, timeAxisSpec, type TimeAxis } from './timeAxis.js'
+import { groupTimeAxis, matchesCalendarSample, timeAxisSpec, type TimeAxis } from './timeAxis.js'
 
 const monthly: TimeAxis = { column: 'time', cadence: 'month', aggregate: 'year', reduction: 'mean' }
 const daily: TimeAxis = { ...monthly, cadence: 'day', aggregate: 'month' }
@@ -9,6 +9,19 @@ const months = (year: string) => range(12).map(i => year + '-' + String(i + 1).p
 const sequence = (start: string, n: number, hours = 1) =>
   range(n).map(i => new Date(Date.parse(start) + i * hours * 3_600_000).toISOString().slice(0, 16) + 'Z')
 const days = (first: string, n: number) => sequence(first + 'T00:00Z', n, 24).map(d => d.slice(0, 10))
+
+test('a single interval must be exactly one original calendar observation before replication', () => {
+  const match = (axis: TimeAxis, start: string, end: string) => matchesCalendarSample(axis, { start, end })
+  expect(match(hourly, '2021-01-01T00:00Z', '2021-01-01T01:00Z')).toBe(true)
+  expect(match(hourly, '2021-01-01T00:00Z', '2021-01-01T02:00Z')).toBe(false)
+  expect(match(hourly, '2021-01-01T00:30Z', '2021-01-01T01:30Z')).toBe(false)
+  expect(match({ ...hourly, bucketOffset: '+05:30' }, '2021-01-01T00:30Z', '2021-01-01T01:30Z')).toBe(true)
+  expect(match({ ...hourly, stamp: 'instant', reduction: 'mean' }, '2021-01-01T00:00Z', '2021-01-01T00:00Z')).toBe(true)
+  expect(match(daily, '2020-02-29T08:00+08:00', '2020-03-01T00:00Z')).toBe(true)
+  expect(match(daily, '2020-02-29T00:01Z', '2020-03-01T00:01Z')).toBe(false)
+  expect(match(monthly, '2020-02-01T00:00Z', '2020-02-29T00:00Z')).toBe(false)
+  expect(match(monthly, '2020-02-01T00:00Z', '2020-03-01T00:00Z')).toBe(true)
+})
 
 test('puts shuffled source indices into chronological, equally weighted month groups without mutating input', () => {
   const input = Object.freeze([...months('2020'), ...months('2019').reverse()])

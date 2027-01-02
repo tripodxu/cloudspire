@@ -66,6 +66,16 @@ function boundary(start: number, aggregate: TimeAxis['aggregate']) {
     (date.getUTCDate() === 1 && (aggregate === 'month' || date.getUTCMonth() === 0)))
 }
 
+// Match a single raw row, not the span of the entire calendar table.
+// Gregorian days and months use UTC, hourly data use the declared clock.
+export function matchesCalendarSample(axis: TimeAxis, period: TimeWindow) {
+  const start = knownInstant(period.start ?? period.end), end = knownInstant(period.end)
+  const offset = offsetMillis(axis.bucketOffset ?? 'Z')
+  if (start === null || end === null || offset === null || (start + offset) % hour !== 0) return false
+  if (axis.cadence !== 'hour' && !boundary(start, axis.cadence)) return false
+  return end === (axis.stamp === 'instant' ? start : nextStart(start, axis.cadence))
+}
+
 /** Return original zero-based row indices. The caller must reject missing values
  * on the common sample before reducing: dropping rows changes time support. */
 export function groupTimeAxis(axis: TimeAxis, labels: readonly string[], expected?: TimeWindow) {

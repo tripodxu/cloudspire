@@ -1106,20 +1106,20 @@ test.each([
 test.each(['max.value', 'min.value', 'points.p0.value'])('different physical windows cannot verify %s', metric => {
   const s = session()
   s.run(plan)
-  function measure(label: string, day: string, hours: number) {
+  function measure(label: string, day: string, hours: number, stepMinutes = 720) {
     const start = day + 'T00:00Z', end = day + 'T12:00Z'
     const source = s.readTable(label, 'station,clock,rain\nS,' + start + ',4\nS,' + end + ',12')
     const quote = 'rain covers the following ' + hours + ' hours.'
     const id = s.tool('mcp__docs__get', { name: label }, data(label, quote)).id
     const result = s.run({ action: 'series', objective: 'a', source, windowProof: { id, quote },
-      series: { time: 'clock', value: 'rain', stamp: 'start', durationMinutes: hours * 60, stepMinutes: 720, at: [start] } })
+      series: { time: 'clock', value: 'rain', stamp: 'start', durationMinutes: hours * 60, stepMinutes, at: [start] } })
     expect(result.status).toBe('computed')
     return metric === 'points.p0.value' ? { id: result.id, observation: { column: 'rain', utc: start, value: 4 } }
       : { id: result.id, metric }
   }
   const a = measure('alpha', '2024-03-02', 6)
   const b = measure('beta', '2024-03-03', 12)
-  const c = measure('gamma', '2024-03-04', 6)
+  const c = measure('gamma', '2024-03-04', 6, metric === 'points.p0.value' ? 360 : 720)
   expect(s.run(review({ basis: a, check: b }))).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
   expect(s.run(review({ basis: a, check: c }))).toMatchObject({ status: 'reviewed' })
 })
@@ -2252,6 +2252,19 @@ test('calendar reductions affect cited aggregate scores only, including replay w
     .toMatchObject({ status: 'revise', issues: expect.arrayContaining([expect.objectContaining({ code: 'alignment' })]) })
   // Here both metrics are raw, but one measures monthly amounts and the other a day.
   expect(s.run(review({ basis: { id: sum, metric: 'paired.mae' }, check: { id: raw.id, metric: 'paired.mae' } })))
+    .toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+
+  function compareMonth(start: string, end: string) {
+    const single = { ...amount, start, end }
+    const result = s.run({ action: 'analyze', objective: 'a', source, comparison: { left: single, right: single },
+      columns: { reference: 'rain', estimate: 'estimate', keys: ['station'] } })
+    expect(result.status).toBe('computed')
+    const metric = 'paired.mae'
+    return s.run(review({ basis: { id: result.id, metric }, check: { id: sum, metric } }))
+  }
+  expect(compareMonth('2020-02-01T00:00Z', '2020-03-01T00:00Z')).toMatchObject({ status: 'reviewed' })
+  // Same duration as the leap-month window, but shifted by one day.
+  expect(compareMonth('2020-02-02T00:00Z', '2020-03-02T00:00Z'))
     .toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
 })
 

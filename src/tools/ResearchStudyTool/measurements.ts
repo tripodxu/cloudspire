@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { knownInstant, type TimeAxis } from './timeAxis.js'
+import { knownInstant, matchesCalendarSample, type TimeAxis } from './timeAxis.js'
 
 const label = z.string().trim().min(1).max(120)
 const stamp = z.string().trim().min(1).max(48).describe('ISO date and time with Z or a documented offset')
@@ -141,9 +141,6 @@ export function measurementConflict(a?: MeasuredTable, b?: MeasuredTable, basis?
     return 'Compare scores on the same time support. A calendar aggregate is not a raw observation.'
   }
   if (!a || !b) return
-  // A calendar table describes its whole span, whereas a single-window
-  // table describes each row. Equal outer dates do not align raw samples.
-  if (!!a.time !== !!b.time) return 'Align calendar sampling in both cases before comparing with a single-window score.'
   if (a.decisionLeadHours !== b.decisionLeadHours) {
     return 'Match the source decision horizon in both cases. Keep retrospective results separate from cutoff checks.'
   }
@@ -176,6 +173,8 @@ export function measurementConflict(a?: MeasuredTable, b?: MeasuredTable, basis?
       return 'Compare forecasts at the same lead in both cases.'
     }
     if (x.statistic !== y.statistic ||
+        (a.time && !b.time && !matchesCalendarSample(a.time, y)) ||
+        (b.time && !a.time && !matchesCalendarSample(b.time, x)) ||
         (!a.time && !b.time && x.statistic !== 'instant' && duration(x) !== duration(y))) {
       return 'Use the same sampling statistic and observation window in both cases.'
     }
