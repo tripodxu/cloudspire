@@ -183,6 +183,7 @@ export const jp: Record<TranslationKey, string> = {
   "research.plan.locateSource": "ファイルの版を確認し、原文の該当箇所を探す",
   "research.plan.count": "検証項目 · {count}",
   "research.plan.receipts": "研究記録 · {count}",
+  "research.plan.openOnly": "未解決のみ",
   "research.plan.only": "計画のみ",
   "research.plan.revise": "再確認が必要",
   "research.plan.supported": "検証で支持",

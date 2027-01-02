@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react'
-import { ChevronDown, ListChecks } from 'lucide-react'
-import { Badge } from '@/components/ui/Badge'
+import { ChevronDown, ListChecks, ListFilter } from 'lucide-react'
+import { Badge, StatusDot } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { useResearchLanguage, useResearchTranslation } from '../tree/treeLanguage'
 import { useChatStore } from '@/stores/chatStore'
@@ -71,6 +71,12 @@ function Plan({ messages, sessionId, path, request, running, interrupted }: {
     [question, alternative, test].some(field => needsChineseTranslation(field, language)))
   const receipts = path?.receipts
   const review = path?.review
+  const [openOnly, setOpenOnly] = useState(false)
+  const canFilter = review?.status === 'checked' && review.open > 0 && review.open < goals.length
+  const focused = openOnly && canFilter
+  const tone = interrupted || path?.pause || review?.status === 'revise' ? 'warning'
+    : review?.status === 'checked' ? review.open ? 'warning' : 'success'
+    : running ? 'info' : 'neutral'
   const notice = path?.pause ? t(`research.plan.pause.${path.pause}`) : path?.job && t(path.job)
   const state = !review && path?.pause ? 'research.plan.paused' : !review && path?.job ? 'research.tree.status.unverified'
     : !review ? 'research.plan.only' : review.status === 'revise' ? 'research.plan.revise'
@@ -81,18 +87,28 @@ function Plan({ messages, sessionId, path, request, running, interrupted }: {
     : t(running ? 'research.plan.preparing' : 'research.plan.missing')
 
   return <section aria-label={t('research.plan.title')} data-testid="research-plan"
-    className="mt-2 min-w-0 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs leading-5 text-[var(--color-text-secondary)]">
-    <div className="flex items-center gap-2">
+    className="@container mt-2 min-w-0 overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] text-xs leading-5 text-[var(--color-text-secondary)]">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-[var(--color-surface-container)] px-2 py-1.5">
       <Button size="sm" variant="ghost" onClick={() => setExpanded(value => !value)}
         aria-expanded={expanded} aria-controls={expanded ? id : undefined}
-        icon={<ListChecks size={15} strokeWidth={1.75} aria-hidden />}>
-        {t('research.plan.title')}
-        <ChevronDown className={expanded ? '' : '-rotate-90'} size={13} aria-hidden />
+        icon={<ListChecks size={16} strokeWidth={1.75} aria-hidden />}>
+        <span className="font-semibold text-[var(--color-text-primary)]">{t('research.plan.title')}</span>
+        <ChevronDown className={expanded ? '' : '-rotate-90'} size={13} strokeWidth={1.75} aria-hidden />
       </Button>
-      <span className="min-w-0 truncate" role="status">{status}</span>
-      {!!receipts && <span className="ml-auto min-w-0 truncate pr-1 tabular-nums">{t('research.plan.receipts', { count: receipts })}</span>}
+      <span className="flex min-w-0 items-center gap-1.5 tabular-nums" role="status">
+        <StatusDot tone={tone} />
+        {status}
+      </span>
+      <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1 pe-1">
+        {expanded && canFilter && <Button size="xs" variant={focused ? 'tonal' : 'ghost'}
+          aria-pressed={focused} aria-controls={id} onClick={() => setOpenOnly(value => !value)}
+          icon={<ListFilter size={13} strokeWidth={1.75} aria-hidden />}>
+          {t('research.plan.openOnly')}
+        </Button>}
+        {!!receipts && <span className="tabular-nums">{t('research.plan.receipts', { count: receipts })}</span>}
+      </div>
     </div>
-    {expanded && <div id={id} className="max-h-[min(22vh,14rem)] overflow-y-auto px-2 pb-1 [overflow-wrap:anywhere]">
+    {expanded && <div id={id} className="scrollbar-autohide max-h-[min(26vh,16rem)] overflow-y-auto overscroll-contain border-t border-[var(--color-border)] px-3 py-2 [overflow-wrap:anywhere] @[32rem]:px-4">
       {notice && <p aria-live="polite" className="mb-1 text-[var(--color-text-primary)]">{notice}</p>}
       <ResearchSources local={agent?.local} index={path?.sourceIndex} language={language}
         pending={!!agent?.searching || !!(running && path?.awaiting)}
@@ -104,14 +120,15 @@ function Plan({ messages, sessionId, path, request, running, interrupted }: {
         {path?.fileRequested && review?.status === 'checked' && review.noReadBack &&
           <p>{t('research.plan.noReadBack')}</p>}
         {original && <p>{t('research.tree.planOriginal')}</p>}
-        <ol className="list-decimal space-y-2 ps-4 marker:tabular-nums">
-          {goals.map(goal => {
+        <ol className="list-decimal divide-y divide-[var(--color-border)] ps-5 marker:font-medium marker:tabular-nums">
+          {goals.map((goal, index) => {
             const item = presentObjective(goal, language)
             const decision = review?.status === 'checked' && review.verdicts.get(item.id)
+            if (focused && decision && (decision.verdict === 'supported' || decision.verdict === 'refuted')) return null
             const trial = path?.trials?.get(item.id)
-            return <li key={item.id} className="ps-1">
+            return <li key={item.id} value={index + 1} className="space-y-1 py-2 ps-1 first:pt-1 last:pb-1">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <p className="min-w-0 font-medium text-[var(--color-text-primary)]" dir="auto">{item.question}</p>
+                <p className="min-w-0 text-[13px] font-semibold text-[var(--color-text-primary)]" dir="auto">{item.question}</p>
                 {path && <StudyEvidence messages={messages} turn={path.id} t={t} question={item.question}
                   key={decision ? JSON.stringify(decision.links?.map(link => link.id)) : 'pending'}
                   links={decision ? decision.links : undefined} failures={path.failures?.get(item.id)}
@@ -127,14 +144,18 @@ function Plan({ messages, sessionId, path, request, running, interrupted }: {
               {trial && <p className="tabular-nums">
                 {t(trial.key)}{trial.budget && <> · {t('research.plan.trialBudget', trial.budget)}</>}
               </p>}
-              <p>{t('research.workspace.alternative')} · <bdi>{item.alternative}</bdi></p>
-              <p>{t('research.workspace.method')} · <bdi>{item.test}</bdi></p>
+              <dl className="grid gap-x-3 gap-y-1 @[32rem]:grid-cols-[fit-content(10rem)_minmax(0,1fr)]">
+                <dt className="font-medium">{t('research.workspace.alternative')}</dt>
+                <dd className="text-[var(--color-text-primary)]"><bdi>{item.alternative}</bdi></dd>
+                <dt className="font-medium">{t('research.workspace.method')}</dt>
+                <dd className="text-[var(--color-text-primary)]"><bdi>{item.test}</bdi></dd>
+              </dl>
             </li>
           })}
         </ol>
       </> : (!path || running) && !interrupted ? <ol aria-label={t('research.plan.proposed')}
-        className="flex list-decimal flex-wrap gap-x-7 gap-y-0.5 ps-4">
-        {proposedSteps(request).map(step => <li key={step}>{t(step)}</li>)}
+        className="grid list-decimal gap-x-7 gap-y-1 ps-5 py-1 marker:font-medium marker:tabular-nums @[38rem]:grid-flow-col @[38rem]:auto-cols-fr">
+        {proposedSteps(request).map(step => <li key={step} className="ps-1">{t(step)}</li>)}
       </ol> : <p>{t('research.workspace.noReceipt')}</p>}
     </div>}
   </section>

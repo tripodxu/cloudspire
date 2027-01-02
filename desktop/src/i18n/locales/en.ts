@@ -181,6 +181,7 @@ export const en = {
   "research.plan.locateSource": "Check file versions and locate passages",
   "research.plan.count": "Tests · {count}",
   "research.plan.receipts": "Research receipts · {count}",
+  "research.plan.openOnly": "Open items only",
   "research.plan.only": "Plan only",
   "research.plan.revise": "Review needs revision",
   "research.plan.supported": "Supported by review",

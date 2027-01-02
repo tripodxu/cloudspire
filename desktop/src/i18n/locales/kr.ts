@@ -183,6 +183,7 @@ export const kr: Record<TranslationKey, string> = {
   "research.plan.locateSource": "파일 버전 확인 및 원문 위치 찾기",
   "research.plan.count": "검정 항목 · {count}",
   "research.plan.receipts": "연구 응답 · {count}",
+  "research.plan.openOnly": "미해결 항목만",
   "research.plan.only": "계획만 수립",
   "research.plan.revise": "검토 후 수정 필요",
   "research.plan.supported": "검토 결과 지지",

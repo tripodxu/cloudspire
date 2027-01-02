@@ -183,6 +183,7 @@ export const zh: Record<TranslationKey, string> = {
   "research.plan.locateSource": "核对文件版本，定位原文",
   "research.plan.count": "{count} 项检验",
   "research.plan.receipts": "已收到 {count} 条研究回执",
+  "research.plan.openOnly": "只看待补",
   "research.plan.only": "仅有计划",
   "research.plan.revise": "复核需修正",
   "research.plan.supported": "复核支持",

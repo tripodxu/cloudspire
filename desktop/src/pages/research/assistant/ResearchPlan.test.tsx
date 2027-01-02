@@ -244,6 +244,38 @@ it('keeps a plan distinct from a check and withdraws an old verdict on a later f
   }
 })
 
+it('focuses unresolved objectives in original order without hiding later evidence corrections', () => {
+  const ids = ['t', 'not-yet', 'uncertain', 'counter']
+  const verdicts = ['supported', 'blocked', 'inconclusive', 'refuted']
+  const objectives = ids.map(id => ({ ...goal, id, question: '检验目标 ' + id }))
+  const start = pair('plan', { action: 'plan', purpose: 'analysis', objectives },
+    { action: 'plan', status: 'planned', objectives: ids })
+  const checked = pair('check', { action: 'review', assessments: ids.map((id, i) => assessment(id, verdicts[i]!)) },
+    { action: 'review', status: 'partial', blocked: 1, assessments: ids.map((id, i) => proof(id, verdicts[i]!)).reverse() })
+  const card = (...steps: UIMessage[]) =>
+    <ResearchPlan sessionId="chat" running={false} messages={[user, ...start, ...steps]} />
+  const { rerender } = render(card(...checked))
+  const filter = screen.getByRole('button', { name: '只看待补' })
+  expect(filter).toHaveAttribute('aria-pressed', 'false')
+  fireEvent.click(filter)
+  const visible = () => screen.getAllByRole('listitem').map(li => li.getAttribute('value'))
+  expect(visible()).toEqual(['2', '3'])
+  expect(screen.getByRole('status')).toHaveTextContent('4 项中 2 项待补')
+  expect(screen.queryByText('检验目标 counter')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '研究计划' }))
+  expect(screen.queryByRole('listitem')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '研究计划' }))
+  expect(visible()).toEqual(['2', '3'])
+  const replaced = pair('inspect', { action: 'inspect' },
+    { action: 'inspect', status: 'working', recheck: { objectives: ['t'], reports: [] } })
+  rerender(card(...checked, ...replaced))
+  expect(visible()).toEqual(['1', '2', '3'])
+  expect(screen.getAllByRole('listitem')[0]).toHaveTextContent('资料已更新')
+  rerender(card(...checked, ...replaced, ...review('blocked')))
+  expect(screen.queryByRole('button', { name: '只看待补' })).toBeNull()
+  expect(visible()).toEqual(['1', '2', '3', '4'])
+})
+
 it('uses the complete repair receipt in plan order and identifies open goals without repeating claims', () => {
   const ticket = 'c'.repeat(24)
   const ids = ['t', 'failed', 'uncertain', 'counter']
