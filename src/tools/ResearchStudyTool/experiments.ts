@@ -10,12 +10,12 @@ import type { StudyReceipt } from './receipts.js'
 import { eventBranch, type EventCase } from './weather.js'
 import { note, objective } from './review.js'
 
-export const programTrialSteps = 'Before a permitted analysis run, plan and check units, times, masks and sample counts. ' +
-  'Use Write for authorized new or revised scripts only with available isolation. Otherwise use built-in calculations or identify the missing runner. Wait for a separate full Read of the exact script and read the original inputs. ' +
-  'Run one direct interpreter command using PowerShell for Windows drive paths or Bash for POSIX paths. ' +
-  'Use the same absolute script and input paths, literal arguments and brief stdout. ' +
-  'No inline code, chained commands, pipes or redirection. Await completion (TaskOutput for a pending job), then inspect. Preserve two requests for review and delivery. Never resubmit a running case. ' +
-  'Check programRead on the command receipt before trial. Start with step=control, objective and source=command id. A linked run alone cannot verify the science.'
+export const programTrialSteps = 'Plan and check units, times, masks and counts before running. ' +
+  'Write authorized scripts only with isolation, else use built-in calculations or report the gap. Require a separate full Read of the script and original inputs. ' +
+  'Run one direct interpreter with the same absolute paths, literal arguments and brief stdout. ' +
+  'Use PowerShell for Windows drives or Bash for POSIX. ' +
+  'No inline code, chains, pipes or redirection. For pending jobs await TaskOutput, never resubmit. Reserve two calls for review and delivery. ' +
+  'Then inspect the command receipt for programRead before trial with step=control, objective and source=command id. Linkage alone is not proof.'
 
 const metric = evidenceLink.shape.metric.unwrap()
 const report = z.strictObject({ sourceHash: z.string().regex(/^[a-f0-9]{12}$/), metric, value: z.number() })

@@ -70,7 +70,7 @@ test('the opening schema keeps every planning field and does not poison later AP
     return { structure: JSON.parse(structure), descriptions }
   }
   for (const [sent, schema, cap] of [
-    [first, openingStudyInput, 6_000], [full, baseStudyInput, 27_500], [staged, studyInput, 29_000],
+    [first, openingStudyInput, 5_200], [full, baseStudyInput, 27_500], [staged, studyInput, 29_000],
   ] as const) {
     if (!('input_schema' in sent)) throw new Error('Expected a research tool declaration')
     expect(contract(sent.input_schema)).toEqual(contract(flattenActionUnionSchema(schema)))

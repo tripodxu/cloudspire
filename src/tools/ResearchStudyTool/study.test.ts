@@ -15,6 +15,9 @@ test('the initial plan and subsequent review guide the same user language withou
       getToolPermissionContext: async () => { throw new Error('Unexpected permission request') },
     })
     expect(prompt).toContain('中文')
+    expect(prompt).toMatch(/中文.{0,45}计划/u)
+    expect(prompt).toMatch(/independent cases/i)
+    expect(prompt).toMatch(/hold.*out/i)
     expect(prompt).toMatch(/question.*alternative.*test.*claim.*limitation/)
     expect(prompt).toMatch(/titles.*quotes.*identifiers/)
   }

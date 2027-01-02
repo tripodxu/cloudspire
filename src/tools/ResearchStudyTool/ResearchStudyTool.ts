@@ -6,9 +6,9 @@ import { resultCheck } from './fileStep.js'
 import { STUDY_TOOL_NAME } from './receipts.js'
 import { baseStudyInput, openingStudyInput, studyInvocation } from './studySchemas.js'
 
-const planning = `Fill fields yourself. Reserve review and answer turns, plus write and readback for requested files. A plan grants no permission.
-Use the requested language or the user's language for question, alternative, test, hypothesis, counterexample, claim and limitation. 中文提问默认用中文。 Preserve original titles, exact quotes, identifiers, code, units, keys and enums.
-After brief inventory plan once. Group checks of each falsifiable prediction under a stable objective id. Use literature for claims, methods or arithmetic checked against published text alone. Use analysis to test data or run code. Each plan needs 1..8 objectives with a question, alternative and test of at least two characters each. Set matchFields for physical agreement or skill, not raw summaries. Justify any predeclared criterion and test on two independent cases. For event skill predeclare threshold and CSI or ETS, baseline and unique keys. Hold validation out of tuning. Compare on the same cases before replication.`
+const planning = `Plan once after inventory. Fill fields yourself. No new permissions. Only authorized public searches. For files reserve write and readback.
+Use the requested or user language for question, alternative, test, hypothesis, counterexample, claim and limitation. 中文提问默认用中文写计划和结论。 Preserve titles, exact quotes, identifiers, code, units, keys and enums.
+One stable id per prediction. Use literature for papers or arithmetic on published figures, analysis for data or code. Set matchFields for physical comparisons only. Justify criteria and test two independent cases. For event skill fix threshold, CSI or ETS, baseline and unique keys. Hold validation out of tuning. Compare matched cases before replication.`
 
 const guidance = `${planning}
 Shared field instructions apply to both comparison sides and all review links.
@@ -75,7 +75,7 @@ export const ResearchStudyTool = buildTool({
 
 // Before a plan, every other action would only ask the model to plan first.
 // Execution and discovery use the registered tool throughout.
-const openingHint = planning + ' Use inspect to list receipts. Plan only authorized public searches. A successful plan exposes the analysis and review actions. ' + programTrialSteps
+const openingHint = planning + ' Inspect receipts with inspect. Planning unlocks analysis and review. ' + programTrialSteps
 let openingView: Tool | undefined
 export function openingStudyTool() {
   return openingView ??= {
