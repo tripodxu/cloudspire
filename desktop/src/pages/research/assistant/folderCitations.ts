@@ -5,9 +5,10 @@ import {
 import { isCitationIndex, isResourceSelection, researchPreviewBytes, resourceKind } from '@/lib/desktopHost/researchResources'
 import { comparableTitle } from '../../../../../src/server/services/research/library/discoveryIdentity'
 import { normalizeArxiv, normalizeDoi } from '../../../../../src/shared/researchIdentifiers'
+import { noticeLine, publicationNotice, type PublicationNotice } from '../../../../../src/shared/researchPublicationStatus'
 import type { FolderDiscovery } from './folderDiscovery'
 
-type Original = CitationIdentity & { name: string; line: number }
+type Original = CitationIdentity & { name: string; line: number; notice?: PublicationNotice }
 export type FolderCitation = {
   status: 'match' | 'conflict' | 'missing' | 'unavailable'
   index: string
@@ -51,7 +52,7 @@ function printed(directory: string, name: string, text: string): Original | unde
   const title = lines[first]!.replace(/^(?:title|[题題]名|[标標][题題])\s*[:：]\s*/iu, '')
   const fields: CitationIdentity = { title }
   for (const line of lines.slice(first + 1, start)) {
-    if (!line) continue
+    if (!line || noticeLine(line)) continue
     const token = line.replace(/^(doi|arxiv)\s*：/iu, '$1:')
     const doi = normalizeDoi(token)
     const arxiv = doi ? undefined : normalizeArxiv(token)
@@ -64,7 +65,10 @@ function printed(directory: string, name: string, text: string): Original | unde
     } else if (!/^(?:(?:authors?|year|published|journal|作者|年份|期刊)\s*[:：]|\d{4}$)/iu.test(line)) return
   }
   const record = citationEntry(directory, fields)
-  if (record) return { ...record, name, line: first + 1 }
+  if (record) {
+    const notice = publicationNotice(text)
+    return { ...record, name, line: first + 1, ...(notice && { notice }) }
+  }
 }
 
 function draft(row: CitationIdentity) {

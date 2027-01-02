@@ -22,6 +22,21 @@ function compared() {
   return result
 }
 
+it('shows withdrawal and correction lines independently of a matching catalogue entry', async () => {
+  await ensureLocaleLoaded('zh')
+  useSettingsStore.setState({ locale: 'en' })
+  const entry = { index: 'index.json', entry: 1, status: 'match' as const }
+  const original = { name: 'primary.md', title: 'Observations', line: 1 }
+  const { rerender } = render(<FolderReviewResult question="请核对本地文献" review={{ incomplete: false, citations: [
+    { ...entry, original: { ...original, notice: { kind: 'withdrawn', line: 4 } } },
+    { ...entry, entry: 2, original: { ...original, notice: { kind: 'correction', line: 7 } } },
+  ] }} />)
+  expect(screen.getByText(/已撤稿/)).toHaveTextContent('L4')
+  expect(screen.getByText(/更正/)).toHaveTextContent('L7')
+  rerender(<FolderReviewResult question="请核对本地文献" review={{ incomplete: false, citations: [{ ...entry, original }] }} />)
+  expect(screen.queryByText(/已撤稿|更正/)).not.toBeInTheDocument()
+})
+
 it('keeps selected station IDs in source order and distinguishes source rows from the selected sample', async () => {
   await ensureLocaleLoaded('zh')
   useSettingsStore.setState({ locale: 'en' })

@@ -1,3 +1,4 @@
+import { publicationNotice } from '../../shared/researchPublicationStatus.js'
 import { z } from 'zod/v4'
 import { matchesEvidenceQuote } from '../../services/research/evidence.js'
 import { evidenceRefSchema, researchIdSchema } from '../../shared/research.js'
@@ -80,7 +81,7 @@ export function libraryPapers(history: History) {
     if (front.length) selected.headers.push(front.join('\n'))
   }
   return [...editions].flatMap(([id, item]) => {
-    if (invalid.has(id)) return []
+    if (invalid.has(id) || item.headers.some(text => publicationNotice(text)?.kind === 'withdrawn')) return []
     const { arxiv, ...publication } = item.citation
     const exact = item.headers.some(text => paperHeader(item.citation, text))
     // A journal PDF may have a preprint alias only in the catalog. Keep

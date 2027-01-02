@@ -241,6 +241,8 @@ export const kr: Record<TranslationKey, string> = {
   "research.review.noIndex": "확인 가능한 서지 정보와 원문 위치가 없습니다.",
   "research.review.conflict": "서지와 원문이 일치하지 않아 제외",
   "research.review.match": "로컬 항목 일치. 출판 여부와 본문 근거는 미확인",
+  "research.review.withdrawn": "원문에 철회 표시가 있어 결론의 근거로 사용할 수 없습니다.",
+  "research.review.correction": "원문에 정정 표시가 있습니다. 정정된 본문을 인용하세요.",
   "research.review.missing": "선택 범위에 원문 없음",
   "research.review.unavailable": "문헌 식별 미확인",
   "research.review.incomplete": "목록 일부만 확인했습니다. 읽은 자료에만 해당하는 결과입니다.",

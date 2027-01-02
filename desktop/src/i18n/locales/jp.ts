@@ -241,6 +241,8 @@ export const jp: Record<TranslationKey, string> = {
   "research.review.noIndex": "照合可能な書誌情報と原文の場所が見つかりません。",
   "research.review.conflict": "書誌と原文が一致しないため除外",
   "research.review.match": "手元の項目は一致。出版状況と本文の裏付けは未検証",
+  "research.review.withdrawn": "原文に撤回の表示があります。結論の根拠には使えません。",
+  "research.review.correction": "原文に訂正の表示があります。訂正後の本文を引用してください。",
   "research.review.missing": "選択範囲に原文なし",
   "research.review.unavailable": "文献の同一性を未確認",
   "research.review.incomplete": "目録は一部のみです。読み取った資料のみを対象としています。",

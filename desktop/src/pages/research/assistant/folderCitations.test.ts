@@ -25,6 +25,21 @@ function selection(files: Record<string, string>): FolderDiscovery {
 
 beforeEach(() => { preview.mockReset() })
 
+it('separates identity from publication notices without treating body text or cited works as a header', async () => {
+  const found = selection({
+    'index.json': JSON.stringify(['article.md', 'corrected.md', 'methods.md', 'old.md'].map(file => ({ ...record, file }))),
+    'article.md': text(title + '\n' + doi + '\nPublication status: Retracted'),
+    'corrected.md': text(title + '\n文章状态：已更正\n' + doi),
+    'methods.md': text(title + '\n' + doi) + '\nReferences\n[RETRACTED] Other article.',
+    'old.md': text(title + '\n' + doi + '\nStatus: Corrected\nThis article has been withdrawn.'),
+  })
+  const rows = await checkFolderCitations(directory, found, signal)
+  expect(rows.map(row => row.status)).toEqual(['match', 'match', 'match', 'match'])
+  expect(rows.map(row => row.original?.notice)).toEqual([
+    { kind: 'withdrawn', line: 3 }, { kind: 'correction', line: 2 }, undefined, { kind: 'withdrawn', line: 4 },
+  ])
+})
+
 it('resolves a listed sibling of a nested index without opening same-name papers elsewhere', async () => {
   const found = selection({
     'article.md': text(title + '\n' + doi),

@@ -1,6 +1,7 @@
 import { isRecallPrompt, parts } from '../../services/research/context/history.js'
 import { normalizeArxiv, normalizeDoi, paperUrl } from '../../shared/researchIdentifiers.js'
 import { authorYearCitation, narrativeCitation, reportingCitation } from '../../shared/researchProse.js'
+import { publicationNotice } from '../../shared/researchPublicationStatus.js'
 import { collectStudyReceipts, STUDY_TOOL_NAME, type StudyRow } from './receipts.js'
 import { libraryPapers } from './libraryPublications.js'
 import { descriptiveLinks, unsupportedInferences } from './analysisScope.js'
@@ -88,6 +89,8 @@ function linkedPapers(
       // review, or an explicit paper identity that failed verification.
       const located = locatePaperQuote(link, sources)
       if (!located) continue
+      // Recheck original bytes even for a review saved before notice handling.
+      if (publicationNotice(source.text)?.kind === 'withdrawn') continue
       const { identity, proof } = located
       const recorded = item.links.find((p: Record<string, unknown>) => {
         const scope = p?.scope as Record<string, unknown> | undefined

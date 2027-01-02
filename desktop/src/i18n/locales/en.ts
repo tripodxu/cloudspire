@@ -239,6 +239,8 @@ export const en = {
   "research.review.noIndex": "No usable bibliography and source locations were found.",
   "research.review.conflict": "Excluded due to conflicting identities",
   "research.review.match": "Local fields agree. Publication and claim support are unverified.",
+  "research.review.withdrawn": "The original is marked as withdrawn. Exclude it from supporting evidence.",
+  "research.review.correction": "The original carries a correction notice. Cite the corrected text.",
   "research.review.missing": "Source absent from the selection",
   "research.review.unavailable": "Identity unverified",
   "research.review.incomplete": "Partial inventory. Results cover only the sources read.",

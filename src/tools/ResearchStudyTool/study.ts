@@ -1,5 +1,6 @@
 import type { z } from 'zod/v4'
 import { reviewCitationAdvice } from '../../shared/researchProse.js'
+import { publicationNotice } from '../../shared/researchPublicationStatus.js'
 import { analysisGoal, requestsAnalysis } from '../../shared/analysisRequest.js'
 import { fingerprint } from '../../services/research/context/history.js'
 import { scoreTable, sharedTableSample, type TableSample } from './columns.js'
@@ -649,12 +650,18 @@ function assess(row: Assessment, state: State, issues: Issue[]) {
     const proof = auditLink(link, state.sources)
     if ('code' in proof) { warn(proof.code, proof.error, role); return [] }
     if (decisive && proof.section === 'abstract') warn('identity', 'Locate evidence in the body of the paper. An abstract alone is a lead.', role)
+    const notice = item?.kind === 'read' && proof.section ? publicationNotice(item.text) : undefined
+    if (decisive && notice?.kind === 'withdrawn' && row.papers?.[index]?.relation !== 'background') {
+      warn('identity', 'The original is marked withdrawn at L' + notice.line +
+        '. Keep it as background only. Use current independent evidence or qualify the finding.', role)
+    }
     // Attribute each individual link. A result elsewhere in this turn cannot
     // turn a quoted number, single observation or program listing into a test.
     const via = proof.row !== undefined ? 'observation' : proof.metric ? 'calculation'
       : proof.programRead ? 'program' : proof.section === 'body' ? 'paper' : 'excerpt'
     const run = via === 'calculation' && proof.metric && sameInputRun(state, proof.id, proof.metric)
     return [{ ...proof, via, ...(item?.scope && { scope: item.scope }), ...(run && { sameInputRun: run }),
+      ...(notice && { notice }),
       ...(row.papers && { relation: row.papers[index]!.relation }) }]
   })
   const review = state.plan.purpose === 'literature' && links.length === evidence.length
@@ -1000,6 +1007,9 @@ function reviewStudy(request: z.infer<typeof review>, state: State, history: His
         : '') +
       (state.plan.purpose === 'literature'
         ? 'Use the printed byline without expanding or rearranging names. Do not infer subgroup composition from marginal totals. Label assumptions and keep unverifiable allocations out of the findings. '
+        : '') +
+      (assessments.some(row => row.links.some(link => link.notice))
+        ? 'Cite corrected body values with the edition and notice line. Withdrawn sources are historical context only. '
         : '') +
       (citesBody ? 'Give each original its exact title, year and printed DOI when available. For a direct quote, copy the accepted quote field verbatim from the matching review input. Keep source and one-based receipt lines (line–endLine) together, one source per item. Paraphrase without quotation marks if unsure. Never infer printed pages or authors. Match each number to its population, variable, aggregation and time span. Distinguish sampling, event separation, duration and reporting windows. Limit claims to the scope shared by both sources. A proposed test must cover the claim. Separate shared inputs from independent checks. ' : '') +
       (partial ? 'Review is partial. Name the unresolved objectives, what is missing and the next test. ' : '') +

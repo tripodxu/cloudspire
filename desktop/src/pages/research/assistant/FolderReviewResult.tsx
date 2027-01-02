@@ -95,6 +95,9 @@ export function FolderReviewResult({ review, question }: { review: FolderReview,
             {original && <p><bdi>{original.name}</bdi> · L{original.line} · <bdi>
               {[original.title, original.doi, original.arxiv].filter(Boolean).join(' · ')}
             </bdi></p>}
+            {original?.notice && <p className="font-medium">
+              {t(`research.review.${original.notice.kind}`)} · L{original.notice.line}
+            </p>}
           </div>)}
       </section>}
       {review.incomplete && <p>{t('research.review.incomplete')}</p>}

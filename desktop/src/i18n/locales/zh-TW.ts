@@ -241,6 +241,8 @@ export const zh: Record<TranslationKey, string> = {
   "research.review.noIndex": "未讀到可核對的書目和原文位置。",
   "research.review.conflict": "書目與原文不一致，已排除",
   "research.review.match": "本機欄位相符，發表狀態和正文支持仍需核實",
+  "research.review.withdrawn": "原件標明已撤稿，不能用作結論依據",
+  "research.review.correction": "原件有更正標記，請按更正版正文引用",
   "research.review.missing": "入選範圍內缺少原文",
   "research.review.unavailable": "無法核驗書目身分",
   "research.review.incomplete": "目錄未完整核對，結果僅涵蓋已讀取的資料。",

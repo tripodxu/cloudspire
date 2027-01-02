@@ -32,6 +32,23 @@ function session() {
   return { rows, call, catalog, read, apply }
 }
 
+test('a retracted edition cannot lend its DOI or quote to an isolated library answer', () => {
+  const s = session()
+  s.catalog()
+  s.read(passage(header.replace('Abstract', 'This article has been retracted.\nAbstract'), 1))
+  const block = { ...passage(quote, 2), section: 'results' }
+  s.call({ action: 'resolve', ref: block.ref }, { ...block, status: 'verified' })
+  expect(s.apply(paper.doi)).not.toContain(paper.doi)
+  expect(s.apply('The paper reported “' + quote + '”')).not.toContain(quote)
+  // An overlapping read that omitted the notice cannot silently restore it.
+  s.read()
+  expect(s.apply(paper.doi)).not.toContain(paper.doi)
+  const corrected = session()
+  corrected.catalog()
+  corrected.read(passage(header.replace('Abstract', 'Publication status: Corrected\nAbstract'), 1))
+  expect(corrected.apply(paper.doi)).toBe(paper.doi)
+})
+
 test('an isolated paper chat verifies catalog fields against the selected original and checks body quotations', () => {
   const s = session()
   const citation = '《' + paper.title + '》 (Analyst, 2021) https://doi.org/' + paper.doi

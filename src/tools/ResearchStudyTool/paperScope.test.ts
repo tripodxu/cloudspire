@@ -8,7 +8,7 @@ const definition = 'For each station we selected the largest storm total within 
 const result = 'The maximum single-event rainfall was 82.4 mm.'
 
 function comparison(first = result, second = 'A peak storm total of 74 mm was observed.', method = definition,
-  excerpt = first, secondMethod = method) {
+  excerpt = first, secondMethod = method, notice?: string) {
   const rows: StudyRow[] = [{ type: 'user', uuid: 'human', message: { content: 'Compare observations.' } }]
   function pair(name: string, input: object, output: object, content = JSON.stringify(output)) {
     const id = String(rows.length)
@@ -29,7 +29,8 @@ function comparison(first = result, second = 'A peak storm total of 74 mm was ob
   function original(author: string, passage: string, quote = passage, doi = '10.1234/site-' + author[0], reader = 'mcp__test__read') {
     const paper = { title: 'Observations by ' + author, doi, author, year: 2022 }
     const scope = author === 'B. Reader' ? secondMethod : method
-    const text = [paper.title, author, '2022', paper.doi, 'Methods', scope, 'Results', passage].join('\n')
+    const status = notice && author === 'A. Field' ? [notice] : []
+    const text = [paper.title, author, '2022', paper.doi, ...status, 'Methods', scope, 'Results', passage].join('\n')
     if (reader.startsWith('mcp__')) {
       pair(reader, { name: author }, {
         name: author, sha256: createHash('sha256').update(text).digest('hex'), offset: 0, next: null, text,
@@ -63,6 +64,36 @@ function comparison(first = result, second = 'A peak storm total of 74 mm was ob
 function findings(s: ReturnType<typeof comparison>) {
   return { papers: [s.basis, s.check].map(link => ({ ...link, relation: 'supports' })), basis: undefined, check: undefined }
 }
+
+test('an explicit withdrawal keeps the source for inspection but cannot support a scientific finding', () => {
+  const s = comparison(undefined, undefined, undefined, undefined, undefined, 'Publication status: Retracted')
+  expect(s.review(result)).toMatchObject({ status: 'revise', issues: [{ code: 'identity', link: 'basis' }] })
+  expect(s.review(result, { ...findings(s) })).toMatchObject({ status: 'revise', issues: [{ code: 'identity', link: 'papers[0]' }] })
+  expect(s.review(result, { verdict: 'inconclusive', limitation: 'Check the withdrawal notice.' })).toMatchObject({
+    status: 'partial', assessments: [{ links: [{ notice: { kind: 'withdrawn', line: 5 } }, { section: 'body' }] }],
+  })
+  const show = s.display()
+  expect(show(s.basis.paper.doi)).not.toContain(s.basis.paper.doi)
+  expect(show(s.check.paper.doi)).toBe(s.check.paper.doi)
+})
+
+test('a withdrawn original may still be listed as historical background beside independent current work', () => {
+  const study = comparison(undefined, undefined, undefined, undefined, undefined, 'Status: Withdrawn')
+  const other = study.original('C. Author', 'The rain gauge recorded 13 mm of rainfall.')
+  const papers = [{ ...study.basis, relation: 'background' },
+    { ...study.check, relation: 'supports' }, { ...other, relation: 'supports' }]
+  expect(study.review('Both studies report measured precipitation.', { papers, basis: undefined, check: undefined }))
+    .toMatchObject({ status: 'reviewed', assessments: [{ synthesis: { supports: 2 } }] })
+})
+
+test('a correction carries a printed locator and the corrected body remains reviewable', () => {
+  const s = comparison(undefined, undefined, undefined, undefined, undefined, '文章状态：已更正')
+  expect(s.review(result)).toMatchObject({ status: 'reviewed', assessments: [{
+    links: [{ notice: { kind: 'correction', line: 5 } }, { section: 'body' }],
+  }] })
+  expect(s.display()(s.basis.paper.doi)).toBe(s.basis.paper.doi)
+  expect(s.review('《' + s.basis.paper.title + '》报告单场降水为 11 毫米。').status).toBe('revise')
+})
 
 test('allocating a pooled sample to each region requires an explicit denominator in that source', () => {
   const a = 'We used 42 stations across six regions. Each region had the same total number of records.'
