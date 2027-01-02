@@ -74,6 +74,14 @@ test('the opening schema keeps every planning field and does not poison later AP
   ] as const) {
     if (!('input_schema' in sent)) throw new Error('Expected a research tool declaration')
     expect(contract(sent.input_schema)).toEqual(contract(flattenActionUnionSchema(schema)))
+    // Check the actual request too: compact prose relies on these limits.
+    const note = { type: 'string', minLength: 2, maxLength: 600 }
+    expect(sent.input_schema).toMatchObject({ properties: { objectives: {
+      minItems: 1, maxItems: 8, items: {
+        required: expect.arrayContaining(['id', 'question', 'alternative', 'test']),
+        properties: { question: note, alternative: note, test: note },
+      },
+    } } })
     expect(Buffer.byteLength(JSON.stringify(sent))).toBeLessThan(cap)
   }
 })
