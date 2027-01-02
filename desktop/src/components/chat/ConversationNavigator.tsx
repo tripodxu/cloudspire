@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useAnchoredPosition } from '@/hooks/useAnchoredPosition'
 import { createPortal } from 'react-dom'
 import { Paperclip } from 'lucide-react'
 import { useTranslation } from '../../i18n'
@@ -157,8 +158,10 @@ export const ConversationNavigator = memo(function ConversationNavigator({
   onNavigate: (item: ConversationNavigationItem) => void
 }) {
   const t = useTranslation()
-  const [previewItemId, setPreviewItemId] = useState<string | null>(null)
-  const [previewPosition, setPreviewPosition] = useState({ left: 0, top: 0 })
+  const previewId = useId()
+  const [preview, setPreview] = useState<{ id: string; current: HTMLButtonElement } | null>(null)
+  const emptyAnchor = useRef<HTMLButtonElement>(null)
+  const floatingRef = useRef<HTMLDivElement>(null)
   const [pointerIndex, setPointerIndex] = useState<number | null>(null)
   const [focusIndex, setFocusIndex] = useState<number | null>(null)
   const markerRefs = useRef(new Map<string, HTMLButtonElement>())
@@ -166,21 +169,17 @@ export const ConversationNavigator = memo(function ConversationNavigator({
     () => selectVisibleNavigationItems(items, activeItemId, activeItemIndex),
     [items, activeItemId, activeItemIndex],
   )
-  const previewItem = useMemo(() => previewItemId === null ? null : (
-    displayItems.find((item) => item.id === previewItemId)
-      ?? items.find((item) => item.id === previewItemId)
-      ?? null
-  ), [displayItems, items, previewItemId])
+  // A marker removed by virtualization cannot anchor a preview. Looking
+  // through the entire transcript here also defeated the bounded rail.
+  const previewItem = preview && displayItems.find(item => item.id === preview.id)
+  const { style } = useAnchoredPosition({
+    open: !!previewItem, anchorRef: preview ?? emptyAnchor, floatingRef, placement: 'right-center', trackAnchor: true,
+  })
   const modeStyles = NAVIGATION_MODE_STYLES[mode]
   const interactionIndex = pointerIndex ?? focusIndex
 
   const openPreview = (itemId: string, marker: HTMLButtonElement) => {
-    const rect = marker.getBoundingClientRect()
-    setPreviewPosition({
-      left: rect.right + 6,
-      top: Math.min(window.innerHeight - 88, Math.max(88, rect.top + rect.height / 2)),
-    })
-    setPreviewItemId(itemId)
+    setPreview(previous => previous?.current === marker ? previous : { id: itemId, current: marker })
   }
 
   useEffect(() => {
@@ -233,10 +232,27 @@ export const ConversationNavigator = memo(function ConversationNavigator({
                 data-turn-number={item.turnNumber}
                 aria-label={`${turnLabel}: ${item.preview}`}
                 aria-current={isActive ? 'location' : undefined}
-                aria-describedby={previewItemId === item.id ? 'conversation-navigation-preview' : undefined}
+                aria-describedby={previewItem?.id === item.id ? previewId : undefined}
+                onKeyDown={event => {
+                  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                  if (event.key === 'Escape' && previewItem) {
+                    event.stopPropagation()
+                    setPreview(null)
+                    return
+                  }
+                  const target = event.key === 'ArrowUp' ? itemIndex - 1
+                    : event.key === 'ArrowDown' ? itemIndex + 1
+                    : event.key === 'Home' ? 0
+                    : event.key === 'End' ? displayItems.length - 1 : null
+                  if (target === null) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const next = displayItems[target]
+                  if (next) markerRefs.current.get(next.id)?.focus()
+                }}
                 onMouseEnter={(event) => openPreview(item.id, event.currentTarget)}
                 onMouseLeave={(event) => {
-                  if (document.activeElement !== event.currentTarget) setPreviewItemId(null)
+                  if (document.activeElement !== event.currentTarget) setPreview(null)
                 }}
                 onFocus={(event) => {
                   setFocusIndex(itemIndex)
@@ -244,7 +260,7 @@ export const ConversationNavigator = memo(function ConversationNavigator({
                 }}
                 onBlur={() => {
                   setFocusIndex(null)
-                  setPreviewItemId(null)
+                  setPreview(null)
                 }}
                 onClick={() => onNavigate(item)}
                 className={`group flex h-3 items-center rounded-[var(--radius-sm)] focus-visible:outline-none ${modeStyles.button}`}
@@ -272,11 +288,12 @@ export const ConversationNavigator = memo(function ConversationNavigator({
       </div>
       {previewItem ? createPortal(
         <div
-          id="conversation-navigation-preview"
+          ref={floatingRef}
+          id={previewId}
           data-testid="conversation-navigation-preview"
           role="tooltip"
-          className="dropdown-glass popover-motion fixed z-[var(--z-tooltip)] w-[min(320px,calc(100vw-88px))] -translate-y-1/2 rounded-[var(--radius-xl)] px-3.5 py-2.5 text-left"
-          style={{ left: previewPosition.left, top: previewPosition.top }}
+          className="dropdown-glass popover-motion fixed z-[var(--z-tooltip)] w-[min(320px,calc(100vw-88px))] pointer-events-none rounded-[var(--radius-xl)] px-3.5 py-2.5 text-left"
+          style={style}
         >
           <div className="mb-1 text-[11px] font-medium tabular-nums text-[var(--color-text-tertiary)]">
             {t('chat.conversationNavigator.turn', {

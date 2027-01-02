@@ -318,6 +318,20 @@ describe('useAnchoredPosition', () => {
     expect(probe.getAttribute('data-visibility')).toBe('hidden')
   })
 
+  it('centers a side preview using its real height, flipping sides and clamping near the edge', () => {
+    const floating = { width: 300, height: 120 }
+    const centered = renderAnchored({
+      anchor: { top: 300, bottom: 312, left: 850, right: 874 }, placement: 'right-center', floating,
+    })
+    expect(centered.placement).toBe('left-center')
+    expect(centered.style).toMatchObject({ left: 544, top: 246 })
+    const below = renderAnchored({
+      anchor: { top: 780, bottom: 792, left: 10, right: 34 }, placement: 'left-center', floating,
+    })
+    expect(below.placement).toBe('right-center')
+    expect(below.style).toMatchObject({ left: 40, top: 672 })
+  })
+
   it('supports right-start and left-start horizontal placements with viewport flipping and vertical clamping', () => {
     const rightSide = renderAnchored({
       anchor: { top: 100, bottom: 120, left: 40, right: 270 },

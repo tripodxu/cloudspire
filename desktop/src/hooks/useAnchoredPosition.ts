@@ -7,6 +7,8 @@ export type AnchoredPlacement =
   | 'top-end'
   | 'right-start'
   | 'left-start'
+  | 'left-center'
+  | 'right-center'
 
 export type AnchoredRect = Pick<DOMRect, 'top' | 'right' | 'bottom' | 'left'>
 
@@ -35,6 +37,8 @@ export type UseAnchoredPositionOptions = AnchorSource & {
    * silently clipped by it.
    */
   clampHeight?: boolean
+  /** Follow a moving marker while the overlay is visible. */
+  trackAnchor?: boolean
 }
 
 export type AnchoredPosition = {
@@ -70,6 +74,7 @@ export function useAnchoredPosition({
   flip = true,
   shift = true,
   clampHeight = false,
+  trackAnchor = false,
 }: UseAnchoredPositionOptions): AnchoredPosition {
   const [state, setState] = useState<{
     top: number
@@ -92,8 +97,9 @@ export function useAnchoredPosition({
     let top: number
     let left: number
 
-    if (placement === 'right-start' || placement === 'left-start') {
-      const wantsLeft = placement === 'left-start'
+    if (placement.startsWith('right-') || placement.startsWith('left-')) {
+      const wantsLeft = placement.startsWith('left-')
+      const centered = placement.endsWith('-center')
       left = wantsLeft ? anchorBox.left - width - offset : anchorBox.right + offset
 
       if (flip && width > 0) {
@@ -103,7 +109,7 @@ export function useAnchoredPosition({
           const flipped = anchorBox.left - width - offset
           if (flipped >= viewportMargin) {
             left = flipped
-            resolved = 'left-start'
+            resolved = centered ? 'left-center' : 'left-start'
           } else {
             left = Math.max(viewportMargin, viewportWidth - width - viewportMargin)
           }
@@ -111,7 +117,7 @@ export function useAnchoredPosition({
           const flipped = anchorBox.right + offset
           if (flipped + width <= viewportWidth - viewportMargin) {
             left = flipped
-            resolved = 'right-start'
+            resolved = centered ? 'right-center' : 'right-start'
           } else {
             left = viewportMargin
           }
@@ -122,7 +128,7 @@ export function useAnchoredPosition({
         left = Math.max(viewportMargin, Math.min(left, viewportWidth - width - viewportMargin))
       }
 
-      top = anchorBox.top - 8
+      top = centered ? (anchorBox.top + anchorBox.bottom - height) / 2 : anchorBox.top - 8
       if (shift && height > 0) {
         top = Math.max(viewportMargin, Math.min(top, viewportHeight - height - viewportMargin))
       } else if (top < viewportMargin) {
@@ -169,7 +175,9 @@ export function useAnchoredPosition({
       ? Math.max(0, viewportHeight - viewportMargin - top)
       : null
 
-    setState({ top, left, maxHeight, placement: resolved, ready: true })
+    setState(previous => previous.ready && previous.top === top && previous.left === left &&
+      previous.maxHeight === maxHeight && previous.placement === resolved
+      ? previous : { top, left, maxHeight, placement: resolved, ready: true })
   }, [
     anchorRect?.top,
     anchorRect?.right,
@@ -195,7 +203,28 @@ export function useAnchoredPosition({
       return
     }
     measure()
-  }, [open, measure])
+    if (!trackAnchor) return
+    // Limit geometry reads to a single frame for nested scrolling containers.
+    let frame: number | undefined
+    const reposition = () => {
+      if (frame !== undefined) return
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        measure()
+      })
+    }
+    window.addEventListener('resize', reposition)
+    window.addEventListener('scroll', reposition, true)
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(reposition) : null
+    if (anchorRef?.current) observer?.observe(anchorRef.current)
+    if (floatingRef.current) observer?.observe(floatingRef.current)
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame)
+      observer?.disconnect()
+      window.removeEventListener('resize', reposition)
+      window.removeEventListener('scroll', reposition, true)
+    }
+  }, [open, measure, trackAnchor, anchorRef, floatingRef])
 
   return {
     style: {

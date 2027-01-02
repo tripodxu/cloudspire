@@ -280,6 +280,32 @@ describe('ConversationNavigator', () => {
     expect(markerVisualWidth(markers[1]!)).toBe(10)
   })
 
+  it('keeps previews local to one rail, follows keyboard navigation and dismisses on Escape', () => {
+    const items = ['One', 'Two', 'Three'].map((preview, i) => ({
+      preview, turnNumber: i + 1, id: preview, renderItemKey: preview, renderIndex: i, attachmentCount: 0,
+    }))
+    const onNavigate = vi.fn()
+    const rail = <ConversationNavigator mode="compact" items={items} activeItemId="One" onNavigate={onNavigate} />
+    render(<>{rail}{rail}</>)
+    const [first, second, last, other] = screen.getAllByRole('button') as HTMLButtonElement[]
+    fireEvent.mouseEnter(other!)
+    fireEvent.focus(first!)
+    expect(screen.getAllByRole('tooltip')).toHaveLength(2)
+    expect(other!.getAttribute('aria-describedby')).not.toBe(first!.getAttribute('aria-describedby'))
+    fireEvent.mouseLeave(other!)
+    fireEvent.keyDown(first!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(second)
+    expect(screen.getByRole('tooltip').textContent).toContain('Two')
+    fireEvent.keyDown(second!, { key: 'End' })
+    expect(document.activeElement).toBe(last)
+    fireEvent.keyDown(last!, { key: 'Home' })
+    expect(document.activeElement).toBe(first)
+    fireEvent.keyDown(first!, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(first!.hasAttribute('aria-describedby')).toBe(false)
+    expect(onNavigate).not.toHaveBeenCalled()
+  })
+
   it('shows the preview on hover or focus and navigates on click', () => {
     const onNavigate = vi.fn()
     const item = {
