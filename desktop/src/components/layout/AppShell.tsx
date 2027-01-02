@@ -1,6 +1,7 @@
 import { TaskEditorHost } from '@/components/tasks/TaskEditorHost'
 import { ThemeDiyStudioHost } from '@/features/themeDiy/ThemeDiyStudioHost'
 import { ThemeVisualBackdrop } from '@/features/themeDiy/ThemeVisualBackdrop'
+import { WorkspaceSceneryBackdrop } from './WorkspaceSceneryBackdrop'
 import { attachThemeStateBroadcastSync, useCustomThemeStore } from '@/stores/customThemeStore'
 import { useScheduledTasksSync } from '@/hooks/useScheduledTasksSync'
 import { Monitor } from 'lucide-react'
@@ -470,6 +471,7 @@ export function AppShell() {
 
   const isRightSidebar = sidebarPosition === 'right'
   const standalone = rapid || settings
+  const isSceneryReading = Boolean(activeTabId && activeTab)
   const showRightSidebarWindowControls = !standalone && isRightSidebar && hasCustomWindowControls()
 
   return (
@@ -516,6 +518,7 @@ export function AppShell() {
         data-sidebar-state={sidebarOpen ? 'open' : 'closed'}
         data-sidebar-position={sidebarPosition}
         data-canvas-inset="false"
+        data-scenery-reading={isSceneryReading ? 'true' : 'false'}
         className={`relative min-w-0 flex-1 flex flex-col overflow-hidden v6c-main-canvas ${
           isWorkspaceFullscreen || standalone
             ? ''
@@ -524,6 +527,7 @@ export function AppShell() {
               : 'border-l border-[var(--color-border)]'
         }`}
       >
+        <WorkspaceSceneryBackdrop reading={isSceneryReading} />
         {!rapid && <ThemeVisualBackdrop surface="canvas" hideCornerMascot={!isActiveChatTab && !settings} />}
         <div className="relative z-[3] flex min-h-0 flex-1 flex-col overflow-hidden">
           <WorkspaceHeaderProvider>

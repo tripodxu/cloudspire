@@ -1,6 +1,7 @@
 import { ArrowUpRight, Monitor, Moon, Settings2, Sun, X } from 'lucide-react'
 import { memo, useId, useRef, useState } from 'react'
 import { ModelSelector } from '@/components/controls/ModelSelector'
+import { WorkspaceSceneryPicker } from '@/components/settings/WorkspaceSceneryPicker'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
@@ -188,6 +189,12 @@ function QuickAppearance() {
           { value: 'system', label: t('quickSettings.system'), title: t('settings.general.appearance.followSystem'), icon: <Monitor size={14} strokeWidth={1.75} aria-hidden="true" /> },
         ]}
       />
+      <div className="mt-4">
+        <p className="mb-2 text-[12px] font-medium text-[var(--color-text-secondary)]">
+          {t('quickSettings.scenery')}
+        </p>
+        <WorkspaceSceneryPicker compact />
+      </div>
       <QuickFontSize />
     </section>
   )

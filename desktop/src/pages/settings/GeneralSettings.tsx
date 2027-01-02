@@ -41,6 +41,7 @@ import { useSessionStore } from '../../stores/sessionStore'
 import { useUIStore, type GeneralSettingsCategory, type SidebarPosition } from '../../stores/uiStore'
 import { useCustomThemeStore } from '../../stores/customThemeStore'
 import { CustomThemeGallery } from '../../features/themeDiy/CustomThemeGallery'
+import { WorkspaceSceneryPicker } from '@/components/settings/WorkspaceSceneryPicker'
 import { useOpenTargetStore, type FileLinkOpenMode } from '../../stores/openTargetStore'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
 import { getDesktopHost, type MigrationStatus } from '../../lib/desktopHost'
@@ -1177,7 +1178,12 @@ export function GeneralSettings({ initialCategory = 'appearance', searchRequest 
           t('settings.general.appearance.sidebarPositionRight'),
         ]),
         t('themeDiy.entryButton'),
-        'theme dark light palette sidebar diy 主题 浅色 深色 跟随系统 侧边栏 皮肤',
+        t('settings.general.appearance.sceneryTitle'),
+        t('settings.general.appearance.sceneryDescription'),
+        t('settings.general.appearance.sceneryPlain'),
+        t('settings.general.appearance.sceneryCloud'),
+        t('settings.general.appearance.scenerySilk'),
+        'theme dark light palette sidebar diy scenery backdrop wallpaper cloudsea silk 主题 浅色 深色 跟随系统 侧边栏 皮肤 背景 风景 云海 流光 纯净',
       ]),
       zoom: matchSection([
         t('settings.general.uiZoom'),
@@ -1722,6 +1728,17 @@ export function GeneralSettings({ initialCategory = 'appearance', searchRequest 
               />
             </>
           )}
+          <SettingsBlock className="px-4 py-3.5">
+            <div className="mb-2.5">
+              <div className="text-[13px] font-medium text-[var(--color-text-primary)]">
+                {t('settings.general.appearance.sceneryTitle')}
+              </div>
+              <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">
+                {t('settings.general.appearance.sceneryDescription')}
+              </p>
+            </div>
+            <WorkspaceSceneryPicker className="max-w-[440px]" />
+          </SettingsBlock>
           {!compactAppearance && sidebarControl}
         </SettingsGroup>
       </SettingsSection>

@@ -36,8 +36,17 @@ import {
   writeStoredSidebarPosition,
   type SidebarPosition,
 } from '../lib/sidebarPosition'
+import {
+  normalizeWorkspaceScenery,
+  paintDocumentWorkspaceScenery,
+  readStoredWorkspaceScenery,
+  subscribeWorkspaceSceneryStorage,
+  WORKSPACE_SCENERY_STORAGE_KEY,
+  writeStoredWorkspaceScenery,
+  type WorkspaceScenery,
+} from '../lib/workspaceScenery'
 
-export { SIDEBAR_POSITION_STORAGE_KEY, type SidebarPosition }
+export { SIDEBAR_POSITION_STORAGE_KEY, WORKSPACE_SCENERY_STORAGE_KEY, type SidebarPosition, type WorkspaceScenery }
 
 const ACTIVE_SETTINGS_TAB_STORAGE_KEY = 'cloudspire-active-settings-tab'
 const SIDEBAR_WIDTH_STORAGE_KEY = 'cloudspire-sidebar-width'
@@ -184,9 +193,11 @@ function notifyHostAppearance(theme: ThemeMode, followSystem: boolean, lightThem
 let stopSystemAppearanceWatch: (() => void) | null = null
 let stopStorageSync: (() => void) | null = null
 let stopCustomOverlaySync: (() => void) | null = null
+let stopScenerySync: (() => void) | null = null
 
 export function initializeTheme() {
   const state = useUIStore.getState()
+  paintDocumentWorkspaceScenery(state.workspaceScenery)
   const expectedGround = isDarkTheme(state.theme) ? 'dark' : 'light'
   const hydratedCustom = hydrateCachedCustomThemeOverlay({
     followSystem: state.followSystemTheme,
@@ -250,6 +261,14 @@ export function initializeTheme() {
     if (typeof document !== 'undefined') paintDocumentTheme(theme)
   })
 
+  stopScenerySync?.()
+  stopScenerySync = subscribeWorkspaceSceneryStorage((scenery) => {
+    paintDocumentWorkspaceScenery(scenery)
+    if (useUIStore.getState().workspaceScenery !== scenery) {
+      useUIStore.setState({ workspaceScenery: scenery })
+    }
+  })
+
   stopCustomOverlaySync?.()
   stopCustomOverlaySync = subscribeCustomThemeOverlayStorage((overlay) => {
     if (overlay) {
@@ -276,6 +295,14 @@ export function teardownTheme() {
   stopSystemAppearanceWatch = null
   stopStorageSync?.()
   stopStorageSync = null
+  stopScenerySync?.()
+  stopScenerySync = subscribeWorkspaceSceneryStorage((scenery) => {
+    paintDocumentWorkspaceScenery(scenery)
+    if (useUIStore.getState().workspaceScenery !== scenery) {
+      useUIStore.setState({ workspaceScenery: scenery })
+    }
+  })
+
   stopCustomOverlaySync?.()
   stopCustomOverlaySync = null
 }
@@ -357,6 +384,8 @@ type UIStore = {
   sidebarWidth: number
   /** Which edge of the desktop window the primary navigation sidebar docks to. */
   sidebarPosition: SidebarPosition
+  /** Ambient canvas scenery (`plain` default, `cloud`, or `silk`). */
+  workspaceScenery: WorkspaceScenery
   activeView: ActiveView
   activeSettingsTab: SettingsTab
   pendingSettingsTab: SettingsTab | null
@@ -383,6 +412,7 @@ type UIStore = {
   setSidebarOpen: (open: boolean) => void
   setSidebarWidth: (width: number) => void
   setSidebarPosition: (position: SidebarPosition) => void
+  setWorkspaceScenery: (scenery: WorkspaceScenery) => void
   setActiveView: (view: ActiveView) => void
   setActiveSettingsTab: (tab: SettingsTab) => void
   setPendingSettingsTab: (tab: SettingsTab | null) => void
@@ -417,6 +447,7 @@ export const useUIStore = create<UIStore>((set) => ({
   sidebarOpen: true,
   sidebarWidth: getStoredSidebarWidth(),
   sidebarPosition: readStoredSidebarPosition(),
+  workspaceScenery: readStoredWorkspaceScenery(),
   activeView: 'code',
   activeSettingsTab: getStoredSettingsTab(),
   pendingSettingsTab: null,
@@ -496,6 +527,12 @@ export const useUIStore = create<UIStore>((set) => ({
     const normalized = normalizeSidebarPosition(position)
     writeStoredSidebarPosition(normalized)
     set({ sidebarPosition: normalized })
+  },
+  setWorkspaceScenery: (scenery) => {
+    const normalized = normalizeWorkspaceScenery(scenery)
+    writeStoredWorkspaceScenery(normalized)
+    paintDocumentWorkspaceScenery(normalized)
+    set({ workspaceScenery: normalized })
   },
   setActiveView: (view) => set({ activeView: view }),
   setActiveSettingsTab: (tab) => {

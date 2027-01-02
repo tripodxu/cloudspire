@@ -61,7 +61,10 @@ export function NewSessionStarter({
   }
 
   return (
-    <div data-testid="new-session-starter" className="flex w-full flex-col items-center">
+    <div
+      data-testid="new-session-starter"
+      className="new-session-starter-shell flex w-full max-w-[720px] flex-col items-center"
+    >
       {recent.length > 0 && (
         <SegmentedControl
           label={t('empty.suggestions')}
@@ -85,6 +88,7 @@ export function NewSessionStarter({
             key={id}
             variant="secondary"
             size="base"
+            className="motion-safe:transition-transform motion-safe:duration-150 motion-safe:hover:-translate-y-px"
             icon={<Icon size={14} strokeWidth={1.75} className="text-[var(--color-text-tertiary)]" aria-hidden="true" />}
             onClick={() => onSuggestion(t(key))}
           >

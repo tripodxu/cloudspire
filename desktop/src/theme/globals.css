@@ -4208,8 +4208,108 @@ html[data-theme='dark'] .pet-panel-toggle:hover {
   .pet-session-row,
   .pet-panel-toggle,
   .pet-sprite,
-  .pet-session-indicator.is-running {
+  .pet-session-indicator.is-running,
+  .workspace-scenery-backdrop,
+  .workspace-scenery-thumb {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ─── Workspace Scenery Backdrop (Porcelain-Air elevation) ────────────────
+   Opt-in home atmosphere (`cloud` day/night mountain sea or `silk` soft
+   aurora). Automatically softens on active conversations (`data-reading=true`)
+   so foreground reading text always maintains full WCAG contrast. */
+.workspace-scenery-backdrop {
+  opacity: 0.92;
+}
+
+.workspace-scenery-backdrop[data-scenery="silk"] {
+  opacity: 0.8;
+}
+
+.workspace-scenery-backdrop[data-reading="true"] {
+  opacity: 0.08;
+}
+
+html[data-theme="dark"] .workspace-scenery-backdrop {
+  opacity: 0.88;
+}
+
+html[data-theme="dark"] .workspace-scenery-backdrop[data-scenery="silk"] {
+  opacity: 0.74;
+}
+
+html[data-theme="dark"] .workspace-scenery-backdrop[data-reading="true"] {
+  opacity: 0.16;
+}
+
+html[data-reduced-transparency="true"] .workspace-scenery-backdrop {
+  opacity: 0.2;
+}
+
+html[data-reduced-transparency="true"] .workspace-scenery-backdrop[data-reading="true"] {
+  opacity: 0.05;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-scenery-backdrop {
+    transition: opacity 320ms ease;
+  }
+
+  .workspace-scenery-thumb:hover {
+    transform: translateY(-1px);
+  }
+}
+
+.workspace-scenery-sky-veil {
+  background: linear-gradient(
+    to bottom,
+    rgba(var(--cc-bg-rgb), 0.16) 0%,
+    rgba(var(--cc-bg-rgb), 0) 68%,
+    rgba(var(--cc-bg-rgb), 0.08) 100%
+  );
+}
+
+html[data-theme="dark"] .workspace-scenery-sky-veil {
+  background: linear-gradient(
+    to bottom,
+    rgba(var(--cc-bg-rgb), 0.24) 0%,
+    rgba(var(--cc-bg-rgb), 0.06) 52%,
+    rgba(var(--cc-bg-rgb), 0.22) 100%
+  );
+}
+
+.workspace-scenery-silk {
+  background:
+    radial-gradient(ellipse 76% 56% at 18% 110%, rgba(147, 107, 165, 0.34) 0%, rgba(218, 171, 182, 0.26) 36%, rgba(255, 223, 200, 0.24) 62%, transparent 76%),
+    radial-gradient(ellipse 78% 60% at 92% 100%, rgba(155, 154, 229, 0.32) 0%, rgba(228, 223, 252, 0.28) 58%, transparent 86%),
+    linear-gradient(162deg, var(--color-surface) 0%, var(--color-surface-elevated) 54%, var(--color-surface) 100%);
+}
+
+html[data-theme="dark"] .workspace-scenery-silk {
+  background:
+    radial-gradient(ellipse 66% 62% at 16% 108%, rgba(87, 56, 104, 0.56) 0%, rgba(135, 73, 103, 0.32) 38%, transparent 76%),
+    radial-gradient(ellipse 74% 58% at 86% 96%, rgba(59, 59, 139, 0.54) 0%, rgba(49, 48, 100, 0.34) 58%, transparent 84%),
+    linear-gradient(148deg, var(--color-surface) 0%, var(--color-surface-elevated) 100%);
+}
+
+.workspace-scenery-plain-preview {
+  background: linear-gradient(145deg, var(--color-surface) 0%, var(--color-surface-sidebar) 100%);
+}
+
+/* Let home scenery breathe behind the blank-session composer & starter card
+   without ever lowering contrast inside active reading transcripts. */
+html[data-workspace-scenery="cloud"] #content-area[data-scenery-reading="false"] .v6c-main-canvas,
+html[data-workspace-scenery="silk"] #content-area[data-scenery-reading="false"] .v6c-main-canvas {
+  background: transparent;
+}
+
+html[data-workspace-scenery="cloud"] #content-area[data-scenery-reading="false"] .new-session-starter-shell,
+html[data-workspace-scenery="silk"] #content-area[data-scenery-reading="false"] .new-session-starter-shell {
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-glass);
+  box-shadow: var(--shadow-card), var(--glass-rim);
 }
