@@ -11,6 +11,10 @@ import {
   workspacePrismTheme,
 } from '../WorkspaceCodeSurface'
 import type { WorkspaceDiffHighlightToken } from '../workspaceDiffHighlighter'
+import {
+  getCachedWorkspaceCodeHighlight,
+  requestWorkspaceCodeHighlight,
+} from '../workspaceDiffHighlightRuntime'
 import { FloatingSelectionMenu } from './FloatingSelectionMenu'
 import {
   getTextSelectionFromContainer,
@@ -105,10 +109,15 @@ export function CodeSurface({
       return
     }
 
+    const cached = getCachedWorkspaceCodeHighlight(language, visibleCode)
+    if (cached?.engine === 'shiki') {
+      setShikiTokensByLine(cached.tokensByLine)
+      return
+    }
+
     let cancelled = false
     setShikiTokensByLine(null)
-    void import('../workspaceDiffHighlighter')
-      .then(({ highlightWorkspaceCode }) => highlightWorkspaceCode({ value: visibleCode, language }))
+    void requestWorkspaceCodeHighlight({ value: visibleCode, language })
       .then((result) => {
         if (!cancelled && result.engine === 'shiki') setShikiTokensByLine(result.tokensByLine)
       })

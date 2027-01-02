@@ -51,7 +51,7 @@ async function run(...args: string[]) {
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ])
-  assert.equal(code, 0, stderr)
+  assert.equal(code, 0, stderr.trim() || stdout.trim().slice(0, 2048))
   return stdout.trim()
 }
 

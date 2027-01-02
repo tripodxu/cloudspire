@@ -1,14 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseWorkspaceDiff } from './workspaceDiffModel'
 import {
+  WORKSPACE_DIFF_HIGHLIGHT_WORKER_IDLE_MS,
   createWorkspaceDiffHighlightCacheKey,
+  getCachedWorkspaceCodeHighlight,
+  requestWorkspaceCodeHighlight,
   requestWorkspaceDiffHighlight,
+  trimWorkspaceDiffHighlightRuntime,
 } from './workspaceDiffHighlightRuntime'
 
 const highlightWorkspaceDiffSpy = vi.hoisted(() => vi.fn())
+const highlightWorkspaceCodeSpy = vi.hoisted(() => vi.fn())
 
 vi.mock('./workspaceDiffHighlighter', () => ({
   highlightWorkspaceDiff: highlightWorkspaceDiffSpy,
+  highlightWorkspaceCode: highlightWorkspaceCodeSpy,
 }))
 
 const files = parseWorkspaceDiff([
@@ -34,12 +40,18 @@ const plain = {
 
 describe.sequential('workspaceDiffHighlightRuntime', () => {
   beforeEach(() => {
+    trimWorkspaceDiffHighlightRuntime({ clearCache: true })
     highlightWorkspaceDiffSpy.mockReset()
     highlightWorkspaceDiffSpy.mockResolvedValue(highlighted)
+    highlightWorkspaceCodeSpy.mockReset()
+    highlightWorkspaceCodeSpy.mockResolvedValue({ engine: 'shiki', tokensByLine: [[{ content: 'const x = 1', color: '#123456' }]] })
   })
 
   afterEach(() => {
+    trimWorkspaceDiffHighlightRuntime({ clearCache: true })
     vi.useRealTimers()
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
   })
 
   it('builds stable content-aware cache keys', () => {
@@ -208,5 +220,102 @@ describe.sequential('workspaceDiffHighlightRuntime', () => {
 
     await expect(request).resolves.toEqual(plain)
     expect(highlightWorkspaceDiffSpy).not.toHaveBeenCalled()
+  })
+
+  it('terminates an idle highlight worker after the idle timeout and on memory trim', async () => {
+    vi.useFakeTimers()
+    let terminated = 0
+    let created = 0
+    class IdleWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null
+      onerror: (() => void) | null = null
+      onmessageerror: (() => void) | null = null
+      constructor() { created += 1 }
+      postMessage(message: { id: number }) {
+        queueMicrotask(() => {
+          this.onmessage?.({ data: { id: message.id, result: highlighted } } as MessageEvent)
+        })
+      }
+      terminate() { terminated += 1 }
+    }
+    vi.stubGlobal('Worker', IdleWorker)
+
+    await requestWorkspaceDiffHighlight({
+      cacheKey: 'runtime-worker-idle-1',
+      files,
+      path: 'src/a.ts',
+    })
+    expect(created).toBe(1)
+    expect(terminated).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(WORKSPACE_DIFF_HIGHLIGHT_WORKER_IDLE_MS)
+    expect(terminated).toBe(1)
+
+    // New request transparently spawns a fresh worker, then trim kills it immediately.
+    await requestWorkspaceDiffHighlight({
+      cacheKey: 'runtime-worker-idle-2',
+      files,
+      path: 'src/a.ts',
+    })
+    expect(created).toBe(2)
+    trimWorkspaceDiffHighlightRuntime()
+    expect(terminated).toBe(2)
+  })
+
+  it('routes code highlighting through the worker and caches only shiki results', async () => {
+    const messages: unknown[] = []
+    const shikiCode = {
+      engine: 'shiki' as const,
+      tokensByLine: [[{ content: 'const a = 1', color: '#112233' }]],
+    }
+    const plainCode = {
+      engine: 'plain' as const,
+      tokensByLine: [],
+    }
+    class CodeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null
+      onerror: (() => void) | null = null
+      onmessageerror: (() => void) | null = null
+      postMessage(message: { kind?: string; id: number; language?: string; value?: string }) {
+        messages.push(message)
+        const result = message.language === 'plain' ? plainCode : shikiCode
+        queueMicrotask(() => {
+          this.onmessage?.({ data: { id: message.id, result } } as MessageEvent)
+        })
+      }
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', CodeWorker)
+
+    const first = await requestWorkspaceCodeHighlight({ value: 'const a = 1', language: 'typescript' })
+    expect(first).toBe(shikiCode)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({ kind: 'code', value: 'const a = 1', language: 'typescript' })
+    expect(getCachedWorkspaceCodeHighlight('typescript', 'const a = 1')).toBe(shikiCode)
+
+    const second = await requestWorkspaceCodeHighlight({ value: 'const a = 1', language: 'typescript' })
+    expect(second).toBe(shikiCode)
+    expect(messages).toHaveLength(1)
+    expect(highlightWorkspaceCodeSpy).not.toHaveBeenCalled()
+
+    await expect(requestWorkspaceCodeHighlight({ value: 'plain text', language: 'plain' })).resolves.toBe(plainCode)
+    expect(getCachedWorkspaceCodeHighlight('plain', 'plain text')).toBeNull()
+  })
+
+  it('returns plain fallbacks without loading main-thread Shiki outside Vitest when Worker is unavailable', async () => {
+    vi.stubGlobal('Worker', undefined)
+    vi.stubEnv('VITEST', '')
+
+    await expect(requestWorkspaceDiffHighlight({
+      cacheKey: 'runtime-no-worker-prod-diff',
+      files,
+      path: 'src/a.ts',
+    })).resolves.toEqual(plain)
+    await expect(requestWorkspaceCodeHighlight({
+      value: 'const a = 1',
+      language: 'typescript',
+    })).resolves.toEqual({ engine: 'plain', tokensByLine: [] })
+    expect(highlightWorkspaceDiffSpy).not.toHaveBeenCalled()
+    expect(highlightWorkspaceCodeSpy).not.toHaveBeenCalled()
   })
 })

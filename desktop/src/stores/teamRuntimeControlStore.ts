@@ -272,3 +272,106 @@ export const useTeamRuntimeControlStore = create<TeamRuntimeControlState>((set, 
     },
   }
 })
+
+type TeamRuntimeControlPollEntry = {
+  scope: TeamRuntimeScope
+  intervalMs: number
+  subscribers: Set<{ intervalMs: number }>
+  timer: ReturnType<typeof setInterval> | null
+  onVisibilityChange: (() => void) | null
+}
+
+const teamRuntimeControlPolls = new Map<string, TeamRuntimeControlPollEntry>()
+
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
+function stopPollTimer(entry: TeamRuntimeControlPollEntry): void {
+  if (entry.timer !== null) {
+    clearInterval(entry.timer)
+    entry.timer = null
+  }
+}
+
+function startPollTimer(entry: TeamRuntimeControlPollEntry): void {
+  stopPollTimer(entry)
+  entry.timer = setInterval(() => {
+    if (isDocumentHidden()) return
+    void useTeamRuntimeControlStore.getState().refresh(entry.scope)
+  }, entry.intervalMs)
+}
+
+function disposePollEntry(key: string, entry: TeamRuntimeControlPollEntry): void {
+  stopPollTimer(entry)
+  if (entry.onVisibilityChange && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', entry.onVisibilityChange)
+    entry.onVisibilityChange = null
+  }
+  if (teamRuntimeControlPolls.get(key) === entry) {
+    teamRuntimeControlPolls.delete(key)
+  }
+}
+
+/**
+ * Ref-counted polling subscription for a team runtime control scope.
+ * Shares a single interval timer and visibilitychange listener per scope key,
+ * pauses ticks while the document is hidden, and refreshes immediately on return.
+ */
+export function subscribeTeamRuntimeControlPoll(
+  scope: TeamRuntimeScope,
+  intervalMs = 1500,
+): () => void {
+  const key = teamRuntimeControlKey(scope)
+  const normalizedIntervalMs = Math.max(100, intervalMs)
+  const token = { intervalMs: normalizedIntervalMs }
+  let entry = teamRuntimeControlPolls.get(key)
+
+  if (!entry) {
+    entry = {
+      scope,
+      intervalMs: normalizedIntervalMs,
+      subscribers: new Set([token]),
+      timer: null,
+      onVisibilityChange: null,
+    }
+    teamRuntimeControlPolls.set(key, entry)
+    if (!isDocumentHidden()) {
+      void useTeamRuntimeControlStore.getState().refresh(scope)
+    }
+    startPollTimer(entry)
+    if (typeof document !== 'undefined') {
+      const currentEntry = entry
+      const onVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          void useTeamRuntimeControlStore.getState().refresh(currentEntry.scope)
+        }
+      }
+      currentEntry.onVisibilityChange = onVisibilityChange
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+  } else {
+    entry.subscribers.add(token)
+    if (normalizedIntervalMs < entry.intervalMs) {
+      entry.intervalMs = normalizedIntervalMs
+      startPollTimer(entry)
+    }
+  }
+
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    const active = teamRuntimeControlPolls.get(key)
+    if (!active || !active.subscribers.delete(token)) return
+    if (active.subscribers.size === 0) {
+      disposePollEntry(key, active)
+      return
+    }
+    const nextIntervalMs = Math.min(...Array.from(active.subscribers, (subscriber) => subscriber.intervalMs))
+    if (nextIntervalMs !== active.intervalMs) {
+      active.intervalMs = nextIntervalMs
+      startPollTimer(active)
+    }
+  }
+}

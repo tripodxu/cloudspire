@@ -1,22 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createHighlighter } from 'shiki'
-import type { RegexEngine } from 'shiki'
 import { CodeViewer } from './CodeViewer'
 import { useSettingsStore } from '../../stores/settingsStore'
-
-const runtimeProbe = vi.hoisted(() => ({
-  render: vi.fn(),
-  javascriptEngine: vi.fn(() => { throw new Error('不能在 renderer 使用可能回溯阻塞的 JavaScript 高亮引擎') }),
-}))
-
-vi.mock('react-shiki', () => ({
-  ShikiHighlighter: (props: { children: string; engine: RegexEngine }) => {
-    runtimeProbe.render(props)
-    return <div data-testid="shiki-container"><code>{props.children}</code></div>
-  },
-  createJavaScriptRegexEngine: runtimeProbe.javascriptEngine,
-}))
+import * as highlightRuntime from '../workspace/workspaceDiffHighlightRuntime'
 
 describe('CodeViewer', () => {
   beforeEach(() => {
@@ -120,32 +106,32 @@ describe('CodeViewer', () => {
     expect(area?.getAttribute("data-unbounded-height")).toBe("true")
   })
 
-  it('uses a non-JavaScript engine for streamed nested Go structs without blocking highlighting', async () => {
-    // 旧测试只走 Prism；这里穿透 test 模式，实际执行浏览器分支选出的引擎。
+  it('uses the shared Oniguruma Shiki highlight runtime for Go structs and caches across remounts', async () => {
+    // 旧测试只走 Prism；这里穿透 test 模式，实际执行统一 Shiki Oniguruma 高亮链路。
     const code = 'struct{ xxxxxxxxx[]struct{xxxxx'
+    highlightRuntime.trimWorkspaceDiffHighlightRuntime({ clearCache: true })
+    const request = vi.spyOn(highlightRuntime, 'requestWorkspaceCodeHighlight')
     vi.stubEnv('MODE', 'development')
-    runtimeProbe.render.mockClear()
-    runtimeProbe.javascriptEngine.mockClear()
     const view = render(<CodeViewer code={code} language="go" showLineNumbers />)
     try {
-      await waitFor(() => expect(runtimeProbe.render).toHaveBeenCalled())
-      expect(runtimeProbe.javascriptEngine).not.toHaveBeenCalled()
-      const { engine } = runtimeProbe.render.mock.lastCall![0] as { engine: RegexEngine }
-      const highlighter = await createHighlighter({ themes: ['github-dark'], langs: ['go'], engine })
-      try {
-        for (const input of [code, `${code} } }`, 'type Row struct { Values []string }']) {
-          const tokens = highlighter.codeToTokens(input, { lang: 'go', theme: 'github-dark' })
-          expect(tokens.tokens.flat().map(token => token.content).join('')).toBe(input)
-        }
-      } finally {
-        highlighter.dispose()
-      }
+      expect(request).toHaveBeenCalledOnce()
+      // Wait for the actual Oniguruma load, including a cold WASM import.
+      await act(async () => {
+        await request.mock.results[0]!.value
+      })
+      expect(view.container.querySelector('[data-highlight-engine="shiki"]')).not.toBeNull()
       expect(view.container.querySelector('[data-highlight-engine="prism"]')).toBeNull()
+      expect(view.container.querySelector('[data-testid="shiki-container"]')?.textContent).toContain(code)
+      view.rerender(<CodeViewer key="remounted" code={code} language="go" showLineNumbers />)
+      expect(view.container.querySelector('[data-highlight-engine="shiki"]')?.textContent).toContain(code)
+      expect(request).toHaveBeenCalledOnce()
       fireEvent.click(screen.getByRole('button', { name: 'Enable word wrap' }))
       expect(screen.getByRole('button', { name: 'Disable word wrap' }).getAttribute('aria-pressed')).toBe('true')
     } finally {
       view.unmount()
+      request.mockRestore()
       vi.unstubAllEnvs()
+      highlightRuntime.trimWorkspaceDiffHighlightRuntime({ clearCache: true })
     }
   })
 })

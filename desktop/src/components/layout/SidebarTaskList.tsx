@@ -1,3 +1,4 @@
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { SessionGitPrStatus } from '@/api/sessions'
 import type { TranslationKey } from '../../i18n'
 import type { SessionListItem } from '../../types/session'
@@ -18,6 +19,28 @@ const GROUP_TITLE_KEYS: Record<SidebarTaskGroupId, TranslationKey> = {
   last7Days: 'sidebar.taskGroup.last7Days',
   last30Days: 'sidebar.taskGroup.last30Days',
   earlier: 'sidebar.taskGroup.earlier',
+}
+
+const VIRTUALIZE_THRESHOLD = 60
+const ESTIMATED_HEADER_HEIGHT = 36
+const ESTIMATED_SESSION_ROW_HEIGHT = 54
+const VIRTUAL_OVERSCAN_PX = 400
+
+type VirtualTaskRow =
+  | { kind: 'header'; id: string; groupId: SidebarTaskGroupId; height: number }
+  | { kind: 'session'; id: string; groupId: SidebarTaskGroupId; session: SessionListItem; height: number }
+
+function findScrollParent(node: HTMLElement | null): HTMLElement | null {
+  let current = node?.parentElement ?? null
+  while (current) {
+    const style = window.getComputedStyle(current)
+    const overflowY = style.overflowY
+    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+      return current
+    }
+    current = current.parentElement
+  }
+  return null
 }
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string
@@ -52,7 +75,7 @@ export type SidebarTaskListProps = {
   t: Translate
 }
 
-export function SidebarTaskList({
+export const SidebarTaskList = memo(function SidebarTaskList({
   groups,
   activeTabId,
   runningSessionIds,
@@ -80,66 +103,182 @@ export function SidebarTaskList({
   onLoadMore,
   t,
 }: SidebarTaskListProps) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const { flatRows, rowOffsets, totalHeight, totalSessions } = useMemo(() => {
+    const rows: VirtualTaskRow[] = []
+    const offsets: number[] = []
+    let y = 0
+    let sessionCount = 0
+    for (const group of groups) {
+      offsets.push(y)
+      rows.push({
+        kind: 'header',
+        id: `header:${group.id}`,
+        groupId: group.id,
+        height: ESTIMATED_HEADER_HEIGHT,
+      })
+      y += ESTIMATED_HEADER_HEIGHT
+      for (const session of group.sessions) {
+        sessionCount += 1
+        offsets.push(y)
+        rows.push({
+          kind: 'session',
+          id: session.id,
+          groupId: group.id,
+          session,
+          height: ESTIMATED_SESSION_ROW_HEIGHT,
+        })
+        y += ESTIMATED_SESSION_ROW_HEIGHT
+      }
+    }
+    return { flatRows: rows, rowOffsets: offsets, totalHeight: y, totalSessions: sessionCount }
+  }, [groups])
+
+  const shouldVirtualize = totalSessions > VIRTUALIZE_THRESHOLD
+  const [viewport, setViewport] = useState<{ top: number; height: number }>({
+    top: 0,
+    height: 800,
+  })
+
+  useEffect(() => {
+    if (!shouldVirtualize || typeof window === 'undefined') return
+    const scroller = findScrollParent(rootRef.current)
+    if (!scroller) return
+    let rafId: number | null = null
+    const syncViewport = () => {
+      rafId = null
+      const rootEl = rootRef.current
+      const rootTop = rootEl ? rootEl.offsetTop : 0
+      const top = Math.max(0, scroller.scrollTop - rootTop)
+      const height = scroller.clientHeight > 0 ? scroller.clientHeight : 800
+      setViewport((prev) =>
+        Math.abs(prev.top - top) < 24 && Math.abs(prev.height - height) < 24
+          ? prev
+          : { top, height },
+      )
+    }
+    const scheduleSync = () => {
+      if (rafId !== null) return
+      rafId = window.requestAnimationFrame(syncViewport)
+    }
+    syncViewport()
+    scroller.addEventListener('scroll', scheduleSync, { passive: true })
+    window.addEventListener('resize', scheduleSync, { passive: true })
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId)
+      scroller.removeEventListener('scroll', scheduleSync)
+      window.removeEventListener('resize', scheduleSync)
+    }
+  }, [shouldVirtualize])
+
+  const renderSessionRow = (session: SessionListItem, groupId: SidebarTaskGroupId) => (
+    <div
+      key={session.id}
+      data-sidebar-session-id={session.id}
+      className="group/session-row relative mb-px last:mb-0"
+    >
+      {renamingId === session.id ? (
+        <input
+          autoFocus
+          aria-label={t('common.rename')}
+          value={renameValue}
+          onChange={(event) => onRenameChange(event.target.value)}
+          onBlur={onFinishRename}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') onFinishRename()
+            if (event.key === 'Escape') onCancelRename()
+          }}
+          className="v6c-field h-[30px] w-full rounded-[var(--radius-control)] border border-[var(--color-border-focus)] px-2 text-[13px] text-[var(--color-text-primary)] outline-none"
+        />
+      ) : (
+        <SidebarSessionCard
+          session={session}
+          variant="task"
+          workspaceLabel={workspaceLabelFor(session)}
+          isPinned={groupId === 'pinned' || Boolean(pinnedSessionIds?.has(session.id))}
+          isActive={session.id === activeTabId}
+          isSelected={selectedSessionIds.has(session.id)}
+          isRunning={runningSessionIds.has(session.id)}
+          needsAttention={attentionSessionIds.has(session.id)}
+          isBatchMode={isBatchMode}
+          gitPrStatus={gitPrStatuses?.[session.id] ?? null}
+          isGitPrPopoverOpen={openGitPrSessionId === session.id}
+          onGitPrHoverStart={onGitPrHoverStart}
+          onGitPrHoverEnd={onGitPrHoverEnd}
+          onGitPrOpenPopover={onGitPrOpenPopover}
+          onClick={onSessionClick}
+          onContextMenu={onSessionContextMenu}
+          onOpenMenu={onSessionOpenMenu}
+          t={t}
+        />
+      )}
+    </div>
+  )
+
+  let virtualSlice: { rows: VirtualTaskRow[]; topSpacer: number; bottomSpacer: number } | null = null
+  if (shouldVirtualize && flatRows.length > 0) {
+    const minY = Math.max(0, viewport.top - VIRTUAL_OVERSCAN_PX)
+    const maxY = viewport.top + viewport.height + VIRTUAL_OVERSCAN_PX
+    let low = 0
+    let high = flatRows.length - 1
+    while (low < high) {
+      const mid = (low + high) >> 1
+      if (rowOffsets[mid]! + flatRows[mid]!.height < minY) low = mid + 1
+      else high = mid
+    }
+    const startIdx = low
+    let endIdx = startIdx
+    while (endIdx < flatRows.length && rowOffsets[endIdx]! <= maxY) {
+      endIdx += 1
+    }
+    const topSpacer = rowOffsets[startIdx] ?? 0
+    const endOffset = endIdx < flatRows.length ? rowOffsets[endIdx]! : totalHeight
+    const bottomSpacer = Math.max(0, totalHeight - endOffset)
+    virtualSlice = {
+      rows: flatRows.slice(startIdx, endIdx),
+      topSpacer,
+      bottomSpacer,
+    }
+  }
+
   return (
-    <div data-testid="sidebar-task-list">
-      {groups.map((group) => (
-        <section
-          key={group.id}
-          data-testid={`sidebar-task-group-${group.id}`}
-          className="mb-3"
-        >
-          {/* `--color-text-tertiary` 在四个纸系主题下压到 4.31:1，够不上本项目
-              4.5 的线。它在别处标的是相对时间那类装饰，这里却是分段本身。 */}
-          <div className="flex h-7 items-center px-2 text-[12px] font-semibold text-[var(--color-text-secondary)]">
-            {t(GROUP_TITLE_KEYS[group.id])}
-          </div>
-          <div>
-            {group.sessions.map((session) => (
+    <div ref={rootRef} data-testid="sidebar-task-list" data-virtualized={shouldVirtualize ? 'true' : undefined}>
+      {virtualSlice ? (
+        <div>
+          {virtualSlice.topSpacer > 0 && <div style={{ height: virtualSlice.topSpacer }} aria-hidden="true" />}
+          {virtualSlice.rows.map((row) =>
+            row.kind === 'header' ? (
               <div
-                key={session.id}
-                data-sidebar-session-id={session.id}
-                className="group/session-row relative mb-px last:mb-0"
+                key={row.id}
+                data-testid={`sidebar-task-group-${row.groupId}`}
+                className="mt-2 flex h-7 items-center px-2 text-[12px] font-semibold text-[var(--color-text-secondary)] first:mt-0"
               >
-                {renamingId === session.id ? (
-                  <input
-                    autoFocus
-                    aria-label={t('common.rename')}
-                    value={renameValue}
-                    onChange={(event) => onRenameChange(event.target.value)}
-                    onBlur={onFinishRename}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') onFinishRename()
-                      if (event.key === 'Escape') onCancelRename()
-                    }}
-                    className="v6c-field h-[30px] w-full rounded-[var(--radius-control)] border border-[var(--color-border-focus)] px-2 text-[13px] text-[var(--color-text-primary)] outline-none"
-                  />
-                ) : (
-                  <SidebarSessionCard
-                    session={session}
-                    variant="task"
-                    workspaceLabel={workspaceLabelFor(session)}
-                    isPinned={group.id === 'pinned' || Boolean(pinnedSessionIds?.has(session.id))}
-                    isActive={session.id === activeTabId}
-                    isSelected={selectedSessionIds.has(session.id)}
-                    isRunning={runningSessionIds.has(session.id)}
-                    needsAttention={attentionSessionIds.has(session.id)}
-                    isBatchMode={isBatchMode}
-                    gitPrStatus={gitPrStatuses?.[session.id] ?? null}
-                    isGitPrPopoverOpen={openGitPrSessionId === session.id}
-                    onGitPrHoverStart={onGitPrHoverStart}
-                    onGitPrHoverEnd={onGitPrHoverEnd}
-                    onGitPrOpenPopover={onGitPrOpenPopover}
-                    onClick={onSessionClick}
-                    onContextMenu={onSessionContextMenu}
-                    onOpenMenu={onSessionOpenMenu}
-                    t={t}
-                  />
-                )}
+                {t(GROUP_TITLE_KEYS[row.groupId])}
               </div>
-            ))}
-          </div>
-        </section>
-      ))}
+            ) : (
+              renderSessionRow(row.session, row.groupId)
+            ),
+          )}
+          {virtualSlice.bottomSpacer > 0 && <div style={{ height: virtualSlice.bottomSpacer }} aria-hidden="true" />}
+        </div>
+      ) : (
+        groups.map((group) => (
+          <section
+            key={group.id}
+            data-testid={`sidebar-task-group-${group.id}`}
+            className="mb-3"
+          >
+            {/* `--color-text-tertiary` 在四个纸系主题下压到 4.31:1，够不上本项目
+                4.5 的线。它在别处标的是相对时间那类装饰，这里却是分段本身。 */}
+            <div className="flex h-7 items-center px-2 text-[12px] font-semibold text-[var(--color-text-secondary)]">
+              {t(GROUP_TITLE_KEYS[group.id])}
+            </div>
+            <div>
+              {group.sessions.map((session) => renderSessionRow(session, group.id))}
+            </div>
+          </section>
+        ))
+      )}
       {isLoadingMore && (
         <div
           role="status"
@@ -178,4 +317,4 @@ export function SidebarTaskList({
       )}
     </div>
   )
-}
+})

@@ -49,12 +49,36 @@ function readStoredWidth(): number {
   }
 }
 
-function writeStoredWidth(width: number) {
+let pendingWidthWriteTimer: ReturnType<typeof setTimeout> | null = null
+let pendingWidthWriteValue: number | null = null
+
+function flushStoredWidth() {
+  if (pendingWidthWriteTimer !== null) {
+    clearTimeout(pendingWidthWriteTimer)
+    pendingWidthWriteTimer = null
+  }
+  if (pendingWidthWriteValue === null) return
+  const value = pendingWidthWriteValue
+  pendingWidthWriteValue = null
   try {
-    globalThis.localStorage?.setItem(TRAJECTORY_DETAIL_WIDTH_KEY, String(width))
+    globalThis.localStorage?.setItem(TRAJECTORY_DETAIL_WIDTH_KEY, String(value))
   } catch {
     // Storage can be unavailable (private mode, quota); the width just won't persist.
   }
+}
+
+function writeStoredWidth(width: number) {
+  pendingWidthWriteValue = width
+  if (typeof window === 'undefined' || import.meta.env.MODE === 'test') {
+    flushStoredWidth()
+    return
+  }
+  if (pendingWidthWriteTimer !== null) clearTimeout(pendingWidthWriteTimer)
+  pendingWidthWriteTimer = setTimeout(flushStoredWidth, 150)
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('beforeunload', flushStoredWidth)
 }
 
 let nextNonce = 1

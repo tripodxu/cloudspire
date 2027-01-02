@@ -10,6 +10,7 @@ import {
   hasVisibleSessionActivity,
 } from '../components/activity/sessionActivityModel'
 import { useSessionRuntimeStore } from './sessionRuntimeStore'
+import { useTurnElapsedStore } from './turnElapsedStore'
 import { useUIStore } from './uiStore'
 import { ASK_USER_QUESTION_CLARIFY_MESSAGE } from '../../../src/constants/messages'
 import { hasRunningBackgroundTasks } from '../lib/backgroundTasks'
@@ -132,6 +133,7 @@ vi.mock('../api/sessions', () => ({
   sessionsApi: {
     getFullHistory: vi.fn(async () => ({ messages: [] })),
     getHistoryPage: vi.fn(async () => ({ messages: [] })),
+    getHistoryAroundMessage: vi.fn(async () => ({ messages: [] })),
     getHistoryRecovery: vi.fn(async () => ({ status: 'incomplete', messages: [] })),
     getSlashCommands: vi.fn(async () => ({ commands: [] })),
   },
@@ -18552,7 +18554,13 @@ describe('chatStore inactive complete-page retention', () => {
 
   beforeEach(async () => {
     const { readFileSync } = await import('node:fs')
-    imageData = `data:image/png;base64,${readFileSync('src/assets/pets/action-sheet-guide.zh.png').toString('base64')}`
+    const rawGuide = readFileSync('src/assets/pets/action-sheet-guide.zh.png')
+    // Pad the fixture payload to ~250 KiB (pre-compression size) so 20 sessions x 3
+    // attachments deterministically exceed the 16 MiB CHAT_HISTORY_CACHE_BYTES budget.
+    const paddedGuide = rawGuide.length >= 250_000
+      ? rawGuide
+      : Buffer.concat([rawGuide, Buffer.alloc(250_000 - rawGuide.length, 0x41)])
+    imageData = `data:image/png;base64,${paddedGuide.toString('base64')}`
     const { useTabStore } = await import('./tabStore')
     tabStoreSnapshot.tabs = []
     tabStoreSnapshot.activeTabId = null
@@ -19307,5 +19315,277 @@ describe('chatStore background-continue notice (#1674)', () => {
     await vi.waitFor(() => expect(useChatStore.getState().sessions[sessionId]?.historyHydrated).toBe(true))
 
     expect(notices()).toMatchObject([{ id: 'durable-notification', transcriptMessageId: 'durable-notification' }])
+  })
+})
+
+describe('Wave 1.4 follow-up latency fixes', () => {
+  const prevActiveTabId = tabStoreSnapshot.activeTabId
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    sendMock.mockClear()
+    useChatStore.setState({ sessions: {} })
+  })
+
+  afterEach(() => {
+    tabStoreSnapshot.activeTabId = prevActiveTabId
+    vi.useRealTimers()
+  })
+
+  it('defers prewarmOnInput until permission_requests_snapshot arrives and cancels on disconnect', () => {
+    const sid = 'deferred-prewarm-session'
+    tabStoreSnapshot.activeTabId = sid
+    useChatStore.setState({
+      sessions: {
+        [sid]: makeSession({
+          connectionState: 'connecting',
+          connectionSnapshotReady: false,
+          historyHydrated: true,
+          historyStatus: 'ready',
+          warmOnInput: true,
+          chatState: 'idle',
+          cliRunState: 'idle',
+          messages: [{ id: 'a1', type: 'assistant_text', content: 'Previous reply', timestamp: Date.now() }],
+        }),
+      },
+    })
+
+    // Typing while WS is connecting must not send yet, but must queue deferred prewarm.
+    useChatStore.getState().prewarmOnInput(sid)
+    expect(sendMock).not.toHaveBeenCalledWith(sid, { type: 'prewarm_session' })
+
+    // Once connected + permission_requests_snapshot arrives, prewarm fires immediately.
+    useChatStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        [sid]: { ...s.sessions[sid]!, connectionState: 'connected' },
+      },
+    }))
+    useChatStore.getState().handleServerMessage(sid, {
+      type: 'permission_requests_snapshot',
+      turnActive: false,
+      toolRequestIds: [],
+      computerUseRequestIds: [],
+    })
+    expect(sendMock).toHaveBeenCalledWith(sid, { type: 'prewarm_session' })
+    expect(useChatStore.getState().sessions[sid]?.warmOnInput).toBe(false)
+  })
+
+  it('commits the opening content_delta chunk immediately for the active tab and coalesces subsequent rapid chunks', () => {
+    const sid = 'first-delta-immediate-session'
+    tabStoreSnapshot.activeTabId = sid
+    useChatStore.setState({
+      sessions: {
+        [sid]: makeSession({
+          connectionState: 'connected',
+          chatState: 'streaming',
+          streamingText: '',
+          streamingResponseChars: 0,
+        }),
+      },
+    })
+
+    useChatStore.getState().handleServerMessage(sid, { type: 'content_delta', text: 'Hello' })
+    // Opening token appears immediately with 0ms delay on active tab.
+    expect(useChatStore.getState().sessions[sid]?.streamingText).toBe('Hello')
+
+    // Subsequent rapid chunks coalesce on the 50ms timer.
+    useChatStore.getState().handleServerMessage(sid, { type: 'content_delta', text: ' world' })
+    useChatStore.getState().handleServerMessage(sid, { type: 'content_delta', text: '!' })
+    expect(useChatStore.getState().sessions[sid]?.streamingText).toBe('Hello')
+
+    vi.advanceTimersByTime(50)
+    expect(useChatStore.getState().sessions[sid]?.streamingText).toBe('Hello world!')
+  })
+
+  it('arms warmOnInput when an idle connected tab receives session_hibernated so typing wakes the CLI silently', () => {
+    const sid = 'hibernated-connected-tab'
+    tabStoreSnapshot.activeTabId = sid
+    useChatStore.setState({
+      sessions: {
+        [sid]: makeSession({
+          connectionState: 'connected',
+          connectionSnapshotReady: true,
+          historyHydrated: true,
+          historyStatus: 'ready',
+          warmOnInput: false,
+          chatState: 'idle',
+          cliRunState: 'idle',
+          messages: [{ id: 'a1', type: 'assistant_text', content: 'Done.', timestamp: Date.now() }],
+        }),
+      },
+    })
+
+    useChatStore.getState().handleServerMessage(sid, {
+      type: 'system_notification',
+      subtype: 'session_hibernated',
+    })
+    expect(useChatStore.getState().sessions[sid]?.warmOnInput).toBe(true)
+
+    // Typing wakes the hibernated CLI immediately over the still-open socket.
+    useChatStore.getState().prewarmOnInput(sid)
+    expect(sendMock).toHaveBeenCalledWith(sid, { type: 'prewarm_session' })
+    expect(useChatStore.getState().sessions[sid]?.warmOnInput).toBe(false)
+  })
+
+  it.each(['complete', 'stop', 'error', 'clear', 'disconnect', 'release'])('clears the elapsed clock on %s and leaves other turns alone', (event) => {
+    const sid = 'turn-clock-' + event
+    const store = useChatStore.getState()
+    useChatStore.setState({ sessions: { [sid]: makeSession({ chatState: 'idle', historyBootstrapDisabled: true }) } })
+    useTurnElapsedStore.setState({ elapsedBySession: { other: 2 } })
+    store.handleServerMessage(sid, { type: 'status', state: 'thinking' })
+    vi.advanceTimersByTime(1000)
+    expect(useTurnElapsedStore.getState().elapsedBySession[sid]).toBe(1)
+    if (event === 'complete') store.handleServerMessage(sid, { type: 'message_complete', usage: { input_tokens: 1, output_tokens: 2 } })
+    if (event === 'error') store.handleServerMessage(sid, { type: 'error', code: 'turn_failed', message: 'failed' })
+    if (event === 'stop') store.stopGeneration(sid)
+    if (event === 'clear') store.clearMessages(sid)
+    if (event === 'disconnect' || event === 'release') store.disconnectSession(sid, { keepTranscript: event === 'release' })
+    vi.advanceTimersByTime(1000)
+    expect(useTurnElapsedStore.getState().elapsedBySession).toEqual({ other: 2 })
+    useTurnElapsedStore.setState({ elapsedBySession: {} })
+  })
+
+  it.each(['permission', 'stream'])('does not apply a stale history window after live %s arrives', async (event) => {
+    const sid = 'stale-anchor-' + event
+    tabStoreSnapshot.activeTabId = sid
+    useChatStore.setState({ sessions: { [sid]: makeSession({ chatState: 'idle', historyHydrated: true }) } })
+    let resolvePage!: (value: SessionHistoryPage) => void
+    vi.mocked(sessionsApi.getHistoryAroundMessage).mockReturnValueOnce(new Promise(resolve => { resolvePage = resolve }))
+    const store = useChatStore.getState()
+    const loading = store.loadHistoryAroundMessage(sid, 'old')
+    if (event === 'permission') {
+      store.handleServerMessage(sid, { type: 'permission_request', requestId: 'req', toolName: 'Read', input: {} })
+    } else {
+      store.handleServerMessage(sid, { type: 'content_delta', text: 'new output' })
+    }
+    const live = useChatStore.getState().sessions[sid]!
+    resolvePage({
+      messages: [{ id: 'old', type: 'user', content: 'old prompt', timestamp: '2026-01-01T00:00:00Z' }],
+      page: { nextCursor: null, previousCursor: 'forward', hasMore: false, historyComplete: false, sourceVersion: 'v1', scannedBytes: 100, omittedOversizedEntries: 0 },
+    })
+    expect(await loading).toBe(false)
+    const current = useChatStore.getState().sessions[sid]!
+    expect(current.messages).toBe(live.messages)
+    expect(current.streamingText).toBe(live.streamingText)
+    expect(current.pendingPermission).toBe(live.pendingPermission)
+    expect(current.historyPageLoading).toBe(false)
+  })
+
+  it('drops a delayed forward page and pagination state when the transcript is cleared', async () => {
+    const sid = 'cleared-anchor'
+    const page = { nextCursor: null, previousCursor: 'forward', hasMore: false, historyComplete: false, sourceVersion: 'v1', scannedBytes: 100, omittedOversizedEntries: 0 }
+    useChatStore.setState({ sessions: { [sid]: makeSession({
+      chatState: 'idle', historyPage: page, historyWindowed: true, historyHydrated: true,
+    }) } })
+    let resolvePage!: (value: SessionHistoryPage) => void
+    vi.mocked(sessionsApi.getHistoryPage).mockReturnValueOnce(new Promise(resolve => { resolvePage = resolve }))
+    const store = useChatStore.getState()
+    const loading = store.loadNewerHistory(sid)
+    store.clearMessages(sid)
+    resolvePage({
+      messages: [{ id: 'stale', type: 'user', content: 'Old prompt', timestamp: '2026-01-01T00:00:00Z' }],
+      page: { ...page, previousCursor: null },
+    })
+    await loading
+    const current = useChatStore.getState().sessions[sid]!
+    expect(current.messages).toEqual([])
+    expect(current.historyPageLoading).toBe(false)
+    expect(current.historyPage).toBeUndefined()
+    expect(current.historyWindowed).toBe(false)
+  })
+
+  it('fills an anchored window before live rows while rebasing the retry boundary', async () => {
+    const sid = 'anchored-live'
+    useChatStore.setState({ sessions: { [sid]: makeSession({ chatState: 'idle', historyHydrated: true }) } })
+    const store = useChatStore.getState()
+    const page = { nextCursor: 'older', previousCursor: 'forward', hasMore: true, historyComplete: false, sourceVersion: 'v1', scannedBytes: 100, omittedOversizedEntries: 0 }
+    const row = (id: string): MessageEntry => ({ id, type: 'user', content: id, timestamp: '2026-01-01T00:00:00Z' })
+    vi.mocked(sessionsApi.getHistoryAroundMessage).mockResolvedValueOnce({ messages: [row('anchor')], page })
+    expect(await store.loadHistoryAroundMessage(sid, 'anchor')).toBe(true)
+    const anchor = useChatStore.getState().sessions[sid]!
+    const live: UIMessage = { id: 'live', type: 'user_text', content: 'live', timestamp: Date.now() }
+    useChatStore.setState({ sessions: { [sid]: { ...anchor, messages: [...anchor.messages, live], streamAttemptStartIndex: 1 } } })
+    vi.mocked(sessionsApi.getHistoryPage)
+      .mockResolvedValueOnce({ messages: [row('before')], page: { ...page, nextCursor: null, hasMore: false } })
+      .mockResolvedValueOnce({ messages: [row('after')], page: { ...page, previousCursor: 'last' } })
+      .mockResolvedValueOnce({ messages: [row('last')], page: { ...page, previousCursor: null } })
+    await store.loadOlderHistory(sid)
+    await store.loadNewerHistory(sid)
+    await store.loadNewerHistory(sid)
+    const current = useChatStore.getState().sessions[sid]!
+    expect(current.messages.map(message => message.id)).toEqual(['before', 'anchor', 'after', 'last', 'live'])
+    expect(current.messages.at(-1)).toBe(live)
+    expect(current.streamAttemptStartIndex).toBe(4)
+  })
+
+  it('loads a bounded anchored window via loadHistoryAroundMessage and pages forward via loadNewerHistory', async () => {
+    const sid = 'anchored-window-session'
+    useChatStore.setState({
+      sessions: {
+        [sid]: makeSession({
+          chatState: 'idle',
+          historyHydrated: true,
+          historyStatus: 'ready',
+          messages: [{ id: 'tail-1000', type: 'assistant_text', content: 'Latest', timestamp: 1000 }],
+          historyPage: {
+            nextCursor: 'older-from-tail',
+            previousCursor: null,
+            hasMore: true,
+            historyComplete: false,
+            sourceVersion: 'v1',
+            scannedBytes: 64,
+            omittedOversizedEntries: 0,
+          },
+        }),
+      },
+    })
+
+    const aroundSpy = vi.spyOn(sessionsApi, 'getHistoryAroundMessage').mockResolvedValueOnce({
+      messages: [
+        { id: 'msg-59', type: 'user', content: 'Before', timestamp: '2026-01-01T00:00:59Z' },
+        { id: 'msg-60', type: 'assistant', content: 'Target', timestamp: '2026-01-01T00:01:00Z' },
+      ],
+      page: {
+        nextCursor: 'older-from-59',
+        previousCursor: 'newer-from-60',
+        hasMore: true,
+        historyComplete: false,
+        sourceVersion: 'v1',
+        scannedBytes: 256,
+        omittedOversizedEntries: 0,
+      },
+    })
+
+    const jumped = await useChatStore.getState().loadHistoryAroundMessage(sid, 'msg-60')
+    expect(jumped).toBe(true)
+    expect(aroundSpy).toHaveBeenCalledWith(sid, 'msg-60', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(useChatStore.getState().sessions[sid]?.messages.map((m) => m.id)).toEqual(['msg-59', 'msg-60'])
+    expect(useChatStore.getState().sessions[sid]?.historyPage?.previousCursor).toBe('newer-from-60')
+
+    const newerSpy = vi.spyOn(sessionsApi, 'getHistoryPage').mockResolvedValueOnce({
+      messages: [
+        { id: 'msg-61', type: 'user', content: 'Next', timestamp: '2026-01-01T00:01:01Z' },
+      ],
+      page: {
+        nextCursor: 'older-from-61',
+        previousCursor: null,
+        tailCursor: 'tail-end',
+        tailComplete: true,
+        hasMore: true,
+        historyComplete: false,
+        sourceVersion: 'v1',
+        scannedBytes: 128,
+        omittedOversizedEntries: 0,
+      },
+    })
+
+    await useChatStore.getState().loadNewerHistory(sid)
+    expect(newerSpy).toHaveBeenCalledWith(sid, { cursor: 'newer-from-60' }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(useChatStore.getState().sessions[sid]?.messages.map((m) => m.id)).toEqual(['msg-59', 'msg-60', 'msg-61'])
+    expect(useChatStore.getState().sessions[sid]?.historyPage?.previousCursor).toBeNull()
+    expect(useChatStore.getState().sessions[sid]?.historyPage?.tailCursor).toBe('tail-end')
+    aroundSpy.mockRestore()
+    newerSpy.mockRestore()
   })
 })

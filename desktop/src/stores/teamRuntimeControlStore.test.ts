@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/api/client'
 import type { TeamRuntimeControlView } from '../../../src/shared/teamRuntimeControl'
-import { teamRuntimeControlKey, useTeamRuntimeControlStore, type TeamRuntimeScope } from './teamRuntimeControlStore'
+import {
+  subscribeTeamRuntimeControlPoll,
+  teamRuntimeControlKey,
+  useTeamRuntimeControlStore,
+  type TeamRuntimeScope,
+} from './teamRuntimeControlStore'
 
 const mocks = vi.hoisted(() => ({
   getRuntimeControl: vi.fn(),
@@ -35,7 +40,11 @@ describe('team runtime control state', () => {
     useTeamRuntimeControlStore.getState().clear()
     mocks.getRuntimeControl.mockResolvedValue({ control: control() })
   })
-  afterEach(() => useTeamRuntimeControlStore.getState().clear())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    useTeamRuntimeControlStore.getState().clear()
+  })
 
   it('fetches only the requested incarnation without changing any runtime', async () => {
     await useTeamRuntimeControlStore.getState().refresh(scope)
@@ -171,5 +180,54 @@ describe('team runtime control state', () => {
 
     expect(useTeamRuntimeControlStore.getState().byTeam[teamRuntimeControlKey(scope)]).toBeUndefined()
     expect(useTeamRuntimeControlStore.getState().byTeam[teamRuntimeControlKey(otherScope)]?.control?.teamName).toBe('other-team')
+  })
+
+  it('shares one ref-counted poll timer per scope across subscribers and cleans up on final unsubscribe', async () => {
+    vi.useFakeTimers()
+    const unsubscribeA = subscribeTeamRuntimeControlPoll(scope, 1500)
+    const unsubscribeB = subscribeTeamRuntimeControlPoll(scope, 1500)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.getRuntimeControl).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(mocks.getRuntimeControl).toHaveBeenCalledTimes(2)
+
+      // Unsubscribing the first caller keeps the shared timer alive for the second.
+      unsubscribeA()
+      unsubscribeA() // idempotent
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(mocks.getRuntimeControl).toHaveBeenCalledTimes(3)
+
+      unsubscribeB()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(mocks.getRuntimeControl).toHaveBeenCalledTimes(3)
+    } finally {
+      unsubscribeA()
+      unsubscribeB()
+    }
+  })
+
+  it('skips poll ticks while hidden and refreshes immediately when returning visible', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibilityState)
+    vi.useFakeTimers()
+
+    const unsubscribe = subscribeTeamRuntimeControlPoll(scope, 1500)
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.getRuntimeControl).toHaveBeenCalledTimes(1)
+
+      visibilityState = 'hidden'
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(mocks.getRuntimeControl).toHaveBeenCalledTimes(1)
+
+      visibilityState = 'visible'
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.getRuntimeControl).toHaveBeenCalledTimes(2)
+    } finally {
+      unsubscribe()
+    }
   })
 })

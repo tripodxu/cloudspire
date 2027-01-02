@@ -13,7 +13,7 @@ import { isAntigravitySwarmTeamName } from '@/lib/teamRunning'
 import { useChatStore } from '@/stores/chatStore'
 import { useProviderStore } from '@/stores/providerStore'
 import { useTeamStore, memberSessionId } from '@/stores/teamStore'
-import { editableTeamRuntimeMembers, EMPTY_TEAM_RUNTIME_CONTROL, teamRuntimeControlKey, teamRuntimeScope, useTeamRuntimeControlStore } from '@/stores/teamRuntimeControlStore'
+import { editableTeamRuntimeMembers, EMPTY_TEAM_RUNTIME_CONTROL, subscribeTeamRuntimeControlPoll, teamRuntimeControlKey, teamRuntimeScope, useTeamRuntimeControlStore } from '@/stores/teamRuntimeControlStore'
 import type { RuntimeSelection } from '@/types/runtime'
 import type { ReasoningEffortLevel } from '@/types/settings'
 import type { TeamDetail, TeamMember } from '@/types/team'
@@ -61,9 +61,7 @@ export function AgentTeamsRuntimeControls({ team, readOnly = false }: { team: Te
 
   useEffect(() => {
     if (readOnly || !scope) return
-    void useTeamRuntimeControlStore.getState().refresh(scope)
-    const timer = window.setInterval(() => void useTeamRuntimeControlStore.getState().refresh(scope), 1500)
-    return () => window.clearInterval(timer)
+    return subscribeTeamRuntimeControlPoll(scope)
   }, [scope, readOnly])
 
   useEffect(() => {

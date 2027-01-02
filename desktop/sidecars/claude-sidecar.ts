@@ -97,8 +97,8 @@ const ADAPTERS: ReadonlyArray<{
     label: 'WhatsApp',
     missingCredentials: 'no QR-linked WhatsApp account found',
     isConfigured: async (config) => {
-      const { hasWhatsAppAuth } = await import('../../adapters/whatsapp/session.ts')
-      return hasWhatsAppAuth(config.whatsapp.authDir)
+      const { hasWhatsAppCreds } = await import('../../adapters/common/config.ts')
+      return hasWhatsAppCreds(config.whatsapp.authDir)
     },
     start: () => import('../../adapters/whatsapp/index.ts'),
   },

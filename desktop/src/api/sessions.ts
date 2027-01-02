@@ -773,15 +773,32 @@ export const sessionsApi = {
 
   getHistoryPage(
     sessionId: string,
-    page?: { cursor?: string; media?: 'ref' | 'inline'; limit?: number; batch?: 'large' },
+    page?: { cursor?: string; aroundMessageId?: string; media?: 'ref' | 'inline'; limit?: number; batch?: 'large' },
     options?: ApiRequestOptions,
   ) {
     const query = new URLSearchParams()
     if (page?.cursor) query.set('cursor', page.cursor)
+    if (page?.aroundMessageId) {
+      query.set('mode', 'page')
+      query.set('aroundMessageId', page.aroundMessageId)
+    }
     if (page?.media !== 'inline') query.set('media', 'ref')
     if (page?.limit !== undefined) query.set('limit', String(page.limit))
     if (page?.batch) query.set('batch', page.batch)
     return api.get<SessionHistoryPage>(`/api/sessions/${sessionId}/messages${query.size ? `?${query}` : ''}`, options)
+  },
+
+  getHistoryAroundMessage(
+    sessionId: string,
+    messageId: string,
+    options?: ApiRequestOptions,
+  ) {
+    const query = new URLSearchParams({
+      mode: 'page',
+      media: 'ref',
+      aroundMessageId: messageId,
+    })
+    return api.get<SessionHistoryPage>(`/api/sessions/${sessionId}/messages?${query}`, options)
   },
 
   getOversizedRecordChunk(

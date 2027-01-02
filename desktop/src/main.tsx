@@ -54,14 +54,10 @@ export function isPrimaryWorkspaceWindow(search = window.location.search): boole
   )
 }
 
-async function loadDesktopBootstrapModules() {
-  if (isPrimaryWorkspaceWindow()) {
-    // Load the workspace's store graph after entry evaluation so production
-    // chunks can initialize their shared dependencies before creating stores.
-    // Migrations have already normalized the data that the hydrator trusts.
-    const { initWorkspacePersistence } = await import('./lib/workspace/persistenceBridge')
-    initWorkspacePersistence()
-  }
+async function loadDesktopBootstrapModules(): Promise<DesktopBootstrapModules> {
+  const persistenceBridgePromise = isPrimaryWorkspaceWindow()
+    ? import('./lib/workspace/persistenceBridge')
+    : null
 
   const appModule = isPetWindowLocation()
     ? import('./features/pets/PetApp').then(({ PetApp }) => ({ App: PetApp }))
@@ -70,12 +66,19 @@ async function loadDesktopBootstrapModules() {
       : isThemeDiyWindowLocation()
         ? import('./features/themeDiy/ThemeDiyApp').then(({ ThemeDiyApp }) => ({ App: ThemeDiyApp }))
         : import('./App')
-  return Promise.all([
-    appModule,
-    import('./components/ErrorBoundary'),
-    import('./lib/diagnosticsCapture'),
-    import('./stores/uiStore'),
+  const [modules, persistenceBridge] = await Promise.all([
+    Promise.all([
+      appModule,
+      import('./components/ErrorBoundary'),
+      import('./lib/diagnosticsCapture'),
+      import('./stores/uiStore'),
+    ]),
+    persistenceBridgePromise,
   ])
+  // Initialize workspace persistence after shared chunks resolve and before
+  // React mounts <App />, without serializing chunk fetches.
+  persistenceBridge?.initWorkspacePersistence()
+  return modules
 }
 
 if (isPetWindowLocation()) {

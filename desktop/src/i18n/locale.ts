@@ -111,8 +111,12 @@ export async function initializeLocale(
 
   const storedLocale = readStoredLocale()
   if (storedLocale) {
+    // Sync to the desktop host without blocking locale bundle loading on IPC
+    // disk writes / tray menu rebuilds.
     try {
-      await runtime.setLocalePreference(storedLocale)
+      void Promise.resolve(runtime.setLocalePreference(storedLocale)).catch(() => {
+        // localStorage remains the main-window compatibility source.
+      })
     } catch {
       // localStorage remains the main-window compatibility source.
     }

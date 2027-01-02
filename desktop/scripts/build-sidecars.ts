@@ -17,6 +17,7 @@ import {
   resolveCuHelperArch,
   type CuHelperArch,
 } from './cu-helper-build-target'
+import { createSidecarPackageDedupPlugin } from './sidecar-package-dedup'
 
 const desktopRoot = path.resolve(import.meta.dir, '..')
 const repoRoot = path.resolve(desktopRoot, '..')
@@ -205,19 +206,30 @@ async function compileExecutable({
   productName: string
   bunTarget: string
 }) {
-  // The single Windows executable hosts several independent modes. Embed
-  // lazy chunks and precompile only their module bodies. Keep other hosts
-  // and cross-builds on their existing compiler settings.
+  // The single sidecar executable hosts several independent modes (server,
+  // cli, adapters). Enable ESM code-splitting across ALL platforms so each
+  // mode loads only its own lazy chunks instead of parsing a 17+ MiB monolith.
+  // Keep bytecode precompilation scoped to native Windows x64 baseline builds.
   const precompileWindowsSidecar =
     bunTarget === 'bun-windows-x64-baseline' &&
     process.platform === 'win32' &&
     process.arch === 'x64'
   const result = await Bun.build({
     entrypoints: [entrypoint],
+    splitting: true,
+    format: 'esm' as const,
     ...(precompileWindowsSidecar
-      ? { splitting: true, format: 'esm' as const, bytecode: true, bytecodeDepth: 0 }
+      ? { bytecode: true, bytecodeDepth: 0 }
       : {}),
-    features: ['TRANSCRIPT_CLASSIFIER', 'POWERSHELL_AUTO_MODE'],
+    features: [
+      'TRANSCRIPT_CLASSIFIER',
+      'POWERSHELL_AUTO_MODE',
+      'CLOUDSPIRE_HEADLESS_SIDECAR',
+    ],
+    plugins: [createSidecarPackageDedupPlugin({ repoRoot })],
+    // Bun folds NODE_ENV during minification. A test runner can otherwise
+    // compile the fixture-only API path into the distributed executable.
+    define: { 'process.env.NODE_ENV': JSON.stringify('production') },
     // minify whitespace + identifiers + dead-code 大概能省 5-15% 的二进制大小，
     // 代价是 stack trace 里的函数名变成短名 —— 终端用户场景可接受。
     minify: { whitespace: true, identifiers: true, syntax: true },
@@ -240,6 +252,7 @@ async function compileExecutable({
       '@opentelemetry/exporter-prometheus',
       // 替代 LLM provider —— 默认不用，用户自装
       '@aws-sdk/client-bedrock',
+      '@aws-sdk/client-bedrock-runtime',
       '@aws-sdk/client-sts',
       '@anthropic-ai/bedrock-sdk',
       '@anthropic-ai/foundry-sdk',

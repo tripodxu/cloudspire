@@ -605,3 +605,25 @@ async function loadSessionChangeDiff(
     } },
   } } }))
 }
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('cloudspire:trim-memory-cache', (event) => {
+    const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+    const targetSessionId = detail?.sessionId
+    useWorkspaceReviewStore.setState((state) => {
+      let changed = false
+      const nextByKey: Record<string, WorkspaceReviewEntry | undefined> = {}
+      for (const [entryKey, entry] of Object.entries(state.byKey)) {
+        if (!entry) continue
+        const matchesSession = !targetSessionId || entryKey.startsWith(`${targetSessionId}::`)
+        if (matchesSession && Object.keys(entry.diffsByPath).length > 0) {
+          changed = true
+          nextByKey[entryKey] = { ...entry, diffsByPath: {} }
+        } else {
+          nextByKey[entryKey] = entry
+        }
+      }
+      return changed ? { byKey: nextByKey } : state
+    })
+  })
+}

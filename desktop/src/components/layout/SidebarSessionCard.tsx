@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Check, Ellipsis, Folder, GitBranch, GitFork, Info, Pin } from 'lucide-react'
 import type { SessionGitPrStatus } from '@/api/sessions'
 import { ModelBrandIcon } from '@/components/composite/ModelBrandIcon'
@@ -60,7 +61,7 @@ export type SidebarSessionCardProps = {
  * - Hovering or focusing (`focus-within`, Safari 15-safe) swaps the trailing
  *   relative time for a crisp quick-actions trigger with zero layout shift.
  */
-export function SidebarSessionCard({
+export const SidebarSessionCard = memo(function SidebarSessionCard({
   session,
   variant,
   workspaceLabel,
@@ -339,4 +340,4 @@ export function SidebarSessionCard({
       ) : null}
     </>
   )
-}
+})

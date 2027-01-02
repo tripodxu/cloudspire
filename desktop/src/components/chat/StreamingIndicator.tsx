@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { RefreshCw } from 'lucide-react'
 import { CopyButton } from '@/components/ui/CopyButton'
 import { Badge } from '@/components/ui/Badge'
 import { useChatStore } from '../../stores/chatStore'
+import { useTurnElapsedStore } from '../../stores/turnElapsedStore'
 import { useTabStore } from '../../stores/tabStore'
 import { useTranslation, type TranslationKey } from '../../i18n'
 import { formatTokenCount } from '../../lib/formatTokenCount'
@@ -59,16 +61,30 @@ export function StreamingIndicator() {
   const t = useTranslation()
   const [now, setNow] = useState(() => Date.now())
   const activeTabId = useTabStore((s) => s.activeTabId)
-  const sessionState = useChatStore((s) => activeTabId ? s.sessions[activeTabId] : undefined)
-  const chatState = sessionState?.isPreparingTurn
-    ? 'thinking'
-    : sessionState?.chatState ?? 'idle'
-  const statusVerb = sessionState?.statusVerb ?? ''
-  const apiRetry = sessionState?.apiRetry ?? null
-  const streamingFallback = sessionState?.streamingFallback ?? null
-  const elapsedSeconds = sessionState?.elapsedSeconds ?? 0
+  const {
+    chatState,
+    statusVerb,
+    apiRetry,
+    streamingFallback,
+    seedElapsedSeconds,
+    streamingResponseChars,
+  } = useChatStore(useShallow((s) => {
+    const sess = activeTabId ? s.sessions[activeTabId] : undefined
+    return {
+      chatState: sess?.isPreparingTurn ? 'thinking' : (sess?.chatState ?? 'idle'),
+      statusVerb: sess?.statusVerb ?? '',
+      apiRetry: sess?.apiRetry ?? null,
+      streamingFallback: sess?.streamingFallback ?? null,
+      seedElapsedSeconds: sess?.elapsedSeconds ?? 0,
+      streamingResponseChars: sess?.streamingResponseChars ?? 0,
+    }
+  }))
+  const liveElapsedSeconds = useTurnElapsedStore((s) => (
+    activeTabId ? s.elapsedBySession[activeTabId] : undefined
+  ))
+  const elapsedSeconds = liveElapsedSeconds ?? seedElapsedSeconds
   // chars ÷ 4 estimates output tokens for this turn, mirroring the CLI spinner.
-  const streamingTokens = Math.round((sessionState?.streamingResponseChars ?? 0) / 4)
+  const streamingTokens = Math.round(streamingResponseChars / 4)
 
   useEffect(() => {
     if (!apiRetry) return undefined

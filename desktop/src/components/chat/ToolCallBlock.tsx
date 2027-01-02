@@ -296,14 +296,6 @@ export const ToolCallBlock = memo(function ToolCallBlock(props: Props) {
     ? formatDuration(durationMs)
     : ''
 
-  const preview = useMemo(
-    () => renderPreview(toolName, obj, result, t, durationSummary, effectiveErrorSeverity),
-    [durationSummary, effectiveErrorSeverity, obj, result, toolName, t],
-  )
-  const details = useMemo(
-    () => renderDetails(toolName, obj, t, isPending ? partialInput : undefined),
-    [isPending, obj, partialInput, toolName, t],
-  )
   const hasResultDetails = Boolean(result && extractTextContent(result.content))
   const hasEditPreview = toolName === 'Edit' && typeof obj.old_string === 'string' && typeof obj.new_string === 'string'
   const hasWritePreview = toolName === 'Write' && typeof obj.content === 'string'
@@ -319,6 +311,19 @@ export const ToolCallBlock = memo(function ToolCallBlock(props: Props) {
   )
   const hasAgentMessagePreview = extractAgentMessagePayload(toolName, obj) !== null
   const expandable = hasEditPreview || hasWritePreview || hasShellCommand || hasTodoList || hasResultDetails || hasAgentInputDetails || hasAgentMessagePreview || Boolean(isPending && partialInput)
+
+  const preview = useMemo(
+    () => (expandable && expanded
+      ? renderPreview(toolName, obj, result, t, durationSummary, effectiveErrorSeverity)
+      : null),
+    [durationSummary, effectiveErrorSeverity, expandable, expanded, obj, result, toolName, t],
+  )
+  const details = useMemo(
+    () => (expandable && expanded
+      ? renderDetails(toolName, obj, t, isPending ? partialInput : undefined)
+      : null),
+    [expandable, expanded, isPending, obj, partialInput, toolName, t],
+  )
   // A shell call the model described names itself by that description: it
   // already leads with the action ("运行 validators 单测"), so a verb in front of
   // it only stutters, and the pipeline it stands for truncates into noise. The

@@ -8,6 +8,7 @@ import {
   type DelegationChangeSummary,
 } from '@/components/sessionDelegation/sessionDelegationModel'
 import { t } from '@/i18n'
+import { useChatStore } from './chatStore'
 import { useUIStore } from './uiStore'
 import { samePollSnapshot } from './samePollSnapshot'
 
@@ -43,6 +44,7 @@ type SessionDelegationState = {
   refresh: (sessionId: string, options?: { fresh?: boolean }) => Promise<void>
   setSnapshot: (sessionId: string, snapshot: SessionDelegationSnapshot) => void
   setManageOpen: (sessionId: string, open: boolean) => void
+  clearSession: (sessionId: string) => void
 }
 
 export const useSessionDelegationStore = create<SessionDelegationState>((set, get) => {
@@ -91,14 +93,42 @@ export const useSessionDelegationStore = create<SessionDelegationState>((set, ge
       if ((get().bySession[id]?.manageOpen ?? false) === open) return
       update(id, entry => ({ ...entry, manageOpen: open }))
     },
+    clearSession: (id) => {
+      if (!(id in get().bySession)) return
+      set((state) => {
+        const { [id]: _, ...rest } = state.bySession
+        return { bySession: rest }
+      })
+    },
   }
 })
 
 const DELEGATION_POLL_BASE_MS = 2_000
+const DELEGATION_POLL_IDLE_MS = 15_000
 const DELEGATION_POLL_MAX_BACKOFF_MS = 30_000
 
-/** Server state outlives navigation and reload; poll it while the session is on screen. */
+function getDelegationPollDelayMs(sessionId: string, consecutiveFailures: number): number {
+  if (consecutiveFailures > 0) {
+    return Math.min(DELEGATION_POLL_MAX_BACKOFF_MS, DELEGATION_POLL_BASE_MS * 2 ** Math.min(consecutiveFailures, 4))
+  }
+  const entry = useSessionDelegationStore.getState().bySession[sessionId]
+  const chat = useChatStore.getState().sessions[sessionId]
+  const hasActiveContext = Boolean(
+    entry?.manageOpen ||
+    (entry?.rows.length ?? 0) > 0 ||
+    (chat && (chat.chatState !== 'idle' || chat.cliRunState === 'running')),
+  )
+  return hasActiveContext ? DELEGATION_POLL_BASE_MS : DELEGATION_POLL_IDLE_MS
+}
+
+/** Server state outlives navigation and reload; poll fast while active/delegating and back off while idle. */
 export function useSessionDelegationSync(sessionId: string | null | undefined): void {
+  const isChatBusy = useChatStore((state) => {
+    if (!sessionId) return false
+    const session = state.sessions[sessionId]
+    return Boolean(session && (session.chatState !== 'idle' || session.cliRunState === 'running'))
+  })
+
   useEffect(() => {
     if (!sessionId) return
     let cancelled = false
@@ -115,9 +145,7 @@ export function useSessionDelegationSync(sessionId: string | null | undefined): 
     const scheduleNext = () => {
       if (cancelled) return
       clearTimer()
-      const delay = consecutiveFailures === 0
-        ? DELEGATION_POLL_BASE_MS
-        : Math.min(DELEGATION_POLL_MAX_BACKOFF_MS, DELEGATION_POLL_BASE_MS * 2 ** Math.min(consecutiveFailures, 4))
+      const delay = getDelegationPollDelayMs(sessionId, consecutiveFailures)
       timer = window.setTimeout(() => {
         timer = null
         void tick()
@@ -147,6 +175,19 @@ export function useSessionDelegationSync(sessionId: string | null | undefined): 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange)
     }
+    const onCollaborationUpdated = (event: Event) => {
+      if (cancelled) return
+      const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+      if (detail?.sessionId && detail.sessionId !== sessionId) return
+      consecutiveFailures = 0
+      clearTimer()
+      void useSessionDelegationStore.getState().refresh(sessionId, { fresh: true }).finally(() => {
+        if (!cancelled) scheduleNext()
+      })
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('cloudspire:session-collaboration-updated', onCollaborationUpdated)
+    }
     void tick()
 
     return () => {
@@ -155,6 +196,18 @@ export function useSessionDelegationSync(sessionId: string | null | undefined): 
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange)
       }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('cloudspire:session-collaboration-updated', onCollaborationUpdated)
+      }
     }
-  }, [sessionId])
+  }, [isChatBusy, sessionId])
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('cloudspire:session-closed', (event) => {
+    const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+    if (detail?.sessionId) {
+      useSessionDelegationStore.getState().clearSession(detail.sessionId)
+    }
+  })
 }

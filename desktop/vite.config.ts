@@ -29,28 +29,51 @@ function katexWoff2Only(): Plugin {
 }
 
 /**
- * The app supplies custom theme objects. Keep react-shiki's two defaults in
- * the automatic registry, without intercepting explicit theme or grammar imports.
+ * The app supplies custom theme objects and a curated 64-language Shiki grammar
+ * set. Keep react-shiki's two defaults in the automatic theme registry and drop
+ * ~170 niche grammars (exotic languages smoothly fall back to Prism).
  */
-function stripUnusedShikiThemes(): Plugin {
+function stripUnusedShikiBundles(): Plugin {
   return {
     name: 'cloudspire:strip-unused-shiki-themes',
     apply: 'build',
     enforce: 'pre',
-    resolveId(source, importer) {
-      if (!importer) return null
-      const normalizedImporter = importer.replace(/\\/g, '/')
-      if (source === './themes.mjs' && normalizedImporter.includes('/shiki/dist/')) {
-        return path.resolve(__dirname, 'scripts/shiki-themes.ts')
-      }
-      return null
+    transform: {
+      filter: {
+        id: /[\\/]shiki[\\/]dist[\\/](?:index|bundle-full|langs)\.mjs(?:$|\?)/,
+      },
+      handler(code, id) {
+        const normalizedId = id.replace(/\\/g, '/')
+        if (!/\/shiki\/dist\/(?:index|bundle-full|langs)\.mjs(?:$|\?)/.test(normalizedId)) return null
+        const transformed = code.replace(
+          /import\s*\{[^}]+\}\s*from\s*["']\.\/langs-bundle-full-[^"']+\.mjs["']\s*;?/,
+          'import { bundledLanguages, bundledLanguagesAlias, bundledLanguagesBase, bundledLanguagesInfo } from "./langs.mjs";',
+        )
+        return transformed === code ? null : { code: transformed, map: null }
+      },
+    },
+    resolveId: {
+      filter: {
+        id: /^\.\/(?:themes|langs)\.mjs$/,
+      },
+      handler(source, importer) {
+        if (!importer) return null
+        const normalizedImporter = importer.replace(/\\/g, '/')
+        if (source === './themes.mjs' && normalizedImporter.includes('/shiki/dist/')) {
+          return path.resolve(__dirname, 'scripts/shiki-themes.ts')
+        }
+        if (source === './langs.mjs' && normalizedImporter.includes('/shiki/dist/')) {
+          return path.resolve(__dirname, 'scripts/shiki-langs.ts')
+        }
+        return null
+      },
     },
   }
 }
 
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss(), pdfjsAssets(), katexWoff2Only(), stripUnusedShikiThemes(), shareWorkerGrammars()],
+  plugins: [react(), tailwindcss(), pdfjsAssets(), katexWoff2Only(), stripUnusedShikiBundles(), shareWorkerGrammars()],
   worker: {
     // workspaceDiffHighlightRuntime constructs `new Worker(..., { type: 'module' })`.
     // Using ES worker output lets the worker share Shiki grammar chunks and onig.wasm

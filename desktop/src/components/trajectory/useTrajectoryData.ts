@@ -45,6 +45,28 @@ export function clearTrajectoryDataCache() {
   cache.clear()
 }
 
+export function trimTrajectoryDataCache(sessionId?: string) {
+  if (sessionId) {
+    const prefix = `${sessionId}::`
+    for (const key of [...cache.keys()]) {
+      if (key.startsWith(prefix)) cache.delete(key)
+    }
+    return
+  }
+  while (cache.size > 2) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('cloudspire:trim-memory-cache', (event) => {
+    const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+    trimTrajectoryDataCache(detail?.sessionId)
+  })
+}
+
 export const APPEND_THROTTLE_MS = 1500
 export const RUNNING_POLL_MS = 4000
 

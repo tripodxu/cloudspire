@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react'
 import DOMPurify from 'dompurify'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -199,12 +199,21 @@ function resolveThemeColor(token: string, fallback: string) {
   return rgbToHex(resolved, fallback)
 }
 
+const mermaidThemeColorCache = new Map<string, MermaidThemeColors>()
+
 function getMermaidThemeColors(theme: ThemeMode): MermaidThemeColors {
+  const domTheme = typeof document !== 'undefined'
+    ? (document.documentElement.dataset.theme ?? '')
+    : ''
+  const cacheKey = `${theme}\0${domTheme}`
+  const cached = mermaidThemeColorCache.get(cacheKey)
+  if (cached) return cached
+
   const isDark = isDarkTheme(theme)
   // The fallbacks only apply when the probe cannot resolve a token (jsdom, or
   // a diagram rendered before first paint); the live values come from
   // `data-theme`, so all six palettes are covered by the six token reads.
-  return {
+  const colors: MermaidThemeColors = {
     textColor: resolveThemeColor('--color-text-primary', isDark ? '#DFDFDF' : '#1A1C1F'),
     mutedTextColor: resolveThemeColor('--color-text-secondary', isDark ? '#B4B4B4' : '#4E4E4E'),
     surfaceColor: resolveThemeColor('--color-surface-container-lowest', isDark ? '#181818' : '#FFFFFF'),
@@ -213,6 +222,9 @@ function getMermaidThemeColors(theme: ThemeMode): MermaidThemeColors {
     lineColor: resolveThemeColor('--color-outline', isDark ? '#3D3D3D' : '#D4D4D4'),
     isDark,
   }
+  if (mermaidThemeColorCache.size >= 16) mermaidThemeColorCache.clear()
+  mermaidThemeColorCache.set(cacheKey, colors)
+  return colors
 }
 
 type MermaidApi = typeof import('mermaid').default
@@ -244,6 +256,7 @@ function loadMermaid(): Promise<MermaidApi> {
 export function clearMermaidSvgCache(): void {
   mermaidSvgCache.clear()
   mermaidSvgCacheBytes = 0
+  mermaidThemeColorCache.clear()
 }
 
 function getCachedMermaidSvg(key: string): string | undefined {
@@ -474,7 +487,7 @@ function parseSvgMetrics(svg: string): SvgMetrics | null {
   return null
 }
 
-export function MermaidRenderer({ code }: Props) {
+export const MermaidRenderer = memo(function MermaidRenderer({ code }: Props) {
   const t = useTranslation()
   const theme = useUIStore((state) => state.theme)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -882,4 +895,4 @@ export function MermaidRenderer({ code }: Props) {
       </Modal>
     </>
   )
-}
+})

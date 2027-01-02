@@ -10,6 +10,7 @@ import {
 import { TriangleAlert } from 'lucide-react'
 import {
   desktopUiPreferencesApi,
+  PET_PREFERENCES_BROADCAST_CHANNEL,
   type DesktopPetPreferences,
 } from '../../api/desktopUiPreferences'
 import { sessionsApi, type PetSessionRuntimeStatus } from '../../api/sessions'
@@ -35,6 +36,7 @@ import {
 import type { CustomPet, PetDescriptor } from './types'
 
 const TASK_SESSION_LIMIT = 9
+const PREFERENCES_REFRESH_INTERVAL_MS = 15_000
 const SESSION_REFRESH_INTERVAL_MS = 5_000
 const STATUS_REFRESH_INTERVAL_MS = 2_000
 const CUSTOM_PET_REFRESH_INTERVAL_MS = 30_000
@@ -142,30 +144,67 @@ export function PetApp() {
   useEffect(() => {
     if (!preferences) return
     let cancelled = false
+    let inFlight = false
+    let refreshQueued = false
     const refresh = async () => {
+      if (inFlight) {
+        refreshQueued = true
+        return
+      }
+      inFlight = true
       try {
-        const { pet: nextPetPreferences } = await desktopUiPreferencesApi.getPetPreferences()
-        if (cancelled) return
-        let nextPet = nextPetPreferences
-        for (const pendingPatch of pendingPreferencePatchesRef.current.values()) {
-          nextPet = { ...nextPet, ...pendingPatch }
-        }
-        preferencesRef.current = nextPet
-        setPreferences(nextPet)
-      } catch {
-        // Settings remain usable with the last known local preferences.
+        do {
+          refreshQueued = false
+          try {
+            const { pet: nextPetPreferences } = await desktopUiPreferencesApi.getPetPreferences()
+            if (cancelled) return
+            let nextPet = nextPetPreferences
+            for (const pendingPatch of pendingPreferencePatchesRef.current.values()) {
+              nextPet = { ...nextPet, ...pendingPatch }
+            }
+            preferencesRef.current = nextPet
+            setPreferences(nextPet)
+          } catch {
+            // Settings remain usable with the last known local preferences.
+          }
+        } while (refreshQueued && !cancelled)
+      } finally {
+        inFlight = false
       }
     }
-    const timer = setInterval(() => void refresh(), 1_500)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
+    let channel: BroadcastChannel | null = null
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(PET_PREFERENCES_BROADCAST_CHANNEL)
+        channel.onmessage = () => {
+          if (document.visibilityState !== 'hidden') void refresh()
+        }
+      } catch {
+        channel = null
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void refresh()
+    }, PREFERENCES_REFRESH_INTERVAL_MS)
     return () => {
       cancelled = true
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      try {
+        channel?.close()
+      } catch {
+        // Ignore close errors.
+      }
     }
   }, [preferences !== null])
 
   useEffect(() => {
     if (!preferences) return
-    let cancelled = false
     let inFlight = false
     const refresh = async () => {
       if (inFlight) return
@@ -176,11 +215,17 @@ export function PetApp() {
         inFlight = false
       }
     }
-    const timer = setInterval(() => void refresh(), SESSION_REFRESH_INTERVAL_MS)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void refresh()
+    }, SESSION_REFRESH_INTERVAL_MS)
     return () => {
-      cancelled = true
       clearInterval(timer)
-      void cancelled
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [preferences !== null])
 
@@ -200,10 +245,18 @@ export function PetApp() {
         inFlight = false
       }
     }
-    const timer = setInterval(() => void refresh(), CUSTOM_PET_REFRESH_INTERVAL_MS)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void refresh()
+    }, CUSTOM_PET_REFRESH_INTERVAL_MS)
     return () => {
       cancelled = true
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [preferences !== null])
 
@@ -237,8 +290,10 @@ export function PetApp() {
   }, [customPets, persistPreferences, preferences?.selectedPetId])
 
   const observedSessions = useMemo(
-    () => [...sessions]
-      .sort((left, right) => Date.parse(right.modifiedAt) - Date.parse(left.modifiedAt)),
+    () => sessions
+      .map((session) => ({ session, modifiedAtMs: Date.parse(session.modifiedAt) }))
+      .sort((left, right) => right.modifiedAtMs - left.modifiedAtMs)
+      .map(({ session }) => session),
     [sessions],
   )
   const observedSessionKey = observedSessions.map((session) => session.id).join('\u0000')
@@ -273,12 +328,20 @@ export function PetApp() {
         inFlight = false
       }
     }
-    void refresh()
-    const timer = setInterval(() => void refresh(), STATUS_REFRESH_INTERVAL_MS)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    if (document.visibilityState !== 'hidden') void refresh()
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      void refresh()
+    }, STATUS_REFRESH_INTERVAL_MS)
     return () => {
       cancelled = true
       controller.abort()
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [observedSessionKey, observedSessions])
 

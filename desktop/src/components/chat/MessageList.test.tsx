@@ -438,6 +438,54 @@ describe('MessageList nested tool calls', () => {
     expect(useChatStore.getState().pendingMessageJumps[target]).toBeUndefined()
   })
 
+  it.each(['anchor', 'forward'])('targets the next exact search result with only a newer cursor via %s', async (mode) => {
+    const page = { nextCursor: null, hasMore: false, historyComplete: false, sourceVersion: 'v1', scannedBytes: 128, omittedOversizedEntries: 0 }
+    const target = {
+      messages: [{ id: 'exact', type: 'user' as const, content: 'same phrase', timestamp: '2026-01-01T00:00:00Z' }],
+      page: { ...page, previousCursor: null },
+    }
+    const around = vi.spyOn(sessionsApi, 'getHistoryAroundMessage').mockResolvedValueOnce(mode === 'anchor' ? target : { messages: [] })
+    const forward = vi.spyOn(sessionsApi, 'getHistoryPage').mockResolvedValueOnce(target)
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({
+      historyWindowed: true, historyPage: { ...page, previousCursor: 'newer' },
+      messages: [{ id: 'previous', type: 'user_text', content: 'same phrase', timestamp: 1 }],
+    }) } })
+    const { container } = render(<MessageList />)
+    act(() => useChatStore.getState().requestMessageJump(ACTIVE_TAB, { messageId: 'exact', query: 'same phrase' }))
+    await waitFor(() => expect(container.querySelector('.chat-render-item--navigation-target')?.getAttribute('data-chat-render-item-key')).toBe('exact'))
+    expect(around).toHaveBeenCalledTimes(1)
+    expect(forward).toHaveBeenCalledTimes(mode === 'anchor' ? 0 : 1)
+    expect(useChatStore.getState().pendingMessageJumps[ACTIVE_TAB]).toBeUndefined()
+  })
+
+  it.each(['permission', 'stream'])('keeps live %s while jumping from an anchored window to latest', async (event) => {
+    const page = { nextCursor: null, previousCursor: 'newer', hasMore: false, historyComplete: false, sourceVersion: 'v1', scannedBytes: 128, omittedOversizedEntries: 0 }
+    const session = makeSessionState({
+      historyWindowed: true, historyPage: page,
+      messages: [{ id: 'old', type: 'user_text', content: 'older prompt', timestamp: 1 }],
+    })
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: session } })
+    let finish!: () => void
+    const fetch = vi.spyOn(sessionsApi, 'getFullHistory').mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ messages: [] })
+    }))
+    render(<MessageList />)
+    fireEvent.click(screen.getByRole('button', { name: 'Latest' }))
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const live = event === 'permission'
+      ? { ...session, chatState: 'permission_pending' as const, pendingPermission: { requestId: 'req', toolName: 'Read', input: {} } }
+      : { ...session, chatState: 'streaming' as const, streamingText: 'live text' }
+    await act(async () => {
+      useChatStore.setState({ sessions: { [ACTIVE_TAB]: live } })
+      finish()
+    })
+    const current = useChatStore.getState().sessions[ACTIVE_TAB]!
+    expect(current.chatState).toBe(live.chatState)
+    expect(current.pendingPermission).toEqual(live.pendingPermission)
+    expect(current.streamingText).toBe(live.streamingText)
+    expect(current.messages).toBe(live.messages)
+  })
+
   it('mounts older history ahead of the live rows only when the user asks for it', async () => {
     const page = { nextCursor: 'older-cursor', hasMore: true, historyComplete: false, sourceVersion: 'v1', scannedBytes: 1024, omittedOversizedEntries: 0 }
     useChatStore.setState({ sessions: { [ACTIVE_TAB]: makeSessionState({ historyWindowed: true, historyPage: page, messages: [{ id: 'live', type: 'assistant_text', content: 'current live message', timestamp: 1 }] }) } })
@@ -8039,8 +8087,11 @@ describe('MessageList nested tool calls', () => {
     await advanceFrame(0)
     scrollArea.scrollTop = 0
     fireEvent.scroll(scrollArea)
-    fireEvent.click(await screen.findByRole('button', { name: 'Show 1 changed files' }))
-    const opener = screen.getByRole('button', { name: 'Open src/virtual.ts in workspace' })
+    // Re-query the specific row after each mount. Computing accessible names
+    // for every prompt action in the large virtual viewport dominates this test.
+    const reply = () => within(container.querySelector<HTMLElement>('[data-chat-render-item-key="assistant-virtual-file"]')!)
+    fireEvent.click(await reply().findByRole('button', { name: 'Show 1 changed files' }))
+    const opener = reply().getByRole('button', { name: 'Open src/virtual.ts in workspace' })
     fireEvent.click(opener)
     await waitFor(() => expect(useWorkspaceStore.getState().getSession(ACTIVE_TAB).origin)
       .toEqual({ sourceTurnKey: 'assistant-virtual-file', sourceElementId: opener.id }))
@@ -8054,11 +8105,11 @@ describe('MessageList nested tool calls', () => {
     // The first frame remounts the virtual row; the next frame restores focus.
     // Flush React between frames instead of racing real rAF against role queries.
     await advanceFrame(32)
-    const remountedOpener = screen.getByRole('button', { name: 'Open src/virtual.ts in workspace' })
+    const remountedOpener = reply().getByRole('button', { name: 'Open src/virtual.ts in workspace' })
     expect(remountedOpener).not.toBe(opener)
     await advanceFrame(48)
     expect(document.activeElement).toBe(remountedOpener)
-    expect(screen.getByRole('button', { name: 'Hide changed files' }).getAttribute('aria-expanded')).toBe('true')
+    expect(reply().getByRole('button', { name: 'Hide changed files' }).getAttribute('aria-expanded')).toBe('true')
     expect(useWorkspaceStore.getState().getSession(ACTIVE_TAB).origin).toBeNull()
   })
 

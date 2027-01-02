@@ -1,19 +1,36 @@
 import type { WorkspaceDiffFile } from './workspaceDiffModel'
-import { highlightWorkspaceDiff } from './workspaceDiffHighlighter'
+import { highlightWorkspaceCode, highlightWorkspaceDiff } from './workspaceDiffHighlighter'
 
-interface HighlightRequest {
-  id: number
-  files: WorkspaceDiffFile[]
-  path: string
-}
+type HighlightRequest =
+  | {
+      kind?: 'diff'
+      id: number
+      files: WorkspaceDiffFile[]
+      path: string
+    }
+  | {
+      kind: 'code'
+      id: number
+      value: string
+      language: string
+    }
+
 self.onmessage = async (event: MessageEvent<HighlightRequest>) => {
-  const { id, files, path } = event.data
+  const data = event.data
   try {
-    const result = await highlightWorkspaceDiff({ files, path })
-    self.postMessage({ id, result })
+    if (data.kind === 'code') {
+      const result = await highlightWorkspaceCode({
+        value: data.value,
+        language: data.language,
+      })
+      self.postMessage({ id: data.id, result })
+      return
+    }
+    const result = await highlightWorkspaceDiff({ files: data.files, path: data.path })
+    self.postMessage({ id: data.id, result })
   } catch (error) {
     self.postMessage({
-      id,
+      id: data.id,
       error: error instanceof Error ? error.message : String(error),
     })
   }

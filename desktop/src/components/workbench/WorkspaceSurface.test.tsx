@@ -82,6 +82,12 @@ function renderSurface(props: Partial<Parameters<typeof WorkspaceSurface>[0]> = 
   )
 }
 
+// A cold tab can still be importing its viewer after the menu has unmounted
+// and the parent has consumed the focus request. Flush the Suspense commit.
+async function settleTabImport() {
+  await act(async () => { await vi.dynamicImportSettled() })
+}
+
 beforeEach(() => {
   useWorkspaceStore.setState({ bySession: {} })
   useTabStore.setState({ tabs: [], activeTabId: SESSION })
@@ -104,7 +110,8 @@ afterEach(() => {
 it('leaves the first Files quick-open search focused after the parent consumes its focus request', async () => {
   useWorkspaceStore.getState().openTarget(SESSION, { kind: 'file', path: '' }, { preview: true })
   renderSurface()
-  await act(async () => { await Promise.resolve() })
+  await settleTabImport()
+  expect(useWorkspaceStore.getState().getSession(SESSION).focus).toBeNull()
   expect(screen.getByRole('searchbox')).toHaveFocus()
 })
 
@@ -272,6 +279,7 @@ describe('WorkspaceSurface', () => {
     fireEvent.click(add)
     fireEvent.click(screen.getByTestId('workspace-menu-file'))
 
+    await settleTabImport()
     await waitFor(() => { expect(screen.getByRole('searchbox')).toHaveFocus() })
     await act(async () => { await Promise.resolve() })
     expect(screen.getByRole('searchbox')).toHaveFocus()
@@ -534,12 +542,13 @@ describe('WorkspaceSurface', () => {
     await act(async () => { await Promise.resolve() })
   })
 
-  it('renders only the active tab and switches content on activation', () => {
+  it('renders only the active tab and switches content on activation', async () => {
     renderSurface()
     act(() => { fireEvent.click(screen.getByTestId('workspace-launcher-terminal')) })
     act(() => { fireEvent.click(screen.getByTestId('workspace-add-tab-side')) })
     act(() => { fireEvent.click(screen.getByTestId('workspace-menu-review')) })
 
+    await settleTabImport()
     expect(screen.getByTestId('workspace-review-toolbar')).toBeInTheDocument()
     expect(screen.queryByTestId('workspace-terminal-host-1')).toBeNull()
 
@@ -1200,10 +1209,10 @@ describe('useBrowserUseEventBridge', () => {
 })
 
 
-it('places side chat in the workspace tabs and confirms destructive close', () => {
+it('places side chat in the workspace tabs and confirms destructive close', async () => {
   const id = useWorkspaceStore.getState().openTarget(SESSION, { kind: 'side-chat', sideChatId: 'side-child' })!
   renderSurface()
-  expect(screen.getByTestId('side-chat-surface')).toHaveTextContent('side-child')
+  expect(await screen.findByTestId('side-chat-surface')).toHaveTextContent('side-child')
   const tab = screen.getByRole('tab', { name: 'Side chat' })
   fireEvent.click(within(tab.parentElement!).getByRole('button', { name: /Close/ }))
   expect(screen.getByRole('dialog')).toHaveTextContent('This temporary conversation will be deleted')

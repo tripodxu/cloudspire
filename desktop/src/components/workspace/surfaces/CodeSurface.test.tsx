@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSettingsStore } from '@/stores/settingsStore'
+import { trimWorkspaceDiffHighlightRuntime } from '../workspaceDiffHighlightRuntime'
 import { CodeSurface, workspaceCodeTokenStyle } from './CodeSurface'
 
 const previewLineLimit = vi.hoisted(() => 20)
@@ -79,6 +80,7 @@ function renderSurface(props: Partial<Parameters<typeof CodeSurface>[0]> = {}) {
 describe('CodeSurface', () => {
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
+    trimWorkspaceDiffHighlightRuntime({ clearCache: true })
     highlightWorkspaceCodeMock.mockReset()
     highlightWorkspaceCodeMock.mockResolvedValue({ engine: 'plain', tokensByLine: [] })
   })
@@ -288,6 +290,43 @@ describe('CodeSurface', () => {
     const token = screen.getByTestId('workspace-code').querySelector('[data-workspace-token]')
     expect(token).toHaveStyle({ color: '#ff0000', fontWeight: '500' })
     expect((token as HTMLElement).style.fontStyle).toBe('')
+  })
+
+  it('reuses cached shiki code highlights from the shared runtime across remounts', async () => {
+    highlightWorkspaceCodeMock.mockResolvedValue({
+      engine: 'shiki',
+      tokensByLine: [[{ content: 'const cached = 1', color: '#00aa00' }]],
+    })
+
+    const first = render(
+      <CodeSurface
+        value="const cached = 1"
+        language="typescript"
+        onAddLineComment={vi.fn()}
+        onAddSelection={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-code')).toHaveAttribute('data-highlight-engine', 'shiki')
+    })
+    expect(highlightWorkspaceCodeMock).toHaveBeenCalledTimes(1)
+
+    first.unmount()
+
+    render(
+      <CodeSurface
+        value="const cached = 1"
+        language="typescript"
+        onAddLineComment={vi.fn()}
+        onAddSelection={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-code')).toHaveAttribute('data-highlight-engine', 'shiki')
+    })
+    expect(highlightWorkspaceCodeMock).toHaveBeenCalledTimes(1)
   })
 })
 

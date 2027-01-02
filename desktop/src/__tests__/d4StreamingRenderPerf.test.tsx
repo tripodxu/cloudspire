@@ -96,7 +96,9 @@ describe('D4 rendering, delta batching, and store guard regressions', () => {
       enumerated.mockClear()
       for (let i = 0; i < 199; i++) send('文')
       vi.advanceTimersByTime(50)
-      expect(enumerated).toHaveBeenCalledTimes(1)
+      // Steady-state streaming text flushes update the isolated streamingSlotStore
+      // and mutate the live session slot in place without copying the sessions map.
+      expect(enumerated).toHaveBeenCalledTimes(0)
       const updated = useChatStore.getState().sessions
       expect(updated[sid]?.streamingText).toBe('first ' + '文'.repeat(199))
       for (const id of ids.slice(1)) expect(updated[id]).toBe(prior[id])

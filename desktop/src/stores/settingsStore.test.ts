@@ -1987,6 +1987,55 @@ describe('settingsStore H5 access behavior', () => {
     window.localStorage.clear()
   })
 
+  it.each([
+    { deferSecondary: false, save: 'both' },
+    { deferSecondary: true, save: 'both' },
+    { deferSecondary: true, save: 'H5' },
+    { deferSecondary: true, save: 'trace' },
+  ])('keeps newer $save saves while hydrating untouched settings (deferSecondary=$deferSecondary)', async ({ deferSecondary, save }) => {
+    const oldH5 = createDeferred<{ settings: { enabled: boolean; tokenPreview: string } }>()
+    const oldTrace = createDeferred<{ enabled: boolean; storageDir: string }>()
+    vi.doMock('../api/settings', () => ({
+      settingsApi: {
+        getUser: vi.fn().mockResolvedValue({}),
+        getPermissionMode: vi.fn().mockResolvedValue({ mode: 'default' }),
+      },
+    }))
+    vi.doMock('../api/models', () => ({
+      modelsApi: {
+        list: vi.fn().mockResolvedValue({ models: [] }),
+        getCurrent: vi.fn().mockResolvedValue({ model: null }),
+        getEffort: vi.fn().mockResolvedValue({ level: 'medium' }),
+      },
+    }))
+    vi.doMock('../api/h5Access', () => ({
+      h5AccessApi: {
+        get: vi.fn().mockReturnValueOnce(oldH5.promise).mockResolvedValue({ diagnostics: { port: 1234 } }),
+        enable: vi.fn().mockResolvedValue({ settings: { enabled: true, tokenPreview: 'fresh' }, token: 'test' }),
+      },
+    }))
+    vi.doMock('../api/traces', () => ({
+      tracesApi: {
+        getSettings: vi.fn().mockReturnValueOnce(oldTrace.promise),
+        updateSettings: vi.fn().mockResolvedValue({ enabled: false, storageDir: '/new' }),
+      },
+    }))
+    const { useSettingsStore } = await import('./settingsStore')
+    const loading = useSettingsStore.getState().fetchAll({ deferSecondary })
+    if (deferSecondary) await loading
+    if (save !== 'trace') await useSettingsStore.getState().enableH5Access()
+    if (save !== 'H5') await useSettingsStore.getState().setTraceCaptureEnabled(false)
+    oldH5.resolve({ settings: { enabled: false, tokenPreview: 'old' } })
+    oldTrace.resolve({ enabled: true, storageDir: '/old' })
+    await loading
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(useSettingsStore.getState()).toMatchObject({
+      h5Access: save === 'trace' ? { enabled: false, tokenPreview: 'old' } : { enabled: true, tokenPreview: 'fresh' },
+      h5AccessDiagnostics: save === 'trace' ? null : { port: 1234 },
+      traceCapture: save === 'H5' ? { enabled: true, storageDir: '/old' } : { enabled: false, storageDir: '/new' },
+    })
+  })
+
   it.each([404, 405])('falls back to disabled defaults only for legacy H5 endpoint status %s', async (status) => {
     vi.doMock('../api/settings', () => ({
       settingsApi: {

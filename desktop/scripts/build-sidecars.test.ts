@@ -14,6 +14,11 @@ import {
   resolveHostTriple,
   resolveSidecarExecutable,
 } from '../electron/services/sidecarManager'
+import {
+  createSidecarPackageDedupPlugin,
+  resolveDedupTarget,
+  sharesSafeMajorVersion,
+} from './sidecar-package-dedup'
 
 function readBuildScript() {
   return readFileSync(path.resolve(import.meta.dirname, 'build-sidecars.ts'), 'utf8')
@@ -366,10 +371,163 @@ describe('build-sidecars Windows x64 target mapping', () => {
     expect(extractWindowsX64BunTarget(readBuildScript())).toBe('bun-windows-x64-baseline')
   })
 
-  it('compiles the sidecar with the transcript classifier and PowerShell auto mode features', () => {
-    expect(readBuildScript()).toContain(
-      "features: ['TRANSCRIPT_CLASSIFIER', 'POWERSHELL_AUTO_MODE']",
-    )
+  it('compiles the sidecar with the transcript classifier, PowerShell auto mode, and headless sidecar features', () => {
+    const source = readBuildScript()
+    expect(source).toContain("'TRANSCRIPT_CLASSIFIER'")
+    expect(source).toContain("'POWERSHELL_AUTO_MODE'")
+    expect(source).toContain("'CLOUDSPIRE_HEADLESS_SIDECAR'")
+    expect(source).toContain('createSidecarPackageDedupPlugin({ repoRoot })')
+  })
+
+  it('deduplicates allowlisted cross-tree packages only when major versions match', async () => {
+    const root = await mkdtemp(joinPath(tmpdir(), 'cloudspire-sidecar-dedup-'))
+    try {
+      const writePkg = async (relDir: string, version: string, entryFile = 'index.js') => {
+        const dir = joinPath(root, ...relDir.split('/'))
+        await mkdir(dir, { recursive: true })
+        await writeFile(
+          joinPath(dir, 'package.json'),
+          JSON.stringify({ name: path.basename(dir), version, main: entryFile }),
+          'utf8',
+        )
+        await writeFile(joinPath(dir, entryFile), 'module.exports = {}\n', 'utf8')
+      }
+
+      // Same-major allowlisted packages: should redirect to canonical root node_modules
+      await writePkg('node_modules/axios', '1.15.2')
+      await writePkg('adapters/node_modules/axios', '1.13.6')
+      await writePkg('node_modules/mime-db', '1.54.0')
+      await writePkg('node_modules/form-data/node_modules/mime-types/node_modules/mime-db', '1.52.0')
+      await writePkg('node_modules/asynckit', '0.4.0')
+      await writePkg('adapters/node_modules/asynckit', '0.4.0')
+
+      // Major-mismatched allowlisted package (mime-types 3 vs 2): must NOT redirect
+      await writePkg('node_modules/mime-types', '3.0.2')
+      await writePkg('adapters/node_modules/mime-types', '2.1.35')
+
+      // Major-mismatched non-allowlisted packages: must NEVER redirect
+      await writePkg('node_modules/https-proxy-agent', '8.0.0')
+      await writePkg('adapters/node_modules/https-proxy-agent', '7.0.6')
+      await writePkg('node_modules/agent-base', '8.0.0')
+      await writePkg('adapters/node_modules/agent-base', '7.1.4')
+      await writePkg('node_modules/proxy-from-env', '2.1.0')
+      await writePkg('adapters/node_modules/proxy-from-env', '1.1.0')
+      await writePkg('node_modules/zod', '4.3.6')
+      await writePkg('node_modules/@anthropic-ai/sandbox-runtime/node_modules/zod', '3.25.0')
+
+      const adaptersImporter = joinPath(root, 'adapters', 'feishu', 'index.ts')
+      const nestedImporter = joinPath(
+        root,
+        'node_modules',
+        'form-data',
+        'node_modules',
+        'mime-types',
+        'index.js',
+      )
+      const rootImporter = joinPath(root, 'src', 'index.ts')
+
+      expect(
+        resolveDedupTarget({
+          specifier: 'axios',
+          importer: adaptersImporter,
+          repoRoot: root,
+        }),
+      ).toBe(path.resolve(root, 'node_modules', 'axios', 'index.js'))
+
+      expect(
+        resolveDedupTarget({
+          specifier: 'mime-db',
+          importer: nestedImporter,
+          repoRoot: root,
+        }),
+      ).toBe(path.resolve(root, 'node_modules', 'mime-db', 'index.js'))
+
+      expect(
+        resolveDedupTarget({
+          specifier: 'asynckit',
+          importer: adaptersImporter,
+          repoRoot: root,
+        }),
+      ).toBe(path.resolve(root, 'node_modules', 'asynckit', 'index.js'))
+
+      // Already resolving to root copy: no-op
+      expect(
+        resolveDedupTarget({
+          specifier: 'axios',
+          importer: rootImporter,
+          repoRoot: root,
+        }),
+      ).toBeNull()
+
+      // Major-version mismatches must never redirect
+      expect(
+        resolveDedupTarget({
+          specifier: 'mime-types',
+          importer: adaptersImporter,
+          repoRoot: root,
+        }),
+      ).toBeNull()
+      expect(
+        resolveDedupTarget({
+          specifier: 'https-proxy-agent',
+          importer: adaptersImporter,
+          repoRoot: root,
+        }),
+      ).toBeNull()
+      expect(
+        resolveDedupTarget({
+          specifier: 'agent-base',
+          importer: adaptersImporter,
+          repoRoot: root,
+        }),
+      ).toBeNull()
+      expect(
+        resolveDedupTarget({
+          specifier: 'proxy-from-env',
+          importer: adaptersImporter,
+          repoRoot: root,
+        }),
+      ).toBeNull()
+      expect(
+        resolveDedupTarget({
+          specifier: 'zod',
+          importer: joinPath(root, 'node_modules', '@anthropic-ai', 'sandbox-runtime', 'index.js'),
+          repoRoot: root,
+        }),
+      ).toBeNull()
+
+      // 0.x packages require matching minor version too
+      expect(sharesSafeMajorVersion('0.4.0', '0.4.2')).toBe(true)
+      expect(sharesSafeMajorVersion('0.4.0', '0.5.0')).toBe(false)
+      expect(sharesSafeMajorVersion('1.15.2', '1.13.6')).toBe(true)
+      expect(sharesSafeMajorVersion('8.0.0', '7.0.6')).toBe(false)
+
+      // Plugin setup registers an onResolve callback that returns redirected paths
+      const callbacks: Array<(args: { path: string; importer: string; kind?: string }) => { path: string } | undefined> = []
+      const plugin = createSidecarPackageDedupPlugin({ repoRoot: root })
+      plugin.setup({
+        onResolve: (_opts, cb) => {
+          callbacks.push(cb)
+        },
+      })
+      expect(callbacks).toHaveLength(1)
+      expect(callbacks[0]!({ path: 'axios', importer: adaptersImporter })).toEqual({
+        path: path.resolve(root, 'node_modules', 'axios', 'index.js'),
+      })
+      expect(callbacks[0]!({ path: 'https-proxy-agent', importer: adaptersImporter })).toBeUndefined()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('enables ESM code splitting across all platforms while keeping bytecode scoped to Windows x64', () => {
+    const source = readBuildScript()
+    const start = source.indexOf('async function compileExecutable(')
+    expect(start).toBeGreaterThanOrEqual(0)
+    const block = source.slice(start, start + 1400)
+    expect(block).toContain('splitting: true')
+    expect(block).toContain("format: 'esm'")
+    expect(block).toContain('bytecode: true, bytecodeDepth: 0')
   })
 
   it('starts the development CLI with the transcript classifier and PowerShell auto mode features', () => {

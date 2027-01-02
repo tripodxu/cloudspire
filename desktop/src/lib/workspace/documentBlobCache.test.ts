@@ -198,4 +198,16 @@ describe('documentBlobCache', () => {
     expect(peekDocumentBlob(documentBlobKey('s1', 'b.pdf', 'v'))).toBeUndefined()
     expect(peekDocumentBlob(documentBlobKey('s2', 'a.pdf', 'v'))).toBeDefined()
   })
+
+  it('trims session or global document blobs on cloudspire:trim-memory-cache', async () => {
+    await fetchDocumentBlob('s1', 'a.pdf', 'v', async () => blobOfSize(1))
+    await fetchDocumentBlob('s2', 'a.pdf', 'v', async () => blobOfSize(1))
+
+    window.dispatchEvent(new CustomEvent('cloudspire:trim-memory-cache', { detail: { sessionId: 's1' } }))
+    expect(peekDocumentBlob(documentBlobKey('s1', 'a.pdf', 'v'))).toBeUndefined()
+    expect(peekDocumentBlob(documentBlobKey('s2', 'a.pdf', 'v'))).toBeDefined()
+
+    window.dispatchEvent(new Event('cloudspire:trim-memory-cache'))
+    expect(peekDocumentBlob(documentBlobKey('s2', 'a.pdf', 'v'))).toBeUndefined()
+  })
 })

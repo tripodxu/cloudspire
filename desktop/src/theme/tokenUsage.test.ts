@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -38,10 +38,11 @@ const RUNTIME_INJECTED = new Set([
 ])
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
-  for (const entry of readdirSync(dir)) {
+  for (const item of readdirSync(dir, { withFileTypes: true })) {
+    const entry = item.name
     if (entry === 'node_modules' || entry === 'dist' || entry.startsWith('.')) continue
     const path = join(dir, entry)
-    if (statSync(path).isDirectory()) collectSourceFiles(path, out)
+    if (item.isDirectory()) collectSourceFiles(path, out)
     else if (/\.tsx?$/.test(entry) && !/\.test\.tsx?$/.test(entry)) out.push(path)
   }
   return out
@@ -51,19 +52,24 @@ const definedTokens = new Set(
   [...css.matchAll(/^\s*(--[a-zA-Z0-9-]+)\s*:/gm)].map((match) => match[1]),
 )
 
-const sourceFiles = collectSourceFiles(SRC_ROOT)
+// Each rule scans the same tree. Read the sources once, retaining only the
+// text, so each assertion can split and release one file's lines at a time.
+const sourceFiles = collectSourceFiles(SRC_ROOT).map(file => ({
+  file,
+  text: readFileSync(file, 'utf8'),
+}))
 
 describe('css custom property usage', () => {
   it('resolves every var(--token) referenced from components', () => {
     const unresolved: string[] = []
 
-    for (const file of sourceFiles) {
+    for (const { file, text } of sourceFiles) {
       // preview-agent 是注入到第三方页面的独立脚本：它的样式活在 Shadow DOM 里，
       // 页面上不存在 globals.css，token 由那段样式自己定义自己消费。自洽性由
       // preview-agent/editBubble.test.ts 用同等强度的检查守住。
       if (file.includes(`${sep}preview-agent${sep}`)) continue
 
-      const lines = readFileSync(file, 'utf8').split('\n')
+      const lines = text.split('\n')
       lines.forEach((line, index) => {
         for (const match of line.matchAll(/var\(\s*(--[a-zA-Z0-9-]+)/g)) {
           const token = match[1]!
@@ -85,12 +91,12 @@ describe('css custom property usage', () => {
   it('scopes every raw z-index to the shared layering scale', () => {
     const offenders: string[] = []
 
-    for (const file of sourceFiles) {
+    for (const { file, text } of sourceFiles) {
       // The pet window is an OS-level always-on-top surface with its own
       // stacking context; it is not part of the in-app overlay scale.
       if (file.includes('/features/pets/')) continue
 
-      const lines = readFileSync(file, 'utf8').split('\n')
+      const lines = text.split('\n')
       lines.forEach((line, index) => {
         // `zIndex: 9999` and friends in inline styles.
         if (/zIndex:\s*\d/.test(line)) {
@@ -124,10 +130,10 @@ describe('css custom property usage', () => {
     // the opposite: it competes with every other layer in the app.
     const offenders: string[] = []
 
-    for (const file of sourceFiles) {
+    for (const { file, text } of sourceFiles) {
       if (file.includes('/features/pets/')) continue
 
-      const lines = readFileSync(file, 'utf8').split('\n')
+      const lines = text.split('\n')
       lines.forEach((line, index) => {
         if (!/fixed\s+inset-0/.test(line)) return
         const bareZ = /\bz-(\d+)\b/.exec(line)

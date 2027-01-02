@@ -1,9 +1,8 @@
 import { lookup } from 'node:dns/promises'
 import { readFile } from 'node:fs/promises'
+import http from 'node:http'
+import https from 'node:https'
 import { isIP } from 'node:net'
-// Bun maps the bare `undici` specifier to a compatibility shim whose explicit
-// Client is incomplete. The package subpath loads the repository dependency.
-import { Client } from 'undici/index.js'
 import {
   IMAGE_MAX_BYTES,
   IMAGE_MIME_WHITELIST,
@@ -165,69 +164,133 @@ async function resolveRemoteHostname(hostname: string): Promise<RemoteAddress[]>
  * Issue one request to a pre-vetted address. The TCP/TLS connection uses the
  * supplied IP directly, while Host and TLS SNI retain the original hostname.
  * No cookie, authorization, proxy, or ambient credential state is forwarded.
+ * Uses built-in node:http/https instead of undici to keep ~516 KiB + two
+ * llhttp WASM copies out of the compiled sidecar bundle.
  */
 export async function requestPinnedRemoteImageHop(
   url: URL,
   address: RemoteAddress,
   timeoutMs: number,
 ): Promise<RemoteImageHopResponse> {
-  const abortController = new AbortController()
-  const client = new Client(url.origin, {
-    connectTimeout: timeoutMs,
-    headersTimeout: timeoutMs,
-    bodyTimeout: timeoutMs,
-    maxHeaderSize: 64 * 1024,
-    maxResponseSize: IMAGE_MAX_BYTES + 1,
-    connect: {
-      lookup(_hostname, options, callback) {
-        if (options.all) {
-          callback(null, [address])
-          return
-        }
-        callback(null, address.address, address.family)
-      },
-    },
-  })
-  const totalTimer = setTimeout(() => {
-    abortController.abort(new Error('remote image request timed out'))
-  }, timeoutMs)
+  const isHttps = url.protocol === 'https:'
+  const hostname = normalizeHostname(url.hostname)
+  const port = url.port ? Number(url.port) : isHttps ? 443 : 80
+  const pinnedLookup = (
+    _host: string,
+    options: { all?: boolean },
+    callback: (
+      err: NodeJS.ErrnoException | null,
+      addressOrList: string | Array<{ address: string; family: number }>,
+      family?: number,
+    ) => void,
+  ) => {
+    if (options && options.all) {
+      callback(null, [{ address: address.address, family: address.family }])
+      return
+    }
+    callback(null, address.address, address.family)
+  }
 
-  try {
-    const response = await client.request({
+  return await new Promise<RemoteImageHopResponse>((resolve, reject) => {
+    let settled = false
+    let activeResponse: http.IncomingMessage | null = null
+    let destroyedError: Error | null = null
+
+    const requestOptions: https.RequestOptions = {
+      protocol: url.protocol,
+      hostname,
+      port,
       method: 'GET',
       path: `${url.pathname}${url.search}`,
+      agent: false,
+      maxHeaderSize: 64 * 1024,
+      lookup: pinnedLookup as never,
+      ...(isHttps ? { servername: hostname } : {}),
       headers: {
+        Host: url.host,
         Accept: IMAGE_MIME_WHITELIST.join(', '),
         'User-Agent': 'cloudspire-im-adapter',
       },
-      signal: abortController.signal,
-    })
-    const close = (error?: Error): void => {
-      abortController.abort(error)
+    }
+
+    const req = (isHttps ? https : http).request(requestOptions)
+
+    const cleanupTimer = () => {
       clearTimeout(totalTimer)
-      void response.body.dump().catch(() => {})
-      void client.destroy(error ?? null).catch(() => {})
     }
-    return {
-      status: response.statusCode,
-      headers: response.headers,
-      body: (async function* () {
-        try {
-          for await (const chunk of response.body) yield chunk
-        } finally {
-          clearTimeout(totalTimer)
-          await client.close().catch(() => {})
-        }
-      })(),
-      destroy: close,
+
+    const abortAll = (error?: Error): void => {
+      cleanupTimer()
+      const err = error ?? new Error('remote image request aborted')
+      destroyedError = err
+      if (activeResponse && !activeResponse.destroyed) {
+        activeResponse.destroy(err)
+      }
+      if (!req.destroyed) {
+        req.destroy(err)
+      }
     }
-  } catch (error) {
-    clearTimeout(totalTimer)
-    await client.destroy(
-      error instanceof Error ? error : new Error(String(error)),
-    ).catch(() => {})
-    throw error
-  }
+
+    const totalTimer = setTimeout(() => {
+      const timeoutError = new Error('remote image request timed out')
+      abortAll(timeoutError)
+      if (!settled) {
+        settled = true
+        reject(timeoutError)
+      }
+    }, timeoutMs)
+
+    req.once('error', (error) => {
+      cleanupTimer()
+      if (!settled) {
+        settled = true
+        reject(error)
+      }
+    })
+
+    req.once('response', (res) => {
+      if (settled) {
+        res.destroy()
+        return
+      }
+      settled = true
+      activeResponse = res
+      const close = (error?: Error): void => {
+        cleanupTimer()
+        if (error) destroyedError = error
+        if (!res.destroyed) res.destroy(error)
+        if (!req.destroyed) req.destroy(error)
+      }
+      resolve({
+        status: res.statusCode ?? 0,
+        headers: res.headers,
+        body: (async function* () {
+          let receivedBytes = 0
+          try {
+            for await (const chunk of res) {
+              if (destroyedError) throw destroyedError
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+              receivedBytes += buf.length
+              if (receivedBytes > IMAGE_MAX_BYTES + 1) {
+                const err = new Error('remote image exceeds the 10 MB limit')
+                close(err)
+                throw err
+              }
+              yield buf
+            }
+            if (destroyedError) throw destroyedError
+          } finally {
+            cleanupTimer()
+            if (!res.destroyed) res.destroy()
+            if (!req.destroyed) req.destroy()
+          }
+        })(),
+        destroy: close,
+      })
+    })
+
+    req.end()
+  })
 }
 
 function headerValue(

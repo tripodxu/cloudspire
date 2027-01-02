@@ -1,4 +1,11 @@
 import { useTaskStore } from '@/stores/taskStore'
+import { useTurnElapsedStore } from '@/stores/turnElapsedStore'
+import {
+  clearStreamingSlot,
+  patchStreamingSlot,
+  setStreamingSlot,
+  useStreamingSlotStore,
+} from '@/stores/streamingSlotStore'
 import { parseScheduledTaskResult, validScheduledTaskTrigger } from '@/lib/scheduledTask'
 import type { ScheduledTaskTrigger } from '@/types/task'
 import { isInlineImagePath } from '@/lib/attachmentImages'
@@ -245,8 +252,11 @@ export type PerSessionState = {
   /** Incremented when `/clear` (`session_cleared`) or `clearMessages` resets this session ID. */
   clearGeneration?: number
   historyError?: string | null
-  historyPage?: SessionHistoryPage['page']
-  /** True while the server's byte budget left older rows unloaded. */
+  historyPage?: SessionHistoryPage['page'] & {
+    /** Insert the next newer page here, ahead of any live rows following the window. */
+    windowEnd?: number
+  }
+  /** True while parts of the transcript are outside the mounted history window. */
   historyWindowed?: boolean
   /** An explicit "load earlier" page request is in flight. */
   historyPageLoading?: boolean
@@ -487,6 +497,11 @@ function isDelegatedIdlePending(session: PerSessionState): boolean {
   return session.chatState === 'permission_pending' &&
     session.restoreIdleAfterPermissions === true &&
     hasOnlyDelegatedPendingPermissions(session)
+}
+
+function releaseTurnClock(sessionId: string, timer: PerSessionState['elapsedTimer'] | undefined) {
+  if (timer != null) clearInterval(timer)
+  useTurnElapsedStore.getState().clearElapsed(sessionId)
 }
 
 function syncIdleTabStatus(
@@ -739,6 +754,10 @@ type ChatStore = {
   ) => Promise<void>
   /** Load the next older page when the server's byte budget cut history short. */
   loadOlderHistory: (sessionId: string) => Promise<void>
+  /** Jump directly to a bounded history window centered on `messageId` (O(1) via SQLite index). */
+  loadHistoryAroundMessage: (sessionId: string, messageId: string) => Promise<boolean>
+  /** Load the next newer page when viewing an anchored historical window (`previousCursor` set). */
+  loadNewerHistory: (sessionId: string) => Promise<void>
   reloadHistory: (
     sessionId: string,
     guard?: {
@@ -1398,6 +1417,7 @@ function markPendingToolUseMessagesStopped(messages: UIMessage[]): UIMessage[] {
 // Streaming throttle for content_delta and thinking deltas. Buffers must be
 // per-session because multiple desktop tabs can stream at the same time.
 const pendingDeltaBySession = new Map<string, string>()
+const pendingPrewarmOnSnapshotBySession = new Set<string>()
 const flushTimerBySession = new Map<string, ReturnType<typeof setTimeout>>()
 const pendingToolInputDeltaBySession = new Map<string, string>()
 const toolInputFlushTimerBySession = new Map<string, ReturnType<typeof setTimeout>>()
@@ -3861,6 +3881,7 @@ async function loadOlderHistoryPage(
             ...current.historyPage,
             nextCursor: result.page.nextCursor,
             hasMore: result.page.hasMore,
+            ...(current.historyPage.windowEnd !== undefined ? { windowEnd: current.historyPage.windowEnd + older.length } : {}),
             historyComplete: !result.page.nextCursor && current.historyPage.previousCursor == null &&
               !current.historyPage.omittedOversizedEntries && !result.page.omittedOversizedEntries &&
               !current.historyPage.contentTruncated && !result.page.contentTruncated,
@@ -3894,13 +3915,27 @@ function shouldPrewarmSession(sessionId: string): boolean {
   return knownSession?.messageCount === 0
 }
 
-function canEvictIdleHistory(session: PerSessionState): boolean {
-  return session.chatState === 'idle' && session.historyHydrated === true && session.historyStatus === 'ready' &&
-    !session.historyBootstrapDisabled && !session.historyPageLoading && session.historyRecoveryStatus !== 'loading' &&
+function isIdleForHistoryReplacement(session: PerSessionState): boolean {
+  return session.chatState === 'idle' &&
     !session.awaitingReconnectSync && !session.preHydrationSocketGapPending && !session.isPreparingTurn &&
     !session.streamingText && !session.streamingToolInput && !session.activeToolUseId && !session.activeThinkingId &&
     !session.pendingPermission && !session.pendingComputerUsePermission &&
-    !Object.keys(session.pendingPermissions ?? {}).length && !Object.keys(session.pendingComputerUsePermissions ?? {}).length &&
+    !Object.keys(session.pendingPermissions ?? {}).length && !Object.keys(session.pendingComputerUsePermissions ?? {}).length
+}
+
+function canReplaceHistoryWindow(sessionId: string, initial: PerSessionState, current: PerSessionState | undefined) {
+  // Socket deltas can be buffered or published outside the main store, and
+  // permission requests do not necessarily advance the history mutation epoch.
+  return current && isIdleForHistoryReplacement(current) &&
+    current.historyMutationEpoch === initial.historyMutationEpoch &&
+    current.messages === initial.messages && current.historyPage === initial.historyPage &&
+    !pendingDeltaBySession.has(sessionId) && !pendingThinkingDeltaBySession.has(sessionId) &&
+    !pendingToolInputDeltaBySession.has(sessionId)
+}
+
+function canEvictIdleHistory(session: PerSessionState): boolean {
+  return isIdleForHistoryReplacement(session) && session.historyHydrated === true && session.historyStatus === 'ready' &&
+    !session.historyBootstrapDisabled && !session.historyPageLoading && session.historyRecoveryStatus !== 'loading' &&
     !session.queuedUserMessages?.length &&
     !Object.values(session.backgroundAgentTasks ?? {}).some(task => task.status === 'running')
 }
@@ -4318,6 +4353,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               ? {
                   historyStatus: 'idle' as const,
                   historyHydrated: false,
+                  historyPageLoading: false,
                   historyError: null,
                   awaitingReconnectSync: true,
                   preHydrationSocketGapPending: false,
@@ -4404,22 +4440,31 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
   prewarmOnInput: (sessionId) => {
     const session = get().sessions[sessionId]
-    if (!session?.warmOnInput || session.connectionState !== 'connected' ||
-        !session.connectionSnapshotReady || session.cliRunState === 'running' ||
+    if (!session?.warmOnInput || session.cliRunState === 'running' ||
         session.pendingPermissionMode || !canEvictIdleHistory(session) ||
         session.messages.at(-1)?.type !== 'assistant_text' ||
         sessionId !== useTabStore.getState().activeTabId ||
         isSideChatSession(sessionId) || sessionId.startsWith('__') ||
         useTeamStore.getState().getMemberBySessionId(sessionId)) return
 
+    if (session.connectionState !== 'connected' || !session.connectionSnapshotReady) {
+      // The user started typing/pasting while the reconnecting WS is still
+      // awaiting its initial snapshot. Defer prewarm until snapshot arrives
+      // instead of silently dropping the warm-up opportunity.
+      pendingPrewarmOnSnapshotBySession.add(sessionId)
+      return
+    }
+
+    pendingPrewarmOnSnapshotBySession.delete(sessionId)
     // Only prime the existing session. The draft stays in the composer.
     set(s => ({ sessions: updateSessionIn(s.sessions, sessionId, () => ({ warmOnInput: false })) }))
     wsManager.send(sessionId, { type: 'prewarm_session' })
   },
 
   disconnectSession: (sessionId, options) => {
+    pendingPrewarmOnSnapshotBySession.delete(sessionId)
     const session = get().sessions[sessionId]
-    if (session?.elapsedTimer) clearInterval(session.elapsedTimer)
+    releaseTurnClock(sessionId, session?.elapsedTimer)
     if (pendingDeltaBySession.has(sessionId)) {
       const text = consumePendingDelta(sessionId)
       set((s) => ({ sessions: updateSessionIn(s.sessions, sessionId, (sess) => ({ streamingText: sess.streamingText + text })) }))
@@ -4450,12 +4495,24 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           warmOnInput: previous.chatState === 'idle' && previous.messages.at(-1)?.type === 'assistant_text',
           connectionState: 'disconnected',
           connectionSnapshotReady: false,
+          historyPageLoading: false,
           confirmedEmptyHistory: false,
           respondedPermissionRequestIds: {},
           pendingPermissionMode: null,
           elapsedTimer: null,
         })),
       }))
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try {
+          window.dispatchEvent(
+            typeof CustomEvent === 'function'
+              ? new CustomEvent('cloudspire:trim-memory-cache', { detail: { sessionId, reason: 'idle_release' } })
+              : new Event('cloudspire:trim-memory-cache'),
+          )
+        } catch {
+          // Ignore in minimal test shims.
+        }
+      }
       return
     }
     wsManager.disconnect(sessionId)
@@ -4492,7 +4549,14 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     }
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       try {
-        window.dispatchEvent(new Event('cloudspire:trim-memory-cache'))
+        window.dispatchEvent(
+          typeof CustomEvent === 'function'
+            ? new CustomEvent('cloudspire:trim-memory-cache', { detail: { sessionId, reason: 'tab_closed' } })
+            : new Event('cloudspire:trim-memory-cache'),
+        )
+        if (typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('cloudspire:session-closed', { detail: { sessionId } }))
+        }
       } catch {
         // Ignore in minimal test shims.
       }
@@ -4615,11 +4679,14 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         ...(isDirectAgentSession ? { pending: true } : { awaitingReplay: true }),
       })
 
-      if (!isDirectAgentSession && session.elapsedTimer) clearInterval(session.elapsedTimer)
+      releaseTurnClock(sessionId, session.elapsedTimer)
 
       const timer = !isDirectAgentSession
         ? setInterval(() => {
-            set((st) => ({ sessions: updateSessionIn(st.sessions, sessionId, (sess) => ({ elapsedSeconds: sess.elapsedSeconds + 1 })) }))
+            const liveSession = get().sessions[sessionId]
+            if (liveSession?.elapsedTimer !== timer) return
+            liveSession.elapsedSeconds += 1
+            useTurnElapsedStore.getState().setElapsed(sessionId, liveSession.elapsedSeconds)
           }, 1000)
         : null
 
@@ -4830,8 +4897,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         }
       }),
     }))
-    if (clearedElapsedTimer) clearInterval(clearedElapsedTimer)
     if (shouldSyncIdleTabStatus) {
+      releaseTurnClock(sessionId, clearedElapsedTimer)
       const currentSession = get().sessions[sessionId]
       syncIdleTabStatus(sessionId, currentSession?.backgroundAgentTasks)
     }
@@ -4945,7 +5012,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       const session = s.sessions[sessionId]
       if (!session) return s
       hasRunningBackgroundAgents = hasRunningBackgroundTasks(session.backgroundAgentTasks)
-      if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+      releaseTurnClock(sessionId, session.elapsedTimer)
       const stoppingBackgroundTaskIds = { ...session.stoppingBackgroundTaskIds }
       for (const task of Object.values(session.backgroundAgentTasks ?? {})) {
         if (isCancellableSubagentTask(task)) {
@@ -5519,6 +5586,145 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     await loadOlderHistoryPage(sessionId, get, set)
   },
 
+  loadHistoryAroundMessage: async (sessionId, messageId) => {
+    if (isSideChatSession(sessionId) || !messageId) return false
+    const session = get().sessions[sessionId]
+    if (!session || session.historyPageLoading || !isIdleForHistoryReplacement(session)) {
+      return false
+    }
+    if (typeof sessionsApi.getHistoryAroundMessage !== 'function') return false
+    const lifecycle = currentHistoryLifecycle(sessionId)
+    const controller = new AbortController()
+    historyPageControllers.get(sessionId)?.abort()
+    historyPageControllers.set(sessionId, controller)
+    set((state) => ({
+      sessions: updateSessionIn(state.sessions, sessionId, () => ({
+        historyPageLoading: true,
+        historyError: null,
+      })),
+    }))
+    try {
+      const response = await sessionsApi.getHistoryAroundMessage(sessionId, messageId, {
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted || !isCurrentHistoryLifecycle(sessionId, lifecycle)) return false
+      if (!canReplaceHistoryWindow(sessionId, session, get().sessions[sessionId])) return false
+      if (!response?.page || !Array.isArray(response.messages)) return false
+      const mapped = mapHistoryMessagesToUiMessages(response.messages)
+      const containsTarget = mapped.some((message) => (
+        message.id === messageId ||
+        ('transcriptMessageId' in message && message.transcriptMessageId === messageId)
+      ))
+      if (!containsTarget) return false
+
+      const page = response.page
+      dropVirtualHeightSession(sessionId)
+      markHistoryRowsDurable(sessionId, mapped)
+      set((state) => ({
+        sessions: updateSessionIn(state.sessions, sessionId, () => ({
+          messages: mapped,
+          historyPage: page.previousCursor ? { ...page, windowEnd: mapped.length } : page,
+          historyWindowed: !page.historyComplete,
+          historyHydrated: true,
+          historyStatus: 'ready',
+          historyError: null,
+          streamAttemptStartIndex: undefined,
+        })),
+      }))
+      return true
+    } catch {
+      return false
+    } finally {
+      if (historyPageControllers.get(sessionId) === controller) {
+        historyPageControllers.delete(sessionId)
+        set((state) => ({
+          sessions: updateSessionIn(state.sessions, sessionId, () => ({
+            historyPageLoading: false,
+          })),
+        }))
+      }
+    }
+  },
+
+  loadNewerHistory: async (sessionId) => {
+    if (isSideChatSession(sessionId)) return
+    const session = get().sessions[sessionId]
+    const cursor = session?.historyPage?.previousCursor
+    if (!session || !cursor || session.historyPageLoading) return
+    const jump = get().pendingMessageJumps[sessionId]
+    const lifecycle = currentHistoryLifecycle(sessionId)
+    const controller = new AbortController()
+    historyPageControllers.get(sessionId)?.abort()
+    historyPageControllers.set(sessionId, controller)
+    set((state) => ({
+      sessions: updateSessionIn(state.sessions, sessionId, () => ({
+        historyPageLoading: true,
+        historyError: null,
+      })),
+    }))
+    try {
+      const response = await sessionsApi.getHistoryPage(sessionId, { cursor }, { signal: controller.signal })
+      if (
+        controller.signal.aborted ||
+        !isCurrentHistoryLifecycle(sessionId, lifecycle) ||
+        get().sessions[sessionId]?.historyPage !== session.historyPage
+      ) {
+        return
+      }
+      const nextPage = response.page
+      if (!nextPage || nextPage.previousCursor === cursor) throw new Error('Session history cursor did not advance')
+      const incoming = mapHistoryMessagesToUiMessages(response.messages)
+      set((state) => ({
+        sessions: updateSessionIn(state.sessions, sessionId, (current) => {
+          const newer = uniqueOlderHistoryRows(current.messages, [incoming])
+          const windowEnd = Math.min(current.historyPage?.windowEnd ?? session.messages.length, current.messages.length)
+          const messages = !newer.length ? current.messages
+            : windowEnd === current.messages.length ? [...current.messages, ...newer]
+            : [...current.messages.slice(0, windowEnd), ...newer, ...current.messages.slice(windowEnd)]
+          if (newer.length) mergeDurableHistoryRows(sessionId, newer, messages, true)
+          const page = current.historyPage
+            ? {
+                ...current.historyPage,
+                previousCursor: nextPage.previousCursor ?? null,
+                windowEnd: nextPage.previousCursor ? windowEnd + newer.length : undefined,
+                ...(nextPage.tailCursor ? { tailCursor: nextPage.tailCursor, tailComplete: nextPage.tailComplete } : {}),
+                historyComplete: !current.historyPage.nextCursor && !nextPage.previousCursor &&
+                  !current.historyPage.omittedOversizedEntries && !nextPage.omittedOversizedEntries &&
+                  !current.historyPage.contentTruncated && !nextPage.contentTruncated,
+                contentTruncated: current.historyPage.contentTruncated || nextPage.contentTruncated,
+                omittedOversizedEntries: (current.historyPage.omittedOversizedEntries ?? 0) + (nextPage.omittedOversizedEntries ?? 0),
+                oversizedRecords: mergeOversizedRecords(current.historyPage.oversizedRecords, nextPage.oversizedRecords),
+              }
+            : current.historyPage
+          return {
+            messages,
+            historyPage: page,
+            historyWindowed: page ? !page.historyComplete : false,
+            ...(newer.length && current.streamAttemptStartIndex !== undefined && current.streamAttemptStartIndex >= windowEnd
+              ? { streamAttemptStartIndex: current.streamAttemptStartIndex + newer.length } : {}),
+          }
+        }),
+      }))
+    } catch (error) {
+      if (controller.signal.aborted || !isCurrentHistoryLifecycle(sessionId, lifecycle)) return
+      set((state) => ({
+        sessions: updateSessionIn(state.sessions, sessionId, () => ({
+          historyError: describeHistoryLoadError(error),
+        })),
+      }))
+      if (jump) get().consumeMessageJump(sessionId, jump.nonce)
+    } finally {
+      if (historyPageControllers.get(sessionId) === controller) {
+        historyPageControllers.delete(sessionId)
+        set((state) => ({
+          sessions: updateSessionIn(state.sessions, sessionId, () => ({
+            historyPageLoading: false,
+          })),
+        }))
+      }
+    }
+  },
+
   reloadHistory: async (sessionId, guard, options) => {
     const skipReload = () => {
       if (options?.requireApplied) throw new Error('History reload was not applied')
@@ -5529,7 +5735,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     const requestedMutationEpoch = sessionAtReloadStart?.historyMutationEpoch ?? 0
     const preserveLiveMessages = Boolean(options?.preserveLiveMessages)
     const requireApplied = Boolean(options?.requireApplied)
-    const guarded = Boolean(guard)
+    const replacingWindow = preserveLiveMessages && (!guard || Boolean(sessionAtReloadStart?.historyPage?.previousCursor))
+    const guarded = Boolean(guard) || replacingWindow
+    if (replacingWindow && (!sessionAtReloadStart || !isIdleForHistoryReplacement(sessionAtReloadStart))) return skipReload()
     if (!requireApplied && !guarded) {
       const existingReload = historyReloadsInFlight.get(sessionId)
       if (
@@ -5605,14 +5813,18 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       // A partial reload merges existing rows. It cannot prove that a rewound
       // turn disappeared, so strict callers must keep their draft for retry.
       if (options?.requireApplied && !historyComplete) return skipReload()
-      durableHistoryRows.set(sessionId, new WeakSet(uiMessages))
 
       if (
+        controller.signal.aborted ||
         !isCurrentHistoryLifecycle(sessionId, lifecycleGeneration) ||
         historyReloadGenerations.get(sessionId) !== reloadGeneration
       ) return skipReload()
 
-      if (guard) {
+      if (replacingWindow) {
+        if (!sessionAtReloadStart || !canReplaceHistoryWindow(sessionId, sessionAtReloadStart, get().sessions[sessionId])) {
+          return skipReload()
+        }
+      } else if (guard) {
         const current = get().sessions[sessionId]
         const isIdleOrDelegatedIdle = Boolean(
           current && (current.chatState === 'idle' || isDelegatedIdlePending(current)),
@@ -5631,7 +5843,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         if (!isCurrentHistoryLifecycle(sessionId, lifecycleGeneration)) return state
         const session = state.sessions[sessionId]
         if (!session) return state
-        if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+        releaseTurnClock(sessionId, session.elapsedTimer)
+        durableHistoryRows.set(sessionId, new WeakSet(uiMessages))
         const backgroundAgentTasks = mergeBackgroundAgentTaskRecords(
           session.backgroundAgentTasks ?? {},
           restoredBackgroundTasks,
@@ -6129,8 +6342,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
 
   clearMessages: (sessionId) => {
-    const existingTimer = get().sessions[sessionId]?.elapsedTimer
-    if (existingTimer) clearInterval(existingTimer)
+    releaseTurnClock(sessionId, get().sessions[sessionId]?.elapsedTimer)
     get().markSessionCompletionRead(sessionId)
     advanceHistoryLifecycle(sessionId)
     clearPendingDelta(sessionId)
@@ -6163,6 +6375,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       historyStatus: 'ready',
       historyHydrated: true,
       confirmedEmptyHistory: true,
+      historyPage: undefined,
+      historyPageLoading: false,
+      historyWindowed: false,
       clearGeneration: (session.clearGeneration ?? 0) + 1,
       historyError: null,
       awaitingReconnectSync: false,
@@ -6196,18 +6411,17 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       const session = get().sessions[sessionId]
       if (!session || session.elapsedTimer) return
       const timer = setInterval(() => {
-        set((st) => ({
-          sessions: updateSessionIn(st.sessions, sessionId, (sess) => ({
-            elapsedSeconds: sess.elapsedSeconds + 1,
-          })),
-        }))
+        const liveSession = get().sessions[sessionId]
+        if (liveSession?.elapsedTimer !== timer) return
+        liveSession.elapsedSeconds += 1
+        useTurnElapsedStore.getState().setElapsed(sessionId, liveSession.elapsedSeconds)
       }, 1000)
       update(() => ({ elapsedTimer: timer }))
     }
     const clearElapsedTimer = () => {
       const session = get().sessions[sessionId]
+      releaseTurnClock(sessionId, session?.elapsedTimer)
       if (!session?.elapsedTimer) return
-      clearInterval(session.elapsedTimer)
       update(() => ({ elapsedTimer: null }))
     }
 
@@ -6261,6 +6475,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           update(() => ({
             historyStatus: 'idle',
             historyHydrated: false,
+            historyPageLoading: false,
             historyError: null,
             preHydrationSocketGapPending: false,
           }))
@@ -6426,7 +6641,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         clearPendingToolInputDelta(sessionId)
         clearPendingTaskToolUseIds(sessionId)
         clearPendingToolParentUseIds(sessionId)
-        if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+        releaseTurnClock(sessionId, session.elapsedTimer)
         const messagesWithThinking = applyPendingThinkingDeltaToMessages(session.messages, bufferedThinking)
         const messagesWithText = text.trim()
           ? appendAssistantTextMessage(messagesWithThinking, text, Date.now())
@@ -6837,10 +7052,32 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             const flush = () => {
               const text = consumePendingDelta(sessionId)
               if (!text) return
-              update((s) => ({
-                streamingText: s.streamingText + text,
-                streamingResponseChars: s.streamingResponseChars + text.length,
-              }))
+              const liveSession = get().sessions[sessionId]
+              if (!liveSession) return
+              const prevText = liveSession.streamingText
+              const nextText = prevText + text
+              const nextChars = liveSession.streamingResponseChars + text.length
+              const hadText = Boolean(prevText)
+              const hasText = Boolean(nextText)
+              const hadVisibleText = hadText && hasNonWhitespaceText(prevText)
+              const hasVisibleText = hadVisibleText || hasNonWhitespaceText(text)
+              if (hadText === hasText && hadVisibleText === hasVisibleText) {
+                // Hot path: streamingText presence (and visible text presence)
+                // did not flip. Mutate liveSession in place and publish only to
+                // streamingSlotStore so 20 Hz deltas skip useChatStore cloning
+                // and re-render only the streaming tail leaf.
+                liveSession.streamingText = nextText
+                liveSession.streamingResponseChars = nextChars
+                patchStreamingSlot(sessionId, {
+                  streamingText: nextText,
+                  streamingResponseChars: nextChars,
+                })
+              } else {
+                update((s) => ({
+                  streamingText: s.streamingText + text,
+                  streamingResponseChars: s.streamingResponseChars + text.length,
+                }))
+              }
             }
             if (!current.streamingText && sessionId === useTabStore.getState().activeTabId) flush()
             else flushTimerBySession.set(sessionId, setTimeout(flush, 50))
@@ -7396,6 +7633,9 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           syncIdleTabStatus(sessionId, currentSession?.backgroundAgentTasks)
           useLivePreviewPipStore.getState().markSessionTurnEnded(sessionId)
         }
+        if (pendingPrewarmOnSnapshotBySession.delete(sessionId)) {
+          get().prewarmOnInput(sessionId)
+        }
         break
       }
 
@@ -7430,7 +7670,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const notification = marker
           ? buildAgentCompletionNotification(sessionId, finalMessages, text)
           : null
-        if (session.elapsedTimer) clearInterval(session.elapsedTimer)
+        releaseTurnClock(sessionId, session.elapsedTimer)
         pendingGuidedMessageStash.delete(sessionId)
         set(state => ({
           unreadCompletions: marker ? new Map(state.unreadCompletions).set(sessionId, marker) : state.unreadCompletions,
@@ -7687,8 +7927,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const hadPendingPermissionMode = Boolean(session?.pendingPermissionMode)
         clearPendingPermissionModeTimer(sessionId)
         clearPendingToolInputDelta(sessionId)
-        const activeErrorTimer = session?.elapsedTimer
-        if (activeErrorTimer) clearInterval(activeErrorTimer)
+        releaseTurnClock(sessionId, session?.elapsedTimer)
         update((s) => {
           const bufferedThinking = consumePendingThinkingDelta(sessionId)
           const pendingText = `${s.streamingText}${consumePendingDelta(sessionId)}`
@@ -7897,6 +8136,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             update(() => ({ cliRunState: runState }))
           }
         }
+        if (msg.subtype === 'session_hibernated') {
+          update((session) => ({
+            warmOnInput: session.chatState === 'idle' && session.messages.at(-1)?.type === 'assistant_text',
+          }))
+          break
+        }
         if (msg.subtype === 'session_collaboration_updated') {
           // Collaboration creates/renames sibling sessions and delivers messages
           // into this transcript; refresh the list so titles resolve. History
@@ -7906,6 +8151,13 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           void refreshCollaborationSessionList()
           const target = (msg.data as { sessionId?: unknown } | undefined)?.sessionId
           const affectedId = typeof target === 'string' ? target : sessionId
+          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            try {
+              window.dispatchEvent(new CustomEvent('cloudspire:session-collaboration-updated', { detail: { sessionId: affectedId } }))
+            } catch {
+              // Ignore in minimal test shims.
+            }
+          }
           const affected = get().sessions[affectedId]
           if (
             affected &&
@@ -7955,7 +8207,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           advanceHistoryLifecycle(sessionId)
           advanceSlashCommandGeneration(sessionId)
           const session = get().sessions[sessionId]
-          if (session?.elapsedTimer) clearInterval(session.elapsedTimer)
+          releaseTurnClock(sessionId, session?.elapsedTimer)
           update(() => ({
             messages: [],
             streamingText: '',
@@ -7993,6 +8245,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             historyMutationEpoch: (session?.historyMutationEpoch ?? 0) + 1,
             historyStatus: 'ready',
             historyPage: undefined,
+            historyPageLoading: false,
             historyWindowed: false,
             historyHydrated: true,
             confirmedEmptyHistory: true,
@@ -8269,6 +8522,74 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     }
   },
   })
+})
+
+function hasNonWhitespaceText(text: string): boolean {
+  return /\S/.test(text)
+}
+
+function syncStreamingSlotFromSession(
+  sessionId: string,
+  session: Pick<PerSessionState, 'streamingText' | 'streamingToolInput' | 'streamingResponseChars'> | undefined,
+): void {
+  const existing = useStreamingSlotStore.getState().bySession[sessionId]
+  if (!session) {
+    if (existing) clearStreamingSlot(sessionId)
+    return
+  }
+  if (
+    session.streamingText === '' &&
+    session.streamingToolInput === '' &&
+    session.streamingResponseChars === 0
+  ) {
+    if (existing) clearStreamingSlot(sessionId)
+    return
+  }
+  if (
+    existing &&
+    existing.streamingText === session.streamingText &&
+    existing.streamingToolInput === session.streamingToolInput &&
+    existing.streamingResponseChars === session.streamingResponseChars
+  ) {
+    return
+  }
+  setStreamingSlot(sessionId, {
+    streamingText: session.streamingText,
+    streamingToolInput: session.streamingToolInput,
+    streamingResponseChars: session.streamingResponseChars,
+  })
+}
+
+// Mirror all `useChatStore` session updates (including direct `setState` calls
+// from `teamStore`, `SubagentRunPage`, and tests) into `useStreamingSlotStore`.
+// Uses the O(1) `changedSessionId` fast path whenever `updateSessionIn` ran.
+useChatStore.subscribe((state, previous) => {
+  if (state.sessions === previous.sessions) return
+  const changedId = changedSessionId(previous.sessions, state.sessions)
+  if (changedId !== undefined) {
+    syncStreamingSlotFromSession(changedId, state.sessions[changedId])
+    return
+  }
+  const slotBySession = useStreamingSlotStore.getState().bySession
+  for (const sessionId in state.sessions) {
+    const nextSession = state.sessions[sessionId]
+    if (!nextSession) continue
+    const existingSlot = slotBySession[sessionId]
+    if (
+      nextSession === previous.sessions[sessionId] &&
+      (existingSlot?.streamingText ?? '') === nextSession.streamingText &&
+      (existingSlot?.streamingToolInput ?? '') === nextSession.streamingToolInput &&
+      (existingSlot?.streamingResponseChars ?? 0) === nextSession.streamingResponseChars
+    ) {
+      continue
+    }
+    syncStreamingSlotFromSession(sessionId, nextSession)
+  }
+  for (const sessionId in previous.sessions) {
+    if (!(sessionId in state.sessions)) {
+      clearStreamingSlot(sessionId)
+    }
+  }
 })
 
 function updateOptimisticSessionTitle(sessionId: string, content: string): void {

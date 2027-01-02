@@ -13,15 +13,8 @@
   "build": {
     "appId": "com.cloudspire.desktop",
     "productName": "cloudspire",
+    "compression": "maximum",
     "asar": true,
-    "electronLanguages": [
-      "en-US",
-      "en-GB",
-      "zh-CN",
-      "zh-TW",
-      "ja",
-      "ko"
-    ],
     "asarUnpack": [
       "dist/**",
       "node_modules/node-pty/**",
@@ -72,8 +65,16 @@
       "!node_modules/{stylis,supports-preserve-symlinks-flag,text-segmentation,tiny-typed-emitter,tinyexec,trim-lines,ts-dedent,tslib,ufo,unist-util-is,unist-util-position,unist-util-stringify-position,unist-util-visit,unist-util-visit-parents,universalify,util-deprecate,utrie,uuid,vfile,vfile-message,vscode-jsonrpc,vscode-languageserver,vscode-languageserver-protocol,vscode-languageserver-textdocument,vscode-languageserver-types,vscode-uri,w3c-keyname,wrap-ansi,y18n,yaml,yargs,yargs-parser,zustand,zwitch}/**"
     ],
     "afterPack": "build/afterPack.cjs",
+    "artifactBuildCompleted": "build/artifactBuildCompleted.cjs",
     "mac": {
       "category": "public.app-category.developer-tools",
+      "electronLanguages": [
+        "en",
+        "zh_CN",
+        "zh_TW",
+        "ja",
+        "ko"
+      ],
       "target": [
         "dmg",
         "zip"
@@ -96,10 +97,18 @@
       "artifactName": "cloudspire-${version}-macOS-${arch}-update.${ext}"
     },
     "dmg": {
+      "format": "ULFO",
       "artifactName": "cloudspire-${version}-macOS-${arch}.${ext}"
     },
     "win": {
       "target": "nsis",
+      "electronLanguages": [
+        "en-US",
+        "zh-CN",
+        "zh-TW",
+        "ja",
+        "ko"
+      ],
       "icon": "src-tauri/icons/icon.ico",
       "extraResources": [
         {
@@ -111,6 +120,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "differentialPackage": false,
       "include": "build/installer.nsh",
       "artifactName": "cloudspire-${version}-Windows-${arch}-Setup.${ext}"
     },
@@ -118,6 +128,13 @@
       "target": [
         "AppImage",
         "deb"
+      ],
+      "electronLanguages": [
+        "en-US",
+        "zh-CN",
+        "zh-TW",
+        "ja",
+        "ko"
       ],
       "icon": "src-tauri/icons",
       "category": "Development",

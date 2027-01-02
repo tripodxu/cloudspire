@@ -109,6 +109,25 @@ export type ProjectDirectories = {
   additionalDirectories: string[]
 }
 
+export const PET_PREFERENCES_BROADCAST_CHANNEL = 'cloudspire-pet-preferences'
+
+function notifyPetPreferencesUpdated(): void {
+  if (typeof BroadcastChannel === 'undefined') return
+  let channel: BroadcastChannel | null = null
+  try {
+    channel = new BroadcastChannel(PET_PREFERENCES_BROADCAST_CHANNEL)
+    channel.postMessage({ type: 'pet_preferences_updated', updatedAt: Date.now() })
+  } catch {
+    // BroadcastChannel unavailable or blocked in the current context.
+  } finally {
+    try {
+      channel?.close()
+    } catch {
+      // Ignore close errors.
+    }
+  }
+}
+
 export const desktopUiPreferencesApi = {
   getProjectDirectories(workDir: string, options?: { createProject?: boolean }) {
     return api.get<ProjectDirectories>(`/api/desktop-ui/preferences/project-directories?workDir=${encodeURIComponent(workDir)}${options?.createProject ? '&createProject=true' : ''}`)
@@ -151,11 +170,13 @@ export const desktopUiPreferencesApi = {
     )
   },
 
-  updatePetPreferences(pet: Partial<DesktopPetPreferences>) {
-    return api.put<DesktopPetPreferencesUpdateResponse>(
+  async updatePetPreferences(pet: Partial<DesktopPetPreferences>) {
+    const response = await api.put<DesktopPetPreferencesUpdateResponse>(
       '/api/desktop-ui/preferences/pet',
       pet,
     )
+    notifyPetPreferencesUpdated()
+    return response
   },
 
   getUsageWidgetPreferences() {

@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import * as Lark from '@larksuiteoapi/node-sdk'
-import { ProxyAgent } from 'proxy-agent'
+import { FeishuProxyAgent } from '../proxy-agent.js'
 import { enqueue } from '../../common/chat-queue.js'
 import { StreamingCard } from '../streaming-card.js'
 import { FeishuMediaService } from '../media.js'
@@ -438,8 +438,8 @@ it('uses the CONNECT-capable HTTP transport for both clients created by Feishu s
     for (const [options] of request.mock.calls) {
       expect(options).toMatchObject({
         proxy: false,
-        httpAgent: expect.any(ProxyAgent),
-        httpsAgent: expect.any(ProxyAgent),
+        httpAgent: expect.any(FeishuProxyAgent),
+        httpsAgent: expect.any(FeishuProxyAgent),
         method: 'POST', url: 'https://fixture.invalid/startup', data: { fixture: true },
       })
     }

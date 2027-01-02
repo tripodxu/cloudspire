@@ -1,8 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react'
+import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { Highlight, type PrismTheme } from 'prism-react-renderer'
 import { Check, Copy, FileCode2, WrapText } from 'lucide-react'
 import { CopyButton } from '@/components/ui/CopyButton'
 import { useTranslation } from '../../i18n'
+import type { WorkspaceCodeHighlightResult } from '../workspace/workspaceDiffHighlighter'
+import {
+  getCachedWorkspaceCodeHighlight,
+  requestWorkspaceCodeHighlight,
+} from '../workspace/workspaceDiffHighlightRuntime'
 
 export type CodeViewerChrome = 'card' | 'embedded'
 
@@ -20,7 +25,7 @@ type Props = {
    * scrolling panel leaves the panel's own space empty below it.
    */
   unboundedHeight?: boolean
-  /** While streaming, stay on synchronous Prism without thrashing Shiki WASM / MutationObserver every 50ms. */
+  /** While streaming, stay on synchronous Prism without thrashing Shiki worker every 50ms. */
   streaming?: boolean
 }
 
@@ -49,63 +54,11 @@ const warmPrismTheme: PrismTheme = {
   ],
 }
 
-const warmShikiTheme = {
-  name: 'warm-code',
-  type: 'dark' as const,
-  fg: 'var(--color-code-fg)',
-  bg: 'transparent',
-  tokenColors: [
-    { scope: ['comment', 'punctuation.definition.comment'], settings: { foreground: 'var(--color-code-comment)' } },
-    { scope: ['string', 'string.quoted', 'string.template', 'string.other.link'], settings: { foreground: 'var(--color-code-string)' } },
-    { scope: ['string.regexp'], settings: { foreground: 'var(--color-primary-container)' } },
-    { scope: ['keyword', 'keyword.control', 'storage', 'storage.type', 'storage.modifier'], settings: { foreground: 'var(--color-code-keyword)' } },
-    { scope: ['keyword.operator'], settings: { foreground: 'var(--color-code-keyword)' } },
-    { scope: ['entity.name.function', 'support.function'], settings: { foreground: 'var(--color-code-function)' } },
-    { scope: ['entity.name.type', 'support.type', 'support.class', 'entity.name.class', 'entity.other.inherited-class'], settings: { foreground: 'var(--color-code-type)' } },
-    { scope: ['entity.name.type.parameter'], settings: { foreground: 'var(--color-code-number)' } },
-    { scope: ['variable', 'variable.other', 'variable.other.readwrite'], settings: { foreground: 'var(--color-code-fg)' } },
-    { scope: ['variable.parameter'], settings: { foreground: 'var(--color-code-parameter)' } },
-    { scope: ['variable.other.property', 'support.type.property-name', 'meta.object-literal.key'], settings: { foreground: 'var(--color-code-property)' } },
-    { scope: ['variable.other.constant', 'variable.other.enummember'], settings: { foreground: 'var(--color-code-type)' } },
-    { scope: ['constant.numeric', 'constant.language'], settings: { foreground: 'var(--color-code-number)' } },
-    { scope: ['punctuation', 'meta.brace', 'meta.bracket'], settings: { foreground: 'var(--color-code-punctuation)' } },
-    { scope: ['entity.name.tag', 'punctuation.definition.tag'], settings: { foreground: 'var(--color-code-keyword)' } },
-    { scope: ['entity.other.attribute-name'], settings: { foreground: 'var(--color-code-property)' } },
-    { scope: ['meta.decorator', 'punctuation.decorator'], settings: { foreground: 'var(--color-code-type)' } },
-    { scope: ['markup.inserted', 'punctuation.definition.inserted'], settings: { foreground: 'var(--color-code-inserted)' } },
-    { scope: ['markup.deleted', 'punctuation.definition.deleted'], settings: { foreground: 'var(--color-code-deleted)' } },
-    // No bold: the mono face ships at 400 only, so "bold" is synthesized smear.
-    { scope: ['markup.heading', 'entity.name.section'], settings: { foreground: 'var(--color-code-function)' } },
-  ],
-}
-
 /** Vertical only: the 14px gutter sits on each line (globals.css), so a hovered line is a full-width band. */
 const CODE_AREA_PADDING = '10px 0 12px'
 const CODE_LINE_HEIGHT = 1.65
 
-type ShikiHighlighterProps = {
-  language: string
-  theme: typeof warmShikiTheme
-  engine: unknown
-  showLineNumbers: boolean
-  showLanguage: boolean
-  addDefaultStyles: boolean
-  style: CSSProperties
-  children: string
-}
-
-type ReactShikiModule = {
-  ShikiHighlighter: ComponentType<any>
-}
-
-type ShikiRuntime = {
-  Highlighter: ComponentType<ShikiHighlighterProps>
-  engine: unknown
-}
-
-let shikiRuntimePromise: Promise<ShikiRuntime | null> | null = null
-
-function canUseShikiRuntime(): boolean {
+function canUseShikiWorker(): boolean {
   if (import.meta.env.MODE === 'test') return false
   if (typeof window === 'undefined') return false
 
@@ -126,23 +79,21 @@ function canUseShikiRuntime(): boolean {
   return true
 }
 
-function loadShikiRuntime(): Promise<ShikiRuntime | null> {
-  if (!canUseShikiRuntime()) return Promise.resolve(null)
-  shikiRuntimePromise ??= Promise.all([
-    import('react-shiki'),
-    import('shiki/engine/oniguruma'),
-  ])
-    .then(async ([mod, { createOnigurumaEngine }]) => {
-      const shiki = mod as unknown as ReactShikiModule
-      return {
-        Highlighter: shiki.ShikiHighlighter as ComponentType<ShikiHighlighterProps>,
-        // 流式 Go 结构体会让 JavaScript 正则灾难性回溯，阻塞整个 renderer。
-        engine: await createOnigurumaEngine(import('shiki/wasm')),
-      }
-    })
-    .catch(() => null)
-  return shikiRuntimePromise
+function preStyleFor(wrapLongLines: boolean): CSSProperties {
+  return {
+    margin: 0,
+    padding: CODE_AREA_PADDING,
+    fontFamily: 'var(--font-mono)',
+    fontSize: 'var(--code-viewer-font-size, 13px)',
+    lineHeight: String(CODE_LINE_HEIGHT),
+    whiteSpace: wrapLongLines ? 'pre-wrap' : 'pre',
+    wordBreak: wrapLongLines ? 'break-word' : 'normal',
+    color: 'var(--color-code-fg)',
+  }
 }
+
+const PRE_STYLE_NOWRAP = preStyleFor(false)
+const PRE_STYLE_WRAP = preStyleFor(true)
 
 function PrismCodeContent({
   code,
@@ -165,16 +116,7 @@ function PrismCodeContent({
         <pre
           data-code-viewer-content=""
           data-highlight-engine="prism"
-          style={{
-            margin: 0,
-            padding: CODE_AREA_PADDING,
-            fontFamily: 'var(--font-mono)',
-            fontSize: 'var(--code-viewer-font-size, 13px)',
-            lineHeight: String(CODE_LINE_HEIGHT),
-            whiteSpace: wrapLongLines ? 'pre-wrap' : 'pre',
-            wordBreak: wrapLongLines ? 'break-word' : 'normal',
-            color: 'var(--color-code-fg)',
-          }}
+          style={wrapLongLines ? PRE_STYLE_WRAP : PRE_STYLE_NOWRAP}
         >
           {tokens.map((line, index) => (
             <span
@@ -198,22 +140,46 @@ function PrismCodeContent({
   )
 }
 
-const SHIKI_STYLE_NOWRAP: CSSProperties = {
-  margin: 0,
-  fontFamily: 'var(--font-mono)',
-  fontSize: 'var(--code-viewer-font-size, 13px)',
-  lineHeight: String(CODE_LINE_HEIGHT),
-  whiteSpace: 'pre',
-  wordBreak: 'normal',
-}
-
-const SHIKI_STYLE_WRAP: CSSProperties = {
-  margin: 0,
-  fontFamily: 'var(--font-mono)',
-  fontSize: 'var(--code-viewer-font-size, 13px)',
-  lineHeight: String(CODE_LINE_HEIGHT),
-  whiteSpace: 'pre-wrap',
-  wordBreak: 'break-word',
+function ShikiTokenCodeContent({
+  tokensByLine,
+  showLineNumbers,
+  wrapLongLines,
+}: {
+  tokensByLine: WorkspaceCodeHighlightResult['tokensByLine']
+  showLineNumbers: boolean
+  wrapLongLines: boolean
+}) {
+  return (
+    <pre
+      data-code-viewer-content=""
+      data-highlight-engine="shiki"
+      style={wrapLongLines ? PRE_STYLE_WRAP : PRE_STYLE_NOWRAP}
+    >
+      <code data-testid="shiki-container">
+        {tokensByLine.map((line, index) => (
+          <span
+            key={index}
+            className="block"
+            data-line-number={showLineNumbers ? index + 1 : undefined}
+          >
+            {showLineNumbers && (
+              <span className="mr-3 inline-block min-w-[2.5ch] select-none text-right text-[11px] text-[var(--color-text-tertiary)]">
+                {index + 1}
+              </span>
+            )}
+            {line.length === 0 ? '\n' : line.map((token, key) => (
+              <span
+                key={key}
+                style={token.color ? { color: token.color } : undefined}
+              >
+                {token.content}
+              </span>
+            ))}
+          </span>
+        ))}
+      </code>
+    </pre>
+  )
 }
 
 const CodeArea = memo(function CodeArea({
@@ -231,87 +197,53 @@ const CodeArea = memo(function CodeArea({
   unboundedHeight: boolean
   streaming?: boolean
 }) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const [runtime, setRuntime] = useState<ShikiRuntime | null>(null)
-  const [loaded, setLoaded] = useState(false)
+  const normalizedLanguage = language || 'text'
+  const shouldUseShiki = !streaming && normalizedLanguage !== 'text' && canUseShikiWorker()
+  const [shikiResult, setShikiResult] = useState<WorkspaceCodeHighlightResult | null>(() =>
+    shouldUseShiki ? getCachedWorkspaceCodeHighlight(normalizedLanguage, code) : null,
+  )
 
   useEffect(() => {
-    if (streaming) return
+    if (!shouldUseShiki) {
+      setShikiResult(null)
+      return
+    }
+    const cached = getCachedWorkspaceCodeHighlight(normalizedLanguage, code)
+    if (cached) {
+      setShikiResult(cached)
+      return
+    }
+    setShikiResult(null)
     let cancelled = false
-    setLoaded(false)
-    loadShikiRuntime().then((nextRuntime) => {
-      if (!cancelled) setRuntime(nextRuntime)
+    void requestWorkspaceCodeHighlight({ value: code, language: normalizedLanguage }).then((result) => {
+      if (!cancelled && result.engine === 'shiki' && result.tokensByLine.length > 0) {
+        setShikiResult(result)
+      }
     })
     return () => {
       cancelled = true
     }
-  }, [streaming])
-
-  useEffect(() => {
-    setLoaded(false)
-  }, [code, language, streaming])
-
-  useEffect(() => {
-    if (streaming || !runtime) return
-    const el = containerRef.current
-    if (!el) return
-    const check = () => {
-      const shikiContainer = el.querySelector('[data-testid="shiki-container"]')
-      if (shikiContainer?.querySelector('code')) {
-        setLoaded(true)
-      }
-    }
-    check()
-    const observer = new MutationObserver(check)
-    observer.observe(el, { childList: true, subtree: true })
-    return () => observer.disconnect()
-  }, [runtime, code, language, streaming])
-
-  const ShikiHighlighter = streaming ? undefined : runtime?.Highlighter
+  }, [code, normalizedLanguage, shouldUseShiki])
 
   return (
     <div
-      ref={containerRef}
       data-has-line-numbers={showLineNumbers ? 'true' : 'false'}
       data-unbounded-height={unboundedHeight ? 'true' : undefined}
       className={`code-viewer-area scrollbar-autohide relative overflow-auto bg-[var(--color-code-bg)] ${unboundedHeight ? '' : 'max-h-[420px]'}`}
     >
-      {(!ShikiHighlighter || !loaded) && (
+      {shikiResult ? (
+        <ShikiTokenCodeContent
+          tokensByLine={shikiResult.tokensByLine}
+          showLineNumbers={showLineNumbers}
+          wrapLongLines={wrapLongLines}
+        />
+      ) : (
         <PrismCodeContent
           code={code}
           language={language}
           showLineNumbers={showLineNumbers}
           wrapLongLines={wrapLongLines}
         />
-      )}
-      {ShikiHighlighter && runtime && (
-        <div
-          data-code-viewer-content=""
-          data-highlight-engine="shiki"
-          style={
-            loaded
-              ? { padding: CODE_AREA_PADDING }
-              : {
-                  position: 'absolute',
-                  inset: 0,
-                  opacity: 0,
-                  pointerEvents: 'none',
-                  padding: CODE_AREA_PADDING,
-                }
-          }
-        >
-          <ShikiHighlighter
-            language={language || 'text'}
-            theme={warmShikiTheme}
-            engine={runtime.engine}
-            showLineNumbers={showLineNumbers}
-            showLanguage={false}
-            addDefaultStyles={false}
-            style={wrapLongLines ? SHIKI_STYLE_WRAP : SHIKI_STYLE_NOWRAP}
-          >
-            {code}
-          </ShikiHighlighter>
-        </div>
       )}
     </div>
   )

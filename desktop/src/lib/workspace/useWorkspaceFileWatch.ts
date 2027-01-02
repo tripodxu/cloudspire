@@ -57,22 +57,51 @@ export function useWorkspaceFileWatch(sessionId: string, enabled: boolean): stri
     }
   }, [])
 
-  const openedFileKey = useWorkspaceStore((state) => JSON.stringify(
-    (state.bySession[sessionId]?.tabs ?? []).flatMap((tab) => tab.kind === 'file' && tab.path ? [tab.path] : []).sort(),
-  ))
+  const openedFileKey = useWorkspaceStore((state) => {
+    const tabs = state.bySession[sessionId]?.tabs
+    if (!tabs || tabs.length === 0) return ''
+    const paths: string[] = []
+    for (let i = 0; i < tabs.length; i += 1) {
+      const tab = tabs[i]!
+      if (tab.kind === 'file' && tab.path) paths.push(tab.path)
+    }
+    if (paths.length === 0) return ''
+    paths.sort()
+    return paths.join('\0')
+  })
   // Read responses provide the same validated path identity as watch events.
   // A chat target may keep its absolute request/cache key inside this workdir.
-  const fileKey = useWorkspaceContentStore((state) => JSON.stringify((JSON.parse(openedFileKey) as string[])
-    .map((path) => state.filesByKey[`${sessionId}::${path}`]?.watchPath ?? path).sort()))
-  const directoryKey = useWorkspaceContentStore((state) => JSON.stringify(Object.entries(state.treeByKey)
-    .filter(([key]) => key.startsWith(`${sessionId}::`)).map(([key, tree]) => tree?.path ?? key.slice(sessionId.length + 2)).sort()))
-  const directoryCount = new Set(['', ...(JSON.parse(fileKey) as string[]).map(parentDirectory), ...(JSON.parse(directoryKey) as string[])]).size
+  const fileKey = useWorkspaceContentStore((state) => {
+    if (!openedFileKey) return ''
+    const opened = openedFileKey.split('\0')
+    const resolved: string[] = new Array(opened.length)
+    for (let i = 0; i < opened.length; i += 1) {
+      const path = opened[i]!
+      resolved[i] = state.filesByKey[`${sessionId}::${path}`]?.watchPath ?? path
+    }
+    resolved.sort()
+    return resolved.join('\0')
+  })
+  const directoryKey = useWorkspaceContentStore((state) => {
+    const prefix = `${sessionId}::`
+    const dirs: string[] = []
+    for (const [key, tree] of Object.entries(state.treeByKey)) {
+      if (!key.startsWith(prefix)) continue
+      dirs.push(tree?.path ?? key.slice(prefix.length))
+    }
+    if (dirs.length === 0) return ''
+    dirs.sort()
+    return dirs.join('\0')
+  })
+  const filesList = fileKey ? fileKey.split('\0') : []
+  const loadedDirList = directoryKey ? directoryKey.split('\0') : []
+  const directoryCount = new Set(['', ...filesList.map(parentDirectory), ...loadedDirList]).size
   const activeWatch = enabled && windowVisible
 
   useEffect(() => {
     if (!activeWatch) return
-    const files = JSON.parse(fileKey) as string[]
-    const loadedDirectories = JSON.parse(directoryKey) as string[]
+    const files = fileKey ? fileKey.split('\0') : []
+    const loadedDirectories = directoryKey ? directoryKey.split('\0') : []
     // Open files take priority at the bound; root detects renamed/deleted
     // loaded directories. No recursive watcher or repository-wide polling.
     const directories = [...new Set(['', ...files.map(parentDirectory), ...loadedDirectories])].slice(0, 64)

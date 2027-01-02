@@ -4,6 +4,7 @@ import {
   dropSession,
   getHeightsForSession,
   getMetricsForSession,
+  trimVirtualHeightCache,
 } from './virtualHeightCache'
 
 describe('virtualHeightCache', () => {
@@ -68,5 +69,14 @@ describe('virtualHeightCache', () => {
 
     expect(restored.get('item-1')).toBe(240)
     expect(restored.get('item-2')).toBe(360)
+  })
+
+  it('trims stale sessions to the 4 most recent entries on memory trim while preserving keepSessionId', () => {
+    for (let i = 0; i < 8; i++) {
+      getHeightsForSession(`s-${i}`).set('row', i)
+    }
+    trimVirtualHeightCache('s-0')
+    expect(__virtualHeightCacheInternals.size()).toBe(4)
+    expect(getHeightsForSession('s-0').get('row')).toBe(0)
   })
 })

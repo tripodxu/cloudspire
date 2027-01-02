@@ -34,7 +34,7 @@ import { useUIStore } from '../../stores/uiStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { DRAFT_RUNTIME_SELECTION_KEY, useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
 import { useTeamStore } from '../../stores/teamStore'
-import { editableTeamRuntimeMembers, teamRuntimeControlKey, teamRuntimeScope, useTeamRuntimeControlStore } from '@/stores/teamRuntimeControlStore'
+import { editableTeamRuntimeMembers, subscribeTeamRuntimeControlPoll, teamRuntimeControlKey, teamRuntimeScope, useTeamRuntimeControlStore } from '@/stores/teamRuntimeControlStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useProviderStore } from '../../stores/providerStore'
 import { isTouchH5Document } from '../../lib/touchH5'
@@ -494,9 +494,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     editableTeamRuntimeMembers(memberControlEntry.control).some(member => member.agentId === memberInfo?.agentId && member.sessionId === memberCliSessionId)
   useEffect(() => {
     if (!memberScope || !memberCliSessionId || memberRuntimeReadOnly) return
-    void useTeamRuntimeControlStore.getState().refresh(memberScope)
-    const timer = window.setInterval(() => void useTeamRuntimeControlStore.getState().refresh(memberScope), 1500)
-    return () => window.clearInterval(timer)
+    return subscribeTeamRuntimeControlPoll(memberScope)
   }, [memberScope, memberCliSessionId, memberRuntimeReadOnly])
   const memberContextFull = memberInfo?.status === 'error' && memberHitContextLimit(memberInfo)
   const isActive = chatState !== 'idle'

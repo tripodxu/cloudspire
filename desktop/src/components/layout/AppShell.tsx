@@ -166,17 +166,20 @@ export function AppShell() {
 
       try {
         if (desktopRuntime) {
-          await useServerConnectionStore.getState().hydrateFromHost()
-          if (cancelled || abortController.signal.aborted) return
+          await Promise.all([
+            useServerConnectionStore.getState().hydrateFromHost(),
+            initializeDesktopServerUrl({ signal: abortController.signal }),
+          ])
+        } else {
+          await initializeDesktopServerUrl({ signal: abortController.signal })
         }
-        await initializeDesktopServerUrl({ signal: abortController.signal })
         if (cancelled || abortController.signal.aborted) return
         if (desktopRuntime) {
           void useServerConnectionStore.getState().refreshServerStatus()
         }
         const shouldRestoreTabsBeforeReady = hasPersistedTabsToRestore()
         const activeSessionPreload = shouldRestoreTabsBeforeReady ? preloadActiveSession() : null
-        await fetchSettings()
+        await fetchSettings({ deferSecondary: true })
         if (cancelled || abortController.signal.aborted) return
 
         const displayNameHydrationRevision = captureProjectDisplayNameHydrationRevision()

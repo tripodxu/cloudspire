@@ -67,6 +67,23 @@ export function dropSession(sessionId: string): void {
   sessionAppearanceSignatures.delete(sessionId)
 }
 
+const TRIM_KEEP_SESSIONS = 4
+
+/** Keep only the most recently viewed sessions when trimming renderer memory. */
+export function trimVirtualHeightCache(keepSessionId?: string | null): void {
+  while (sessionHeightCache.size > TRIM_KEEP_SESSIONS) {
+    const oldest = [...sessionHeightCache.keys()].find((id) => id !== keepSessionId)
+    if (!oldest) break
+    dropSession(oldest)
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('cloudspire:trim-memory-cache', () => {
+    trimVirtualHeightCache()
+  })
+}
+
 export const __virtualHeightCacheInternals = {
   size: () => sessionHeightCache.size,
   reset: () => {

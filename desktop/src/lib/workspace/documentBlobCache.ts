@@ -157,6 +157,22 @@ export function forgetDocumentBlobs(sessionId: string, path?: string): void {
   entries = entries.filter((entry) => !entry.key.startsWith(prefix))
 }
 
+/** Release idle cached blobs on memory trim (re-fetched transparently from local server). */
+export function trimDocumentBlobCache(sessionId?: string): void {
+  if (sessionId) {
+    forgetDocumentBlobs(sessionId)
+    return
+  }
+  entries = []
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('cloudspire:trim-memory-cache', (event) => {
+    const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+    trimDocumentBlobCache(detail?.sessionId)
+  })
+}
+
 /** Test seam: the cache is module state shared by every viewer. */
 export function resetDocumentBlobCacheForTests(): void {
   entries = []

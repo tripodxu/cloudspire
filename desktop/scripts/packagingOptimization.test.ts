@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { gunzipSync } from 'node:zlib'
 import { join } from 'node:path'
 import {
   buildPackageManifest,
@@ -397,4 +399,62 @@ describe('packaging exclusion patterns', () => {
       assertUnpacked(`canvas-${target}/skia.${target}.node`)
     }
   })
+
+  it('configures platform-specific electronLanguages matching macOS .lproj and Windows/Linux .pak conventions', () => {
+    const desktopRoot = join(testDir, '..')
+    const pkg = JSON.parse(readFileSync(join(desktopRoot, 'package.json'), 'utf8'))
+    expect(pkg.build.electronLanguages).toBeUndefined()
+    expect(pkg.build.mac.electronLanguages).toEqual(['en', 'zh_CN', 'zh_TW', 'ja', 'ko'])
+    expect(pkg.build.win.electronLanguages).toEqual(['en-US', 'zh-CN', 'zh-TW', 'ja', 'ko'])
+    expect(pkg.build.linux.electronLanguages).toEqual(['en-US', 'zh-CN', 'zh-TW', 'ja', 'ko'])
+  })
+
+  it('enables maximum solid compression for NSIS and ULFO format for macOS DMG', () => {
+    const desktopRoot = join(testDir, '..')
+    const pkg = JSON.parse(readFileSync(join(desktopRoot, 'package.json'), 'utf8'))
+    expect(pkg.build.compression).toBe('maximum')
+    expect(pkg.build.nsis.differentialPackage).toBe(false)
+    expect(pkg.build.dmg.format).toBe('ULFO')
+  })
+
+  it('generates fresh blockmaps for unsigned and prepackaged solid NSIS installers', async () => {
+    const desktopRoot = join(testDir, '..')
+    const { build } = JSON.parse(readFileSync(join(desktopRoot, 'package.json'), 'utf8'))
+    const { resolveFunction } = require('app-builder-lib/out/util/resolve')
+    const onArtifact = await resolveFunction('module', join(desktopRoot, build.artifactBuildCompleted), 'artifactBuildCompleted')
+    const root = mkdtempSync(join(tmpdir(), 'electron-blockmaps-'))
+    try {
+      const installers = ['x64', 'arm64'].map(arch =>
+        join(root, build.nsis.artifactName.replace('${version}', '1.2.3').replace('${arch}', arch).replace('${ext}', 'exe')),
+      )
+      const emitted: string[] = []
+      const packager = {
+        info: {
+          async emitArtifactBuildCompleted(event: { file: string }) {
+            emitted.push(event.file)
+            await onArtifact(event)
+          },
+        },
+      }
+      const target = { name: build.win.target }
+      const payload = Buffer.alloc(65_536, 'unsigned installer')
+      writeFileSync(`${installers[1]}.blockmap`, 'stale bootstrap installer blockmap')
+      for (const file of installers) {
+        writeFileSync(file, payload)
+        const event = { target, packager, file, updateInfo: undefined }
+        await onArtifact(event)
+        expect(event.updateInfo).toMatchObject({
+          size: payload.length,
+          sha512: createHash('sha512').update(payload).digest('base64'),
+        })
+        const { files } = JSON.parse(gunzipSync(readFileSync(`${file}.blockmap`)).toString())
+        expect(files[0].sizes.reduce((sum: number, size: number) => sum + size, 0)).toBe(payload.length)
+        await onArtifact(event)
+      }
+      await onArtifact({ file: join(root, 'portable.exe'), target: { name: 'portable' }, packager })
+      expect(emitted).toEqual(installers.map(file => `${file}.blockmap`))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 20_000)
 })

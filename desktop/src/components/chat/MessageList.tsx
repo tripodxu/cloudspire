@@ -14,12 +14,14 @@ import { getServerBaseUrl } from '@/lib/desktopRuntime'
 import { useWorkspaceContentStore } from '@/stores/workspaceContentStore'
 import { ANTIGRAVITY_ACP_PROVIDER_ID } from '@/constants/antigravityAcp'
 import { useSessionRuntimeStore } from '@/stores/sessionRuntimeStore'
-import { Component, useRef, useEffect, useMemo, memo, useState, useCallback, useDeferredValue, useLayoutEffect, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { Component, createContext, useContext, useRef, useEffect, useMemo, memo, useState, useCallback, useDeferredValue, useLayoutEffect, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { createPortal, flushSync } from 'react-dom'
+import { useShallow } from 'zustand/react/shallow'
 import { ArrowDown, BookMarked, ChevronDown, ChevronRight, FileStack, LoaderCircle, Settings, Target, Undo2 } from 'lucide-react'
 import { ApiError } from '../../api/client'
 import { sessionsApi, type SessionRewindMode, type SessionTurnCheckpoint, type WorkspaceChangedFile } from '../../api/sessions'
 import { listPendingPermissions, useChatStore } from '../../stores/chatStore'
+import { useStreamingSlotStore } from '@/stores/streamingSlotStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useSideChatStore } from '../../stores/sideChatStore'
 import { useWorkspaceChatContextStore } from '../../stores/workspaceChatContextStore'
@@ -55,6 +57,7 @@ import { MagpieConnectionHint, isCliApiErrorText } from './MagpieConnectionHint'
 import { AskUserQuestion } from './AskUserQuestion'
 import { RenderItemBoundary } from './RenderItemBoundary'
 import { StreamingIndicator } from './StreamingIndicator'
+import { StreamingTextTail } from './StreamingTextTail'
 import { BackgroundTasksIndicator, RunningSubagentsIndicator } from './BackgroundTasksIndicator'
 import { InlineTaskSummary } from './InlineTaskSummary'
 import { useIsLiveAutomationPipVisible } from './LiveAutomationPip'
@@ -491,6 +494,90 @@ function GoalContinuationDivider({ message }: { message: GoalEvent }) {
   )
 }
 
+type SelectableMessageDelegate = {
+  handlePointerDown: (event: PointerEvent, startsInside: boolean) => void
+  handlePointerUp: (event: PointerEvent) => void
+  handleSelectionChange: () => void
+  handleKeyUp: (event: KeyboardEvent) => void
+  handleContextMenu: () => void
+}
+
+const selectableMessageDelegates = new Map<HTMLElement, SelectableMessageDelegate>()
+let activeSelectableRoot: HTMLElement | null = null
+let selectableDocumentListenersInstalled = false
+
+function findSelectableMessageRoot(node: Node | null): HTMLElement | null {
+  if (!node) return null
+  const element = node instanceof Element ? node : node.parentElement
+  const root = element?.closest('[data-chat-selectable-message]')
+  return root instanceof HTMLElement && selectableMessageDelegates.has(root) ? root : null
+}
+
+function handleDelegatedPointerDown(event: PointerEvent) {
+  const targetRoot = event.target instanceof Node ? findSelectableMessageRoot(event.target) : null
+  const previousRoot = activeSelectableRoot
+  if (previousRoot && previousRoot !== targetRoot) {
+    selectableMessageDelegates.get(previousRoot)?.handlePointerDown(event, false)
+  }
+  activeSelectableRoot = targetRoot
+  if (targetRoot) {
+    const startsInside = isPrimarySelectionPointer(event)
+    selectableMessageDelegates.get(targetRoot)?.handlePointerDown(event, startsInside)
+  }
+}
+
+function handleDelegatedPointerUp(event: PointerEvent) {
+  if (!activeSelectableRoot) return
+  selectableMessageDelegates.get(activeSelectableRoot)?.handlePointerUp(event)
+}
+
+function handleDelegatedSelectionChange() {
+  if (!activeSelectableRoot) return
+  selectableMessageDelegates.get(activeSelectableRoot)?.handleSelectionChange()
+}
+
+function handleDelegatedKeyUp(event: KeyboardEvent) {
+  if (!isKeyboardSelectionKey(event)) return
+  const selection = typeof window !== 'undefined' ? window.getSelection?.() : null
+  const anchorRoot = findSelectableMessageRoot(selection?.anchorNode ?? null)
+    ?? findSelectableMessageRoot(selection?.focusNode ?? null)
+    ?? activeSelectableRoot
+  if (anchorRoot) {
+    if (activeSelectableRoot && activeSelectableRoot !== anchorRoot) {
+      selectableMessageDelegates.get(activeSelectableRoot)?.handleContextMenu()
+    }
+    activeSelectableRoot = anchorRoot
+    selectableMessageDelegates.get(anchorRoot)?.handleKeyUp(event)
+  }
+}
+
+function handleDelegatedContextMenu() {
+  if (!activeSelectableRoot) return
+  selectableMessageDelegates.get(activeSelectableRoot)?.handleContextMenu()
+  activeSelectableRoot = null
+}
+
+function ensureSelectableDocumentListeners() {
+  if (selectableDocumentListenersInstalled || typeof document === 'undefined') return
+  selectableDocumentListenersInstalled = true
+  document.addEventListener('pointerdown', handleDelegatedPointerDown, true)
+  document.addEventListener('pointerup', handleDelegatedPointerUp, true)
+  document.addEventListener('selectionchange', handleDelegatedSelectionChange)
+  document.addEventListener('keyup', handleDelegatedKeyUp, true)
+  document.addEventListener('contextmenu', handleDelegatedContextMenu, true)
+}
+
+function teardownSelectableDocumentListenersIfEmpty() {
+  if (!selectableDocumentListenersInstalled || selectableMessageDelegates.size > 0 || typeof document === 'undefined') return
+  selectableDocumentListenersInstalled = false
+  activeSelectableRoot = null
+  document.removeEventListener('pointerdown', handleDelegatedPointerDown, true)
+  document.removeEventListener('pointerup', handleDelegatedPointerUp, true)
+  document.removeEventListener('selectionchange', handleDelegatedSelectionChange)
+  document.removeEventListener('keyup', handleDelegatedKeyUp, true)
+  document.removeEventListener('contextmenu', handleDelegatedContextMenu, true)
+}
+
 function SelectableChatMessage({
   sessionId,
   messageId,
@@ -580,57 +667,45 @@ function SelectableChatMessage({
   }, [])
 
   useEffect(() => {
-    const handlePointerDown = (event: PointerEvent) => {
-      cancelPendingSelectionMenuUpdate()
-      const root = rootRef.current
-      const target = event.target
-      const startsInside = isPrimarySelectionPointer(event)
-        && target instanceof Node
-        && Boolean(root?.contains(target))
-      selectionStartedInsideRef.current = startsInside
-      selectionUpdateAuthorizedRef.current = startsInside
-      if (startsInside) lastSelectionPointerRef.current = getSelectionPointer(event)
+    const root = rootRef.current
+    if (!root) return
+    const delegate: SelectableMessageDelegate = {
+      handlePointerDown: (event, startsInside) => {
+        cancelPendingSelectionMenuUpdate()
+        selectionStartedInsideRef.current = startsInside
+        selectionUpdateAuthorizedRef.current = startsInside
+        if (startsInside) lastSelectionPointerRef.current = getSelectionPointer(event)
+      },
+      handlePointerUp: (event) => {
+        if (!selectionStartedInsideRef.current || !isPrimarySelectionPointer(event)) return
+        selectionStartedInsideRef.current = false
+        selectionUpdateAuthorizedRef.current = true
+        queueSelectionMenuUpdate(getSelectionPointer(event))
+      },
+      handleSelectionChange: () => {
+        if (selectionStartedInsideRef.current || !selectionUpdateAuthorizedRef.current) return
+        queueSelectionMenuUpdate()
+      },
+      handleKeyUp: () => {
+        cancelPendingSelectionMenuUpdate()
+        lastSelectionPointerRef.current = null
+        selectionStartedInsideRef.current = false
+        selectionUpdateAuthorizedRef.current = true
+        queueSelectionMenuUpdate()
+      },
+      handleContextMenu: () => {
+        cancelPendingSelectionMenuUpdate()
+        selectionStartedInsideRef.current = false
+        selectionUpdateAuthorizedRef.current = false
+        setSelectionMenu(null)
+      },
     }
-
-    const handlePointerUp = (event: PointerEvent) => {
-      if (!selectionStartedInsideRef.current || !isPrimarySelectionPointer(event)) return
-      selectionStartedInsideRef.current = false
-      selectionUpdateAuthorizedRef.current = true
-      queueSelectionMenuUpdate(getSelectionPointer(event))
-    }
-
-    const handleSelectionChange = () => {
-      if (selectionStartedInsideRef.current || !selectionUpdateAuthorizedRef.current) return
-      queueSelectionMenuUpdate()
-    }
-
-    const handleKeyUp = (event: KeyboardEvent) => {
-      if (!isKeyboardSelectionKey(event)) return
-      cancelPendingSelectionMenuUpdate()
-      lastSelectionPointerRef.current = null
-      selectionStartedInsideRef.current = false
-      selectionUpdateAuthorizedRef.current = true
-      queueSelectionMenuUpdate()
-    }
-
-    const handleContextMenu = () => {
-      cancelPendingSelectionMenuUpdate()
-      selectionStartedInsideRef.current = false
-      selectionUpdateAuthorizedRef.current = false
-      setSelectionMenu(null)
-    }
-
-    document.addEventListener('pointerdown', handlePointerDown, true)
-    document.addEventListener('pointerup', handlePointerUp, true)
-    document.addEventListener('selectionchange', handleSelectionChange)
-    document.addEventListener('keyup', handleKeyUp, true)
-    document.addEventListener('contextmenu', handleContextMenu, true)
+    selectableMessageDelegates.set(root, delegate)
+    ensureSelectableDocumentListeners()
     return () => {
-      document.removeEventListener('pointerdown', handlePointerDown, true)
-      document.removeEventListener('pointerup', handlePointerUp, true)
-      document.removeEventListener('selectionchange', handleSelectionChange)
-      document.removeEventListener('keyup', handleKeyUp, true)
-      document.removeEventListener('contextmenu', handleContextMenu, true)
+      selectableMessageDelegates.delete(root)
+      if (activeSelectableRoot === root) activeSelectableRoot = null
+      teardownSelectableDocumentListenersIfEmpty()
     }
   }, [cancelPendingSelectionMenuUpdate, queueSelectionMenuUpdate])
 
@@ -1833,13 +1908,16 @@ function setScrollTopWithoutLayoutRead(element: HTMLElement, scrollTop: number) 
   element.scrollTop = Math.max(0, scrollTop)
 }
 
+const IS_DOM_SHIM_ENV = typeof navigator !== 'undefined' && /jsdom|happy-dom/i.test(navigator.userAgent)
+
 function setScrollToBottomWithoutLayoutRead(element: HTMLElement) {
   element.scrollTop = SCROLL_BOTTOM_SENTINEL
 
   // Browsers clamp the large value to the true bottom without needing us to
-  // synchronously read layout metrics. JSDOM test doubles do not clamp, so keep
-  // the old numeric behavior there as a fallback.
-  if (element.scrollTop === SCROLL_BOTTOM_SENTINEL) {
+  // synchronously read layout metrics. Reading `element.scrollTop` in Chromium
+  // forces a synchronous Blink layout flush on every tab switch; only JSDOM
+  // test doubles skip clamping and need the numeric fallback.
+  if (IS_DOM_SHIM_ENV && element.scrollTop === SCROLL_BOTTOM_SENTINEL) {
     element.scrollTop = getBottomScrollTop(element)
   }
 }
@@ -2193,16 +2271,47 @@ export function carryMeasuredHeightsToRenamedItems(
   return carried
 }
 
+function getMessageStructuralDigest(message: UIMessage): string {
+  switch (message.type) {
+    case 'user_text':
+      return `u:${message.content.length}:${message.content.slice(0, 48)}:${message.attachments?.length ?? 0}:${message.awaitingReplay ? 1 : 0}:${message.pending ? 1 : 0}`
+    case 'assistant_text':
+      return `a:${message.content.length}:${message.content.slice(0, 48)}:${message.content.slice(-24)}`
+    case 'thinking':
+      return `th:${message.content.length}:${message.content.slice(0, 32)}`
+    case 'tool_use':
+      return `tu:${message.toolUseId}:${message.toolName}:${message.isPending ? 1 : 0}`
+    case 'tool_result':
+      return `tr:${message.toolUseId}:${message.isError ? 1 : 0}:${typeof message.content === 'string' ? message.content.length : 0}`
+    case 'error':
+      return `e:${message.code ?? ''}:${message.message.length}`
+    case 'system':
+      return `s:${message.generationStopped ? 1 : 0}:${message.transcriptMessageId ?? ''}:${message.content.length}`
+    default:
+      return `${message.type}:${'content' in message && typeof message.content === 'string' ? message.content.length : 0}`
+  }
+}
+
 // Metric signatures summarize lengths for cheap estimates, not row identity:
 // equal-length Markdown can have different geometry. Include disclosure state
 // because renamed thinking/result rows may remount collapsed after being open.
 function getRenderItemReloadSignature(item: RenderItem): string {
-  if (item.kind !== 'message') return JSON.stringify(item)
+  if (item.kind === 'team_card') {
+    return `team:${item.teamName}:${item.startedAt}:${item.endedAt ?? ''}:${item.coordinationToolCalls.length}`
+  }
+  if (item.kind === 'tool_group') {
+    let sig = `tg:${item.steps.length}`
+    for (let i = 0; i < item.steps.length; i += 1) {
+      const step = item.steps[i]!
+      sig += `|${getMessageStructuralDigest(step.kind === 'tool' ? step.toolCall : step.message)}`
+    }
+    return sig
+  }
   const message = item.message
   const expanded = message.type === 'thinking' || message.type === 'tool_result'
-    ? getDisclosure(message.id) ?? false
+    ? (getDisclosure(message.id) ?? false)
     : false
-  return JSON.stringify([{ ...message, id: undefined, timestamp: undefined }, expanded])
+  return `m:${getMessageStructuralDigest(message)}:${expanded ? 1 : 0}`
 }
 
 function haveSameRenderItemKeys(previous: string[], next: string[]): boolean {
@@ -2467,6 +2576,39 @@ function VirtualSpacer({ height, position }: { height: number; position: 'top' |
   )
 }
 
+type SharedItemResizeRegister = (node: HTMLElement, itemKey: string, index: number) => () => void
+const SharedItemResizeContext = createContext<SharedItemResizeRegister | null>(null)
+
+const renderModelWeakCache = new WeakMap<UIMessage[], Map<string, ReturnType<typeof buildRenderModel>>>()
+
+function buildRenderModelCached(
+  messages: UIMessage[],
+  activeAskUserQuestionToolUseId: string | null,
+  options: Parameters<typeof buildRenderModel>[2],
+): ReturnType<typeof buildRenderModel> {
+  const hasDynamicTeamMaps = Boolean(
+    (options?.teamMemberNames && options.teamMemberNames.size > 0) ||
+    (options?.teamTaskWindows && options.teamTaskWindows.length > 0),
+  )
+  if (hasDynamicTeamMaps) {
+    return buildRenderModel(messages, activeAskUserQuestionToolUseId, options)
+  }
+  const cacheKey = `${activeAskUserQuestionToolUseId ?? ''}\u0000${options?.hideTeamCoordinationTools ? '1' : '0'}\u0000${options?.teamName ?? ''}\u0000${options?.teamStartedAt ?? ''}`
+  let byKey = renderModelWeakCache.get(messages)
+  const cached = byKey?.get(cacheKey)
+  if (cached) return cached
+  const computed = buildRenderModel(messages, activeAskUserQuestionToolUseId, options)
+  if (!byKey) {
+    byKey = new Map()
+    renderModelWeakCache.set(messages, byKey)
+  } else if (byKey.size >= 4) {
+    const oldest = byKey.keys().next().value
+    if (oldest !== undefined) byKey.delete(oldest)
+  }
+  byKey.set(cacheKey, computed)
+  return computed
+}
+
 const MeasuredRenderItem = memo(function MeasuredRenderItem({
   itemKey,
   index,
@@ -2483,6 +2625,7 @@ const MeasuredRenderItem = memo(function MeasuredRenderItem({
   children: ReactNode
 }) {
   const itemRef = useRef<HTMLDivElement>(null)
+  const registerSharedResize = useContext(SharedItemResizeContext)
 
   useLayoutEffect(() => {
     const node = itemRef.current
@@ -2490,28 +2633,21 @@ const MeasuredRenderItem = memo(function MeasuredRenderItem({
 
     const initialHeight = node.getBoundingClientRect().height
     if (initialHeight > 0) onHeightChange(itemKey, index, initialHeight, true)
+    if (registerSharedResize) {
+      return registerSharedResize(node, itemKey, index)
+    }
     if (typeof ResizeObserver === 'undefined') return undefined
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0]
       if (!entry) return
-      // Border box, not `contentRect`: the rail's padding is the gap between
-      // turns, so a content-box read would under-measure every item by that gap
-      // and the virtualizer's offsets would drift low over a long transcript.
-      // `borderBoxSize` predates every browser we ship on; the fallback is for
-      // environments that stub ResizeObserver with `contentRect` alone.
       const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
       if (Number.isFinite(height) && height > 0) {
-        // Keep the layout engine's fractional CSS-pixel measurement. Rounding
-        // each sample upward creates a discontinuity at every integer boundary:
-        // at fractional Windows DPI a stable row reported as 117.99/118.01px
-        // then becomes 118/119px, bypasses the sub-pixel guard below, and makes
-        // the virtual window repaint forever (#1223).
         onHeightChange(itemKey, index, height)
       }
     })
     observer.observe(node)
     return () => observer.disconnect()
-  }, [itemKey, index, onHeightChange])
+  }, [itemKey, index, onHeightChange, registerSharedResize])
 
   return (
     <div
@@ -2545,15 +2681,49 @@ export function MessageList({
   const workspacePanelOrigin = useWorkspaceStore((state) =>
     resolvedSessionId ? state.bySession[resolvedSessionId]?.origin ?? null : null,
   )
-  const sessionState = useChatStore((s) =>
-    resolvedSessionId ? s.sessions[resolvedSessionId] : undefined,
-  )
+  // Fine-grained shallow selector excludes high-frequency streaming fields
+  // (`streamingText`, `streamingToolInput`, `streamingResponseChars`, `elapsedSeconds`)
+  // so 20 Hz token deltas re-render only `<StreamingTextTail>` instead of `MessageList`.
+  const sessionState = useChatStore(useShallow((s) => {
+    const sess = resolvedSessionId ? s.sessions[resolvedSessionId] : undefined
+    if (!sess) return undefined
+    return {
+      messages: sess.messages,
+      historyPage: sess.historyPage,
+      historyPageLoading: sess.historyPageLoading,
+      historyHydrated: sess.historyHydrated,
+      historyStatus: sess.historyStatus,
+      historyError: sess.historyError,
+      historyWindowed: sess.historyWindowed,
+      historyMutationEpoch: sess.historyMutationEpoch,
+      chatState: sess.chatState,
+      isPreparingTurn: sess.isPreparingTurn,
+      activeThinkingId: sess.activeThinkingId,
+      activeToolUseId: sess.activeToolUseId,
+      activeToolName: sess.activeToolName,
+      hasApiRetry: Boolean(sess.apiRetry),
+      hasStreamingFallback: Boolean(sess.streamingFallback),
+      agentTaskNotifications: sess.agentTaskNotifications,
+      agentTaskNotificationsEvicted: sess.agentTaskNotificationsEvicted,
+      backgroundAgentTasks: sess.backgroundAgentTasks,
+      pendingPermission: sess.pendingPermission,
+      pendingPermissions: sess.pendingPermissions,
+      connectionState: sess.connectionState,
+      awaitingReconnectSync: sess.awaitingReconnectSync,
+      awaitingStopIdle: sess.awaitingStopIdle,
+      // Matches `streamingText.trim().length > 0` in O(1) without string allocation.
+      hasStreamingText: /\S/.test(sess.streamingText),
+    }
+  }))
   const unreadCompletion = useChatStore((s) =>
     resolvedSessionId ? s.unreadCompletions.get(resolvedSessionId) : undefined,
   )
   const branchSession = useSessionStore((s) => s.branchSession)
   const reloadHistory = useChatStore((s) => s.reloadHistory)
   const loadOlderHistory = useChatStore((s) => s.loadOlderHistory)
+  const loadHistoryAroundMessage = useChatStore((s) => s.loadHistoryAroundMessage)
+  const loadNewerHistory = useChatStore((s) => s.loadNewerHistory)
+  const hasNewerHistoryWindow = Boolean(sessionState?.historyPage?.previousCursor)
   const queueComposerPrefill = useChatStore((s) => s.queueComposerPrefill)
   const memberSessionTeam = useTeamStore((s) => (
     resolvedSessionId ? s.getTeamByMemberSessionId(resolvedSessionId) : null
@@ -2607,11 +2777,10 @@ export function MessageList({
   const chatState = sessionState?.chatState ?? 'idle'
   const isPreparingTurn = Boolean(sessionState?.isPreparingTurn)
   const historyMutationEpoch = sessionState?.historyMutationEpoch ?? 0
-  const streamingText = sessionState?.streamingText ?? ''
-  const streamingToolInput = sessionState?.streamingToolInput ?? ''
+  const hasStreamingText = Boolean(sessionState?.hasStreamingText)
   const activeThinkingId = sessionState?.activeThinkingId ?? null
-  const hasApiRetry = Boolean(sessionState?.apiRetry)
-  const hasStreamingFallback = Boolean(sessionState?.streamingFallback)
+  const hasApiRetry = Boolean(sessionState?.hasApiRetry)
+  const hasStreamingFallback = Boolean(sessionState?.hasStreamingFallback)
   const agentTaskNotifications = sessionState?.agentTaskNotifications ?? EMPTY_AGENT_TASK_NOTIFICATIONS
   const agentTaskNotificationsEvicted = Boolean(sessionState?.agentTaskNotificationsEvicted)
   const backgroundAgentTasks = sessionState?.backgroundAgentTasks
@@ -2648,7 +2817,7 @@ export function MessageList({
   )
   const shouldFollowContentResize =
     isPreparingTurn ||
-    streamingText.trim().length > 0 ||
+    hasStreamingText ||
     chatState === 'streaming' ||
     chatState === 'compacting' ||
     chatState === 'tool_executing' ||
@@ -2680,6 +2849,7 @@ export function MessageList({
   const searchJumpFrameRef = useRef<number | null>(null)
   const conversationFindRefreshTimerRef = useRef<number | null>(null)
   const conversationFindLastRefreshAtRef = useRef(0)
+  const conversationFindControllerRef = useRef<ConversationFindController | null>(null)
   const workspaceOriginSessionRef = useRef(resolvedSessionId)
   const lastAutoScrollAtRef = useRef(0)
   const lastContentResizeFollowHeightRef = useRef<number | null>(null)
@@ -2696,8 +2866,6 @@ export function MessageList({
   const lastLiveFollowInputRef = useRef({
     sessionId: resolvedSessionId,
     messageCount: messages.length,
-    streamingText,
-    streamingToolInput,
   })
   const t = useTranslation()
   // 展开状态按会话和落盘检查点保存，不随消息行 ID 变化。
@@ -2724,7 +2892,7 @@ export function MessageList({
   const turnInProgress =
     isPreparingTurn ||
     chatState !== 'idle' ||
-    streamingText.trim().length > 0 ||
+    hasStreamingText ||
     Boolean(activeThinkingId) ||
     Boolean(sessionState?.activeToolUseId) ||
     Boolean(sessionState?.activeToolName)
@@ -2894,6 +3062,18 @@ export function MessageList({
       : { first: Math.min(range.first, index), last: Math.max(range.last, index) })
   }, [])
 
+  const flushMeasuredHeightRange = useCallback((first: number, last: number) => {
+    const committed = committedOffsets.current
+    if (!committed || committed.keys !== uniqueMeasuredKeys.current) {
+      setMeasuredItemsVersion({ first: 0, last: Infinity })
+      return
+    }
+    const applied = committed.range
+    setMeasuredItemsVersion(range => range === applied
+      ? { first, last }
+      : { first: Math.min(range.first, first), last: Math.max(range.last, last) })
+  }, [])
+
   const handleVirtualItemHeightChange = useCallback((itemKey: string, index: number, height: number, initial = false) => {
     const measuredHeight = clampNumber(height, VIRTUAL_MIN_ITEM_HEIGHT, VIRTUAL_MAX_ITEM_HEIGHT)
     const previousHeight = virtualItemHeights.get(itemKey)
@@ -2917,6 +3097,69 @@ export function MessageList({
     if (initial) flushMeasuredHeightVersion(index, itemKey)
     else flushSync(() => flushMeasuredHeightVersion(index, itemKey))
   }, [flushMeasuredHeightVersion, requestLiveFollow, virtualItemHeights])
+
+  const sharedResizeObserverRef = useRef<{
+    observer: ResizeObserver
+    ctor: typeof ResizeObserver
+    targets: Map<Element, { itemKey: string; index: number }>
+  } | null>(null)
+  const sharedResizeHeightsRef = useRef(virtualItemHeights)
+  sharedResizeHeightsRef.current = virtualItemHeights
+  const sharedResizeLiveFollowRef = useRef(requestLiveFollow)
+  sharedResizeLiveFollowRef.current = requestLiveFollow
+
+  useEffect(() => {
+    return () => {
+      sharedResizeObserverRef.current?.observer.disconnect()
+      sharedResizeObserverRef.current?.targets.clear()
+      sharedResizeObserverRef.current = null
+    }
+  }, [])
+
+  const registerSharedItemResize = useCallback<SharedItemResizeRegister>((node, itemKey, index) => {
+    if (typeof ResizeObserver === 'undefined') return () => {}
+    let state = sharedResizeObserverRef.current
+    if (!state || state.ctor !== ResizeObserver) {
+      state?.observer.disconnect()
+      const targets = new Map<Element, { itemKey: string; index: number }>()
+      const observer = new ResizeObserver((entries) => {
+        const heightsMap = sharedResizeHeightsRef.current
+        let minChangedIndex = Infinity
+        let maxChangedIndex = -1
+        let anyChanged = false
+        for (const entry of entries) {
+          const meta = targets.get(entry.target)
+          if (!meta) continue
+          const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+          if (!Number.isFinite(height) || height <= 0) continue
+          const measuredHeight = clampNumber(height, VIRTUAL_MIN_ITEM_HEIGHT, VIRTUAL_MAX_ITEM_HEIGHT)
+          const previousHeight = heightsMap.get(meta.itemKey)
+          if (
+            previousHeight !== undefined &&
+            Math.abs(previousHeight - measuredHeight) <= RESIZE_OBSERVER_JITTER_MAX_DELTA_PX
+          ) continue
+          heightsMap.set(meta.itemKey, measuredHeight)
+          anyChanged = true
+          if (meta.index < minChangedIndex) minChangedIndex = meta.index
+          if (meta.index > maxChangedIndex) maxChangedIndex = meta.index
+        }
+        if (!anyChanged) return
+        if (shouldAutoScrollRef.current && performance.now() >= disclosureLayoutUntilRef.current) {
+          sharedResizeLiveFollowRef.current()
+        }
+        flushSync(() => flushMeasuredHeightRange(minChangedIndex, maxChangedIndex))
+      })
+      state = { observer, ctor: ResizeObserver, targets }
+      sharedResizeObserverRef.current = state
+    }
+    state.targets.set(node, { itemKey, index })
+    state.observer.observe(node)
+    const activeState = state
+    return () => {
+      activeState.targets.delete(node)
+      activeState.observer.unobserve?.(node)
+    }
+  }, [flushMeasuredHeightRange])
 
   const updateAutoScrollState = useCallback(() => {
     // Ignore scroll events triggered by our own programmatic scrolling to
@@ -2958,10 +3201,28 @@ export function MessageList({
     shouldAutoScrollRef.current = isAtBottom
     setIsAwayFromLatest(!isAtBottom)
 
+    if (
+      isAtBottom &&
+      resolvedSessionId &&
+      hasNewerHistoryWindow &&
+      !sessionState?.historyPageLoading &&
+      !isMemberSession
+    ) {
+      void loadNewerHistory(resolvedSessionId)
+    }
+
     if (resolvedSessionId) {
       rememberSessionScroll(resolvedSessionId, container, isAtBottom)
     }
-  }, [hasPendingPermissionCard, resolvedSessionId, syncVirtualViewportFromContainer])
+  }, [
+    hasNewerHistoryWindow,
+    hasPendingPermissionCard,
+    isMemberSession,
+    loadNewerHistory,
+    resolvedSessionId,
+    sessionState?.historyPageLoading,
+    syncVirtualViewportFromContainer,
+  ])
 
   /**
    * Expanding a collapsed block is the reader rearranging their own view, not
@@ -3048,7 +3309,6 @@ export function MessageList({
         cancelAnimationFrame(liveFollowFrameRef.current)
         liveFollowFrameRef.current = null
       }
-      setMeasuredItemsVersion({ first: 0, last: Infinity })
 
       const container = scrollContainerRef.current
       if (container && snapshot && !snapshot.wasAtBottom) {
@@ -3057,10 +3317,11 @@ export function MessageList({
           ignoreProgrammaticScrollTopRef.current = snapshot.scrollTop
           setScrollTopWithoutLayoutRead(container, snapshot.scrollTop)
         }
-        setVirtualViewport((current) => ({
-          scrollTop: snapshot.scrollTop,
-          viewportHeight: container.clientHeight || current.viewportHeight || VIRTUAL_DEFAULT_VIEWPORT_HEIGHT,
-        }))
+        setVirtualViewport((current) => {
+          const nextHeight = container.clientHeight || current.viewportHeight || VIRTUAL_DEFAULT_VIEWPORT_HEIGHT
+          if (current.scrollTop === snapshot.scrollTop && current.viewportHeight === nextHeight) return current
+          return { scrollTop: snapshot.scrollTop, viewportHeight: nextHeight }
+        })
         setIsAwayFromLatest(true)
       } else if (container) {
         // Switch to a session we were at the bottom of (or first visit): write
@@ -3071,14 +3332,15 @@ export function MessageList({
         lastAutoScrollAtRef.current = performance.now()
         shouldAutoScrollRef.current = true
         setScrollToBottomWithoutLayoutRead(container)
-        setVirtualViewport((current) => ({
-          scrollTop: SCROLL_BOTTOM_SENTINEL,
-          viewportHeight: container.clientHeight || current.viewportHeight || VIRTUAL_DEFAULT_VIEWPORT_HEIGHT,
-        }))
+        setVirtualViewport((current) => {
+          const nextHeight = container.clientHeight || current.viewportHeight || VIRTUAL_DEFAULT_VIEWPORT_HEIGHT
+          if (current.scrollTop === SCROLL_BOTTOM_SENTINEL && current.viewportHeight === nextHeight) return current
+          return { scrollTop: SCROLL_BOTTOM_SENTINEL, viewportHeight: nextHeight }
+        })
         setIsAwayFromLatest(false)
         if (resolvedSessionId) {
           sessionScrollSnapshots.set(resolvedSessionId, {
-            scrollTop: container.scrollTop,
+            scrollTop: IS_DOM_SHIM_ENV ? container.scrollTop : SCROLL_BOTTOM_SENTINEL,
             wasAtBottom: true,
           })
         }
@@ -3112,23 +3374,35 @@ export function MessageList({
     }
   }, [resolvedSessionId, scrollToBottom, tailMessageId, tailMessageType])
 
+  const scheduleConversationFindRefresh = useCallback(() => {
+    const controller = conversationFindControllerRef.current
+    if (!controller) return
+    const notify = () => {
+      conversationFindRefreshTimerRef.current = null
+      conversationFindLastRefreshAtRef.current = performance.now()
+      notifyConversationFindContentChanged(controller)
+    }
+    if (conversationFindRefreshTimerRef.current !== null) return
+    const remainingDelay = CONVERSATION_FIND_CONTENT_REFRESH_MS -
+      (performance.now() - conversationFindLastRefreshAtRef.current)
+    if (remainingDelay <= 0) {
+      notify()
+      return
+    }
+    conversationFindRefreshTimerRef.current = window.setTimeout(notify, remainingDelay)
+  }, [])
+
   useEffect(() => {
     const previousInput = lastLiveFollowInputRef.current
     lastLiveFollowInputRef.current = {
       sessionId: resolvedSessionId,
       messageCount: messages.length,
-      streamingText,
-      streamingToolInput,
     }
     // Session restoration already owns the initial/switch scroll. Only live
     // transitions within the same session enter the coalesced follow path.
     if (
       previousInput.sessionId !== resolvedSessionId ||
-      (
-        previousInput.messageCount === messages.length &&
-        previousInput.streamingText === streamingText &&
-        previousInput.streamingToolInput === streamingToolInput
-      )
+      previousInput.messageCount === messages.length
     ) {
       return
     }
@@ -3138,12 +3412,55 @@ export function MessageList({
     }
 
     requestLiveFollow()
-  }, [messages.length, requestLiveFollow, resolvedSessionId, streamingText, streamingToolInput])
+  }, [messages.length, requestLiveFollow, resolvedSessionId])
+
+  useEffect(() => {
+    if (!resolvedSessionId) return
+    const initialSlot = useStreamingSlotStore.getState().bySession[resolvedSessionId]
+    let previousStreamingText = initialSlot?.streamingText ?? ''
+    let previousStreamingToolInput = initialSlot?.streamingToolInput ?? ''
+
+    return useStreamingSlotStore.subscribe((state) => {
+      const slot = state.bySession[resolvedSessionId]
+      const nextStreamingText = slot?.streamingText ?? ''
+      const nextStreamingToolInput = slot?.streamingToolInput ?? ''
+      const textChanged = nextStreamingText !== previousStreamingText
+      const toolInputChanged = nextStreamingToolInput !== previousStreamingToolInput
+      if (!textChanged && !toolInputChanged) return
+
+      previousStreamingText = nextStreamingText
+      previousStreamingToolInput = nextStreamingToolInput
+
+      if (textChanged) {
+        scheduleConversationFindRefresh()
+      }
+
+      if (!shouldAutoScrollRef.current) {
+        setIsAwayFromLatest(true)
+        return
+      }
+      requestLiveFollow()
+    })
+  }, [requestLiveFollow, resolvedSessionId, scheduleConversationFindRefresh])
 
   const handleJumpToLatest = useCallback(() => {
     setProgrammaticNavigationItemId(null)
+    if (hasNewerHistoryWindow && resolvedSessionId) {
+      const session = useChatStore.getState().sessions[resolvedSessionId]
+      if (!session?.historyPage?.previousCursor || session.chatState !== 'idle' || session.isPreparingTurn) {
+        scrollToBottom()
+        return
+      }
+      void reloadHistory(resolvedSessionId, { messages: session.messages }, { preserveLiveMessages: true }).then(() => {
+        const state = useChatStore.getState()
+        const current = state.sessions[resolvedSessionId]
+        if (current && !current.historyPage?.previousCursor && !state.pendingMessageJumps[resolvedSessionId] &&
+          useTabStore.getState().activeTabId === resolvedSessionId) scrollToBottom()
+      })
+      return
+    }
     scrollToBottom()
-  }, [scrollToBottom])
+  }, [hasNewerHistoryWindow, reloadHistory, resolvedSessionId, scrollToBottom])
 
   useEffect(() => {
     const content = scrollContentRef.current
@@ -3205,7 +3522,7 @@ export function MessageList({
     renderItems,
     supersededAskUserQuestionIds,
   } = useMemo(
-    () => buildRenderModel(messages, activeAskUserQuestionToolUseId, {
+    () => buildRenderModelCached(messages, activeAskUserQuestionToolUseId, {
       hideTeamCoordinationTools: !isDirectAgentSession,
       teamMemberNames,
       teamTaskWindows,
@@ -3320,7 +3637,7 @@ export function MessageList({
     () => classifyTurnToolErrors(messages, toolResultMap, { turnActive: chatState !== 'idle' }),
     [chatState, messages, toolResultMap],
   )
-  const hasTrailingStreamingItem = streamingText.trim().length > 0
+  const hasTrailingStreamingItem = hasStreamingText
   const turnRailPositions = useMemo(
     () => buildTurnRailPositions(renderItems, { hasTrailingStreamingItem }),
     [renderItems, hasTrailingStreamingItem],
@@ -3345,6 +3662,11 @@ export function MessageList({
     () => renderItems.map(getRenderItemKey),
     [renderItems],
   )
+  const uniqueRenderItemKeys = useMemo(() => {
+    const liveKeys = new Set(renderItemKeys)
+    return liveKeys.size === renderItemKeys.length ? renderItemKeys : null
+  }, [renderItemKeys])
+  uniqueMeasuredKeys.current = uniqueRenderItemKeys
   const committedGroupKeys = useRef<{ sessionId: string | null | undefined; byTool: Map<string, string> }>({ sessionId: resolvedSessionId, byTool: new Map() })
   const groupMountKeys = useMemo(() => {
     const previous = committedGroupKeys.current.sessionId === resolvedSessionId
@@ -4096,9 +4418,6 @@ export function MessageList({
   navigateToConversationFindMatchRef.current = navigateToConversationFindMatch
   const conversationFindRenderItemsRef = useRef(renderItems)
   conversationFindRenderItemsRef.current = renderItems
-  const conversationFindStreamingTextRef = useRef(streamingText)
-  conversationFindStreamingTextRef.current = streamingText
-  const conversationFindControllerRef = useRef<ConversationFindController | null>(null)
 
   // "Locate in chat" from the trajectory view. The request arrives together
   // with the switch back to chat, so wait two frames for the list to have real
@@ -4133,7 +4452,11 @@ export function MessageList({
     resolvedSessionId ? state.pendingMessageJumps?.[resolvedSessionId] ?? null : null
   ))
   const consumeMessageJump = useChatStore((state) => state.consumeMessageJump)
-  const searchJumpPagingRef = useRef<{ nonce: number; pagesLoaded: number }>({ nonce: 0, pagesLoaded: 0 })
+  const searchJumpPagingRef = useRef<{ nonce: number; pagesLoaded: number; anchoredTried: boolean }>({
+    nonce: 0,
+    pagesLoaded: 0,
+    anchoredTried: false,
+  })
   useEffect(() => {
     if (!pendingMessageJump || !resolvedSessionId || !visible || resolvedSessionId !== activeTabId) return
     // Search queues the jump before opening the tab. A new or evicted session
@@ -4160,12 +4483,13 @@ export function MessageList({
         return false
       })
     }
-    const hasMorePages = Boolean(sessionState?.historyPage?.hasMore && sessionState.historyPage.nextCursor)
-    // When an exact messageId was requested and older pages remain unloaded,
-    // keep paging before falling back to a keyword match so an earlier duplicate
-    // keyword in a newer page never hijacks the jump.
+    const hasOlderPages = Boolean(sessionState.historyPage?.hasMore && sessionState.historyPage.nextCursor)
+    const hasMorePages = hasOlderPages || hasNewerHistoryWindow
+    // An earlier search can leave us at the start of the transcript with
+    // only a forward cursor. Resolve the ID before accepting duplicate text.
     if (matchedIndex < 0 && pendingMessageJump.query && (!pendingMessageJump.messageId || !hasMorePages)) {
-      const found = findConversationMatches(items, conversationFindStreamingTextRef.current, pendingMessageJump.query)
+      const liveStreamingText = useStreamingSlotStore.getState().bySession[resolvedSessionId]?.streamingText ?? ''
+      const found = findConversationMatches(items, liveStreamingText, pendingMessageJump.query)
       if (found.length > 0) matchedIndex = found[0]!.renderIndex
     }
 
@@ -4191,11 +4515,24 @@ export function MessageList({
 
     if (hasMorePages) {
       if (searchJumpPagingRef.current.nonce !== pendingMessageJump.nonce) {
-        searchJumpPagingRef.current = { nonce: pendingMessageJump.nonce, pagesLoaded: 0 }
+        searchJumpPagingRef.current = { nonce: pendingMessageJump.nonce, pagesLoaded: 0, anchoredTried: false }
+      }
+      const loadNextPage = () => {
+        const state = useChatStore.getState()
+        if (state.pendingMessageJumps[resolvedSessionId]?.nonce !== pendingMessageJump.nonce ||
+          state.sessions[resolvedSessionId]?.historyPageLoading) return
+        searchJumpPagingRef.current.pagesLoaded += 1
+        void (hasOlderPages ? loadOlderHistory : loadNewerHistory)(resolvedSessionId)
+      }
+      if (!searchJumpPagingRef.current.anchoredTried && pendingMessageJump.messageId && typeof loadHistoryAroundMessage === 'function') {
+        searchJumpPagingRef.current.anchoredTried = true
+        void loadHistoryAroundMessage(resolvedSessionId, pendingMessageJump.messageId).then((loaded) => {
+          if (!loaded && searchJumpPagingRef.current.pagesLoaded < 600) loadNextPage()
+        })
+        return
       }
       if (searchJumpPagingRef.current.pagesLoaded < 600) {
-        searchJumpPagingRef.current.pagesLoaded += 1
-        void loadOlderHistory(resolvedSessionId)
+        loadNextPage()
         return
       }
     }
@@ -4204,12 +4541,16 @@ export function MessageList({
   }, [
     activeTabId,
     consumeMessageJump,
+    hasNewerHistoryWindow,
+    loadHistoryAroundMessage,
+    loadNewerHistory,
     loadOlderHistory,
     pendingMessageJump,
     renderItems,
     resolvedSessionId,
     sessionState?.historyPage?.hasMore,
     sessionState?.historyPage?.nextCursor,
+    sessionState?.historyPage?.previousCursor,
     sessionState?.historyPageLoading,
     sessionState?.historyStatus,
     sessionState?.historyHydrated,
@@ -4224,7 +4565,7 @@ export function MessageList({
       search(query, preferredIndex = 0) {
         const matches = findConversationMatches(
           conversationFindRenderItemsRef.current,
-          conversationFindStreamingTextRef.current,
+          useStreamingSlotStore.getState().bySession[resolvedSessionId]?.streamingText ?? '',
           query,
         )
         conversationFindMatchesRef.current = matches
@@ -4258,22 +4599,8 @@ export function MessageList({
   }, [activeTabId, resolvedSessionId])
 
   useEffect(() => {
-    const controller = conversationFindControllerRef.current
-    if (!controller) return
-    const notify = () => {
-      conversationFindRefreshTimerRef.current = null
-      conversationFindLastRefreshAtRef.current = performance.now()
-      notifyConversationFindContentChanged(controller)
-    }
-    if (conversationFindRefreshTimerRef.current !== null) return
-    const remainingDelay = CONVERSATION_FIND_CONTENT_REFRESH_MS -
-      (performance.now() - conversationFindLastRefreshAtRef.current)
-    if (remainingDelay <= 0) {
-      notify()
-      return
-    }
-    conversationFindRefreshTimerRef.current = window.setTimeout(notify, remainingDelay)
-  }, [renderItems, streamingText])
+    scheduleConversationFindRefresh()
+  }, [renderItems, scheduleConversationFindRefresh])
 
   useLayoutEffect(() => {
     if (!activeConversationFindMatch) {
@@ -4606,6 +4933,7 @@ export function MessageList({
             <VirtualSpacer height={virtualTranscriptWindow.beforeHeight} position="top" />
           ) : null}
 
+          <SharedItemResizeContext.Provider value={registerSharedItemResize}>
           {virtualTranscriptWindow.items.map(({ item, index }) => {
             const itemKey = getRenderItemKey(item)
             const mountKey = changeCardMounts.aliases.get(itemKey) ?? groupMountKeys.keys.get(itemKey) ?? itemKey
@@ -4637,19 +4965,20 @@ export function MessageList({
               </div>
             )
           })}
+          </SharedItemResizeContext.Provider>
 
           {virtualTranscriptWindow.enabled ? (
             <VirtualSpacer height={virtualTranscriptWindow.afterHeight} position="bottom" />
           ) : null}
 
-          {streamingText.trim() && (
-            <div
-              data-chat-render-item-key={STREAMING_ASSISTANT_NAVIGATION_KEY}
-              data-turn-rail={streamingRailPosition}
-              className={turnRailClass(streamingRailPosition)}
-            >
-              <AssistantMessage content={streamingText} isStreaming={chatState === 'streaming'} />
-            </div>
+          {resolvedSessionId && hasStreamingText && (
+            <StreamingTextTail
+              sessionId={resolvedSessionId}
+              isStreaming={chatState === 'streaming'}
+              railPosition={streamingRailPosition}
+              railClassName={turnRailClass(streamingRailPosition)}
+              navigationKey={STREAMING_ASSISTANT_NAVIGATION_KEY}
+            />
           )}
 
           {chatState === 'compacting' && !hasCompactingDivider && (
@@ -4725,7 +5054,7 @@ export function MessageList({
         />
       ) : null}
 
-      {isAwayFromLatest && (
+      {(isAwayFromLatest || hasNewerHistoryWindow) && (
         <Button
           variant="secondary"
           size="md"

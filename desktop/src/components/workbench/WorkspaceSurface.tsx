@@ -1,7 +1,6 @@
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { SideChatSurface } from '@/components/sideChat/SideChatSurface'
 import { openSideChat } from '@/lib/workspace/openSideChat'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useTranslation } from '../../i18n'
 import { useServerConnectionStore } from '../../stores/serverConnectionStore'
@@ -13,12 +12,24 @@ import { WorkspaceTabStrip } from './WorkspaceTabStrip'
 import { WorkspaceLauncher } from './WorkspaceLauncher'
 import { WorkspaceAddMenu } from './WorkspaceAddMenu'
 import { WorkspaceBrowserTab } from './WorkspaceBrowserTab'
-import { WorkspaceRemoteBrowserTab } from './WorkspaceRemoteBrowserTab'
-import { WorkspaceBackgroundTaskTab } from './WorkspaceBackgroundTaskTab'
 import { WorkspaceTerminalTab } from './WorkspaceTerminalTab'
 import { useWorkspaceFileWatch } from '@/lib/workspace/useWorkspaceFileWatch'
-import { WorkspaceFileTab } from './WorkspaceFileTab'
-import { WorkspaceReviewTab } from './WorkspaceReviewTab'
+
+const SideChatSurface = lazy(() =>
+  import('@/components/sideChat/SideChatSurface').then((mod) => ({ default: mod.SideChatSurface })),
+)
+const WorkspaceRemoteBrowserTab = lazy(() =>
+  import('./WorkspaceRemoteBrowserTab').then((mod) => ({ default: mod.WorkspaceRemoteBrowserTab })),
+)
+const WorkspaceBackgroundTaskTab = lazy(() =>
+  import('./WorkspaceBackgroundTaskTab').then((mod) => ({ default: mod.WorkspaceBackgroundTaskTab })),
+)
+const WorkspaceFileTab = lazy(() =>
+  import('./WorkspaceFileTab').then((mod) => ({ default: mod.WorkspaceFileTab })),
+)
+const WorkspaceReviewTab = lazy(() =>
+  import('./WorkspaceReviewTab').then((mod) => ({ default: mod.WorkspaceReviewTab })),
+)
 
 export type WorkspaceSurfaceProps = {
   sessionId: string
@@ -251,25 +262,29 @@ export function WorkspaceSurface({
             sideChatAvailable={sideChatAvailable}
             remoteBrowserAvailable={isRemoteMode}
           />
-        ) : activeTab === null ? null : activeTab.kind === 'side-chat' ? (
-          <SideChatSurface parentSessionId={sessionId} sideChatId={activeTab.sideChatId} visible={visible} />
-        ) : activeTab.kind === 'background-task' ? (
-          <WorkspaceBackgroundTaskTab sessionId={sessionId} tab={activeTab} active={visible} />
-        ) : activeTab.kind === 'remote-browser' ? (
-          <WorkspaceRemoteBrowserTab sessionId={sessionId} tab={activeTab} active={visible} />
-        ) : activeTab.kind === 'browser' ? (
+        ) : activeTab === null ? null : activeTab.kind === 'browser' ? (
           <WorkspaceBrowserTab sessionId={sessionId} tab={activeTab} active={visible} />
         ) : activeTab.kind === 'terminal' ? (
           <WorkspaceTerminalTab sessionId={sessionId} tab={activeTab} active={visible} />
-        ) : activeTab.kind === 'file' ? (
-          <WorkspaceFileTab sessionId={sessionId} tab={activeTab} />
         ) : (
-          <WorkspaceReviewTab
-            active={visible}
-            sessionId={sessionId}
-            tab={activeTab}
-            defaultBranchRef={defaultBranchRef}
-          />
+          <Suspense fallback={null}>
+            {activeTab.kind === 'side-chat' ? (
+              <SideChatSurface parentSessionId={sessionId} sideChatId={activeTab.sideChatId} visible={visible} />
+            ) : activeTab.kind === 'background-task' ? (
+              <WorkspaceBackgroundTaskTab sessionId={sessionId} tab={activeTab} active={visible} />
+            ) : activeTab.kind === 'remote-browser' ? (
+              <WorkspaceRemoteBrowserTab sessionId={sessionId} tab={activeTab} active={visible} />
+            ) : activeTab.kind === 'file' ? (
+              <WorkspaceFileTab sessionId={sessionId} tab={activeTab} />
+            ) : (
+              <WorkspaceReviewTab
+                active={visible}
+                sessionId={sessionId}
+                tab={activeTab}
+                defaultBranchRef={defaultBranchRef}
+              />
+            )}
+          </Suspense>
         )}
       </div>
       <ConfirmDialog open={Boolean(pendingClose && pendingClose.sessionId === sessionId && visible)}

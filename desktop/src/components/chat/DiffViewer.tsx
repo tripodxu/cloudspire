@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { Highlight, type PrismTheme } from 'prism-react-renderer'
 import { CircleCheck, Copy, FileCode } from 'lucide-react'
 import { CopyButton } from '@/components/ui/CopyButton'
@@ -158,7 +158,7 @@ const diffStyles = {
  * A file change as a block: a 32px head (path, `+N −N`, copy path) over a
  * unified diff with old/new line numbers.
  */
-export function DiffViewer({ filePath, oldString, newString }: Props) {
+export const DiffViewer = memo(function DiffViewer({ filePath, oldString, newString }: Props) {
   const t = useTranslation()
   const engine = useDiffEngine()
   const theme = useUIStore((state) => state.theme)
@@ -218,4 +218,4 @@ export function DiffViewer({ filePath, oldString, newString }: Props) {
       </div>
     </div>
   )
-}
+})

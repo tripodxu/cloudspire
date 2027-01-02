@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -324,5 +324,13 @@ describe('materializePendingUploadImage', () => {
       kind: 'url',
       url: 'http://127.0.0.1/private.png',
     })).rejects.toThrow('non-public address')
+  })
+
+  it('does not pull undici into the compiled sidecar bundle', async () => {
+    const source = await readFile(
+      join(import.meta.dir, '../safe-remote-image.ts'),
+      'utf8',
+    )
+    expect(source).not.toMatch(/from\s+['"]undici/)
   })
 })

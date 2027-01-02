@@ -533,3 +533,37 @@ export const useWorkspaceContentStore = create<WorkspaceContentStore>((set, get)
     })
   },
 }))
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('cloudspire:trim-memory-cache', (event) => {
+    const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+    const targetSessionId = detail?.sessionId
+    useWorkspaceContentStore.setState((state) => {
+      let filesChanged = false
+      let treesChanged = false
+      const nextFiles: Record<string, WorkspaceFileEntry | undefined> = {}
+      for (const [entryKey, entry] of Object.entries(state.filesByKey)) {
+        const matchesSession = !targetSessionId || entryKey.startsWith(`${targetSessionId}::`)
+        if (matchesSession && !mountedFileReaders.has(entryKey)) {
+          filesChanged = true
+          continue
+        }
+        nextFiles[entryKey] = entry
+      }
+      const nextTrees: Record<string, WorkspaceTreeResult | undefined> = {}
+      for (const [entryKey, tree] of Object.entries(state.treeByKey)) {
+        const matchesSession = !targetSessionId || entryKey.startsWith(`${targetSessionId}::`)
+        if (matchesSession) {
+          treesChanged = true
+          continue
+        }
+        nextTrees[entryKey] = tree
+      }
+      if (!filesChanged && !treesChanged) return state
+      return {
+        ...(filesChanged ? { filesByKey: nextFiles } : {}),
+        ...(treesChanged ? { treeByKey: nextTrees } : {}),
+      }
+    })
+  })
+}

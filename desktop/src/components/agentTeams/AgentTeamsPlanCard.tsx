@@ -60,6 +60,7 @@ const STATE_RING: Partial<Record<TeamPlanRecord['state'], string>> = {
 const CHEVRON = <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
 
 const PLAN_POLL_BASE_MS = 2_000
+const PLAN_POLL_IDLE_MS = 15_000
 const PLAN_POLL_MAX_BACKOFF_MS = 30_000
 
 /** Durable plan review is independent of a running chat turn or permission request. */
@@ -74,6 +75,10 @@ export function AgentTeamsPlanCard({ sessionId }: { sessionId: string }) {
   const save = useTeamPlanStore(state => state.save)
   const act = useTeamPlanStore(state => state.act)
   const providers = useProviderStore(state => state.providers)
+  const isChatBusy = useChatStore((state) => {
+    const session = state.sessions[sessionId]
+    return Boolean(session && (session.chatState !== 'idle' || session.cliRunState === 'running'))
+  })
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const [activeMemberId, setActiveMemberId] = useState<string | null>(null)
@@ -98,8 +103,15 @@ export function AgentTeamsPlanCard({ sessionId }: { sessionId: string }) {
     const scheduleNext = () => {
       if (cancelled) return
       clearTimer()
+      const currentPlan = useTeamPlanStore.getState().bySession[sessionId]?.plan
+      const chat = useChatStore.getState().sessions[sessionId]
+      const hasActiveContext = Boolean(
+        (currentPlan && currentPlan.state !== 'cancelled') ||
+        (chat && (chat.chatState !== 'idle' || chat.cliRunState === 'running')),
+      )
+      const baseDelay = hasActiveContext ? PLAN_POLL_BASE_MS : PLAN_POLL_IDLE_MS
       const delay = consecutiveFailures === 0
-        ? PLAN_POLL_BASE_MS
+        ? baseDelay
         : Math.min(PLAN_POLL_MAX_BACKOFF_MS, PLAN_POLL_BASE_MS * 2 ** Math.min(consecutiveFailures, 4))
       timer = window.setTimeout(() => {
         timer = null
@@ -139,7 +151,7 @@ export function AgentTeamsPlanCard({ sessionId }: { sessionId: string }) {
         document.removeEventListener('visibilitychange', onVisibilityChange)
       }
     }
-  }, [refresh, sessionId])
+  }, [isChatBusy, refresh, sessionId])
 
   const approved = plan?.state === 'launching' || plan?.state === 'running'
   const dismissed = plan?.state === 'cancelled'

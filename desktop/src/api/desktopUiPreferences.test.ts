@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, getDefaultBaseUrl, setAuthToken, setBaseUrl } from './client'
-import { desktopUiPreferencesApi, getProfileAvatarUrl } from './desktopUiPreferences'
+import {
+  desktopUiPreferencesApi,
+  getProfileAvatarUrl,
+  PET_PREFERENCES_BROADCAST_CHANNEL,
+} from './desktopUiPreferences'
 
 const preferences = {
   schemaVersion: 3,
@@ -34,6 +38,7 @@ describe('desktopUiPreferencesApi', () => {
     setAuthToken(null)
     setBaseUrl(getDefaultBaseUrl())
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   it('saves server-owned directory configuration and encodes space, Unicode and Windows paths when reloading', async () => {
@@ -101,6 +106,49 @@ describe('desktopUiPreferencesApi', () => {
         body: JSON.stringify(pet),
       }),
     )
+  })
+
+  it('broadcasts a pet preference refresh ping on BroadcastChannel only when saving succeeds', async () => {
+    setBaseUrl('http://127.0.0.1:49237')
+    const posted: Array<{ name: string; data: unknown; closed: boolean }> = []
+    class FakeBroadcastChannel {
+      name: string
+      entry: { name: string; data: unknown; closed: boolean }
+      constructor(name: string) {
+        this.name = name
+        this.entry = { name, data: null, closed: false }
+        posted.push(this.entry)
+      }
+      postMessage(data: unknown) {
+        this.entry.data = data
+      }
+      close() {
+        this.entry.closed = true
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, preferences }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ message: 'failed' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      }))
+
+    await desktopUiPreferencesApi.updatePetPreferences({ size: 128 })
+    expect(posted).toHaveLength(1)
+    expect(posted[0]).toMatchObject({
+      name: PET_PREFERENCES_BROADCAST_CHANNEL,
+      data: { type: 'pet_preferences_updated' },
+      closed: true,
+    })
+
+    await expect(desktopUiPreferencesApi.updatePetPreferences({ size: 96 })).rejects.toThrow('failed')
+    expect(posted).toHaveLength(1)
   })
 
   it('updates project display names and sends null to reset one', async () => {

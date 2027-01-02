@@ -53,6 +53,21 @@ export function clearTraceCallCache(): void {
   cachedBytes = 0
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('cloudspire:trim-memory-cache', (event) => {
+    const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+    const sessionId = detail?.sessionId
+    if (sessionId) {
+      const marker = `\0${sessionId}\0`
+      for (const existingKey of [...callCache.keys()]) {
+        if (existingKey.includes(marker)) removeCachedCall(existingKey)
+      }
+      return
+    }
+    clearTraceCallCache()
+  })
+}
+
 function isTerminalCall(call: TraceCallRecord): boolean {
   if (call.status === 'ok' || call.status === 'error') return true
   if (call.status === 'pending') return false

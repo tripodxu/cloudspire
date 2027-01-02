@@ -6,7 +6,6 @@ import { useTranslation } from '@/i18n'
 import { clearResearch, setResearchEnabled, stagePapers, stageRepository, useResearchChannel } from '@/pages/research/assistant/channel'
 import { useUIStore } from '@/stores/uiStore'
 import { researchParent, useTabStore } from '../../stores/tabStore'
-import { EmptySession } from '../../pages/EmptySession'
 import { loadActiveSessionModule } from '../../pages/activeSessionModule'
 export { preloadActiveSession } from '../../pages/activeSessionModule'
 import { WorkspaceBrowserGuestLayer } from '../workbench/WorkspaceBrowserGuestLayer'
@@ -14,6 +13,10 @@ import {
   useBrowserUseEventBridge,
   useWorkspaceBrowserEventBridge,
 } from '@/components/workbench/useWorkspaceBrowserEvents'
+
+const EmptySession = lazy(() =>
+  import('../../pages/EmptySession').then((mod) => ({ default: mod.EmptySession })),
+)
 
 const ActiveSession = lazy(loadActiveSessionModule)
 const ScheduledTasks = lazy(() =>
@@ -206,7 +209,9 @@ export function ContentRouter({ homePage }: ContentRouterProps = {}) {
         >
           {/* Keyed by revision only: moving an empty draft to another project
               changes `initialWorkDir` and the composer follows it in place. */}
-          <EmptySession key={draft.revision} draftRevision={draft.revision} initialWorkDir={draft.workDir} visible={draftVisible} />
+          <Suspense fallback={null}>
+            <EmptySession key={draft.revision} draftRevision={draft.revision} initialWorkDir={draft.workDir} visible={draftVisible} />
+          </Suspense>
         </div>
       )}
       {page && (

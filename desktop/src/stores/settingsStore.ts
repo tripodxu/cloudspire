@@ -115,7 +115,7 @@ type SettingsStore = {
   appMode: AppModeConfig
   appModeRequiresRestart: boolean
 
-  fetchAll: () => Promise<void>
+  fetchAll: (options?: { deferSecondary?: boolean }) => Promise<void>
   refreshModelState: () => Promise<void>
   fetchH5Access: () => Promise<void>
   setPermissionMode: (mode: PermissionMode) => Promise<void>
@@ -225,6 +225,10 @@ const DEFAULT_TRACE_CAPTURE_SETTINGS: TraceCaptureSettings = {
 const initialLocale = getInitialLocale()
 applyDocumentLocale(initialLocale)
 let fetchAllGeneration = 0
+let h5AccessGeneration = 0
+let h5AccessSaving = false
+let traceCaptureSaveVersion = 0
+let traceCaptureSaving = false
 let leanModeSaveVersion = 0
 let leanModePendingSaves = 0
 let leanModeSaveQueue: Promise<void> = Promise.resolve()
@@ -303,8 +307,11 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     void applyAppZoomLevel(level)
   },
 
-  fetchAll: async () => {
+  fetchAll: async (options) => {
     const generation = ++fetchAllGeneration
+    const deferSecondary = options?.deferSecondary === true
+    const h5Generation = h5AccessSaving ? null : ++h5AccessGeneration
+    const traceVersion = traceCaptureSaving ? null : traceCaptureSaveVersion
     const leanModeVersionAtStart = leanModeSaveVersion
     const leanModePendingAtStart = leanModePendingSaves > 0
     const cyberRiskVersionAtStart = cyberRiskSaveVersion
@@ -320,23 +327,34 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     set({ isLoading: true, error: null })
     try {
       const previousH5Access = get().h5Access
+      const corePromise = Promise.all([
+        settingsApi.getPermissionMode(),
+        modelsApi.list(),
+        modelsApi.getCurrent(),
+        modelsApi.getEffort(),
+        settingsApi.getUser(),
+      ])
+      const loadSecondary = () => Promise.all([
+        h5Generation === h5AccessGeneration ? loadH5AccessSettings(previousH5Access) : null,
+        traceVersion === traceCaptureSaveVersion ? loadTraceCaptureSettings() : null,
+      ])
+      // A save or an explicit H5 refresh can finish between either read and
+      // publication. Validate each field independently at publication time.
+      const secondaryPatch = ([h5, trace]: Awaited<ReturnType<typeof loadSecondary>>) => ({
+        ...(trace && traceVersion === traceCaptureSaveVersion ? { traceCapture: trace } : {}),
+        ...(h5 && h5Generation === h5AccessGeneration
+          ? { h5Access: h5.settings, h5AccessDiagnostics: h5.diagnostics, h5AccessError: h5.error }
+          : {}),
+      })
+      const secondaryPromise = deferSecondary ? null : loadSecondary()
       const [
         { mode },
         modelsRes,
         { model },
         { level },
         userSettings,
-        h5AccessResult,
-        traceCapture,
-      ] = await Promise.all([
-        settingsApi.getPermissionMode(),
-        modelsApi.list(),
-        modelsApi.getCurrent(),
-        modelsApi.getEffort(),
-        settingsApi.getUser(),
-        loadH5AccessSettings(previousH5Access),
-        loadTraceCaptureSettings(),
-      ])
+      ] = await corePromise
+      const secondary = secondaryPromise ? await secondaryPromise : null
       if (generation !== fetchAllGeneration) return
       const desktopTerminal = normalizeDesktopTerminalSettings(userSettings.desktopTerminal)
       lastPersistedDesktopTerminal = desktopTerminal
@@ -408,15 +426,17 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
         autoUpdateEnabled: hydrateAutoUpdate ? lastPersistedAutoUpdateEnabled : get().autoUpdateEnabled,
         network: normalizeNetworkSettings(userSettings.network),
         cleanupPeriodDays: normalizeCleanupPeriodDays(userSettings.cleanupPeriodDays),
-        traceCapture,
-        h5Access: h5AccessResult.settings,
-        h5AccessDiagnostics: h5AccessResult.diagnostics,
-        h5AccessError: h5AccessResult.error,
+        ...(secondary ? secondaryPatch(secondary) : {}),
         responseLanguage: typeof userSettings.language === 'string' ? userSettings.language : '',
         proxyManagedSettingsWarning: hasProxyManagedOnlyUserSettings(userSettings),
         isLoading: false,
         error: null,
       })
+      if (deferSecondary) {
+        void loadSecondary().then(result => {
+          if (generation === fetchAllGeneration) set(secondaryPatch(result))
+        }).catch(() => undefined)
+      }
     } catch (error) {
       if (generation !== fetchAllGeneration) return
       const message =
@@ -444,7 +464,10 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   },
 
   fetchH5Access: async () => {
+    if (h5AccessSaving) return
+    const generation = ++h5AccessGeneration
     const result = await loadH5AccessSettings(get().h5Access)
+    if (generation !== h5AccessGeneration) return
     set({
       h5Access: result.settings,
       h5AccessDiagnostics: result.diagnostics,
@@ -889,77 +912,37 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
   },
 
   setTraceCaptureEnabled: async (enabled) => {
+    const version = ++traceCaptureSaveVersion
+    traceCaptureSaving = true
     const prev = get().traceCapture
     set({ traceCapture: { ...prev, enabled } })
     try {
       const next = await tracesApi.updateSettings({ enabled })
-      set({ traceCapture: normalizeTraceCaptureSettings(next) })
+      if (version === traceCaptureSaveVersion) set({ traceCapture: normalizeTraceCaptureSettings(next) })
     } catch (error) {
-      set({ traceCapture: prev })
+      if (version === traceCaptureSaveVersion) set({ traceCapture: prev })
       throw error
+    } finally {
+      if (version === traceCaptureSaveVersion) traceCaptureSaving = false
     }
   },
 
   enableH5Access: async () => {
-    set({ h5AccessError: null })
-    try {
-      const { settings, token } = await h5AccessApi.enable()
-      set({
-        h5Access: normalizeH5AccessSettings(settings),
-        h5AccessError: null,
-      })
-      await refreshH5DiagnosticsSilent(set)
-      return token
-    } catch (error) {
-      set({ h5AccessError: getErrorMessage(error, 'Failed to enable H5 access.') })
-      throw error
-    }
+    const { token } = await saveH5Access(set, () => h5AccessApi.enable(), 'Failed to enable H5 access.')
+    return token
   },
 
   disableH5Access: async () => {
-    set({ h5AccessError: null })
-    try {
-      const { settings } = await h5AccessApi.disable()
-      set({
-        h5Access: normalizeH5AccessSettings(settings),
-        h5AccessError: null,
-      })
-      await refreshH5DiagnosticsSilent(set)
-    } catch (error) {
-      set({ h5AccessError: getErrorMessage(error, 'Failed to disable H5 access.') })
-      throw error
-    }
+    await saveH5Access(set, () => h5AccessApi.disable(), 'Failed to disable H5 access.')
   },
 
   regenerateH5AccessToken: async () => {
-    set({ h5AccessError: null })
-    try {
-      const { settings, token } = await h5AccessApi.regenerate()
-      set({
-        h5Access: normalizeH5AccessSettings(settings),
-        h5AccessError: null,
-      })
-      await refreshH5DiagnosticsSilent(set)
-      return token
-    } catch (error) {
-      set({ h5AccessError: getErrorMessage(error, 'Failed to regenerate the H5 token.') })
-      throw error
-    }
+    const { token } = await saveH5Access(set, () => h5AccessApi.regenerate(), 'Failed to regenerate the H5 token.')
+    return token
   },
 
   updateH5AccessSettings: async (input) => {
-    set({ h5AccessError: null })
-    try {
-      const { settings } = await h5AccessApi.update(input)
-      set({
-        h5Access: normalizeH5AccessSettings(settings),
-        h5AccessError: null,
-      })
-      await refreshH5DiagnosticsSilent(set)
-    } catch (error) {
-      set({ h5AccessError: getErrorMessage(error, 'Failed to update H5 access settings.') })
-      throw error
-    }
+    await saveH5Access(set, () => h5AccessApi.update(input), 'Failed to update H5 access settings.')
   },
 
   setResponseLanguage: async (language) => {
@@ -1204,18 +1187,30 @@ async function loadTraceCaptureSettings(): Promise<TraceCaptureSettings> {
   }
 }
 
-async function refreshH5DiagnosticsSilent(
+async function saveH5Access<T extends { settings: H5AccessSettings }>(
   set: (partial: Partial<SettingsStore>) => void,
-): Promise<void> {
-  // Best-effort diagnostics refresh. Failure here must not surface as an
-  // error on the main H5 action (enable/disable/regenerate/update), because
-  // the main action has already succeeded by the time we reach this point.
+  save: () => Promise<T>,
+  errorMessage: string,
+): Promise<T> {
+  const generation = ++h5AccessGeneration
+  h5AccessSaving = true
+  set({ h5AccessError: null })
   try {
-    const response = await h5AccessApi.get()
-    const diagnostics = response?.diagnostics ?? null
-    set({ h5AccessDiagnostics: diagnostics })
-  } catch {
-    // silent: keep previous diagnostics value
+    const result = await save()
+    if (generation !== h5AccessGeneration) return result
+    set({ h5Access: normalizeH5AccessSettings(result.settings), h5AccessError: null })
+    try {
+      const response = await h5AccessApi.get()
+      if (generation === h5AccessGeneration) set({ h5AccessDiagnostics: response?.diagnostics ?? null })
+    } catch {
+      // Diagnostics are best-effort. The settings have already been saved.
+    }
+    return result
+  } catch (error) {
+    if (generation === h5AccessGeneration) set({ h5AccessError: getErrorMessage(error, errorMessage) })
+    throw error
+  } finally {
+    if (generation === h5AccessGeneration) h5AccessSaving = false
   }
 }
 

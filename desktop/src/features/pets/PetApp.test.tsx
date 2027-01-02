@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionListItem } from '../../types/session'
@@ -17,7 +17,9 @@ const mocks = vi.hoisted(() => ({
   sessions: [] as SessionListItem[],
   fetchSessions: vi.fn(),
   getChatStatus: vi.fn(),
+  getPetPreferences: vi.fn(),
   updatePetPreferences: vi.fn(),
+  listPets: vi.fn(),
   initializeDesktopServerUrl: vi.fn(),
   focusSession: vi.fn(),
   focusMainWindow: vi.fn(),
@@ -30,8 +32,9 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../api/desktopUiPreferences', () => ({
+  PET_PREFERENCES_BROADCAST_CHANNEL: 'cloudspire-pet-preferences',
   desktopUiPreferencesApi: {
-    getPetPreferences: vi.fn(async () => ({ exists: true, pet: { ...mocks.preferences } })),
+    getPetPreferences: mocks.getPetPreferences,
     updatePetPreferences: mocks.updatePetPreferences,
   },
 }))
@@ -49,7 +52,7 @@ vi.mock('../../lib/desktopRuntime', () => ({
 vi.mock('../../lib/desktopHost', () => ({
   getDesktopHost: () => ({
     pets: {
-      list: vi.fn(async () => ({ pets: [], errors: [] })),
+      list: mocks.listPets,
       focusSession: mocks.focusSession,
       focusMainWindow: mocks.focusMainWindow,
       hide: mocks.hidePet,
@@ -145,6 +148,8 @@ describe('PetApp', () => {
     }
     mocks.initializeDesktopServerUrl.mockResolvedValue('http://127.0.0.1:3456')
     mocks.fetchSessions.mockResolvedValue(undefined)
+    mocks.getPetPreferences.mockImplementation(async () => ({ exists: true, pet: { ...mocks.preferences } }))
+    mocks.listPets.mockImplementation(async () => ({ pets: [], errors: [] }))
     mocks.showContextMenu.mockResolvedValue(true)
     mocks.dragWindow.mockResolvedValue(undefined)
     mocks.setInteractiveRegions.mockResolvedValue(undefined)
@@ -160,7 +165,12 @@ describe('PetApp', () => {
     }))
   })
 
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
 
   it('hides the task panel by preference even while work is active', async () => {
     mocks.preferences.showTaskPanel = false
@@ -808,5 +818,103 @@ describe('PetApp', () => {
     expect(screen.getByRole('button', {
       name: 'pet.window.hideTasks:1',
     })).toBeInTheDocument()
+  })
+
+  it('pauses background polling while hidden and refreshes all four pollers on returning visible', async () => {
+    let visibilityState: DocumentVisibilityState = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibilityState)
+    vi.useFakeTimers()
+
+    render(<PetApp />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(screen.getByRole('button', { name: 'pet.window.interact' })).toBeInTheDocument()
+    mocks.getPetPreferences.mockClear()
+    mocks.fetchSessions.mockClear()
+    mocks.listPets.mockClear()
+    mocks.getChatStatus.mockClear()
+
+    visibilityState = 'hidden'
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000)
+    })
+
+    expect(mocks.getPetPreferences).not.toHaveBeenCalled()
+    expect(mocks.fetchSessions).not.toHaveBeenCalled()
+    expect(mocks.listPets).not.toHaveBeenCalled()
+    expect(mocks.getChatStatus).not.toHaveBeenCalled()
+
+    visibilityState = 'visible'
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(mocks.getPetPreferences).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchSessions).toHaveBeenCalledTimes(1)
+    expect(mocks.listPets).toHaveBeenCalledTimes(1)
+    expect(mocks.getChatStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('backs off preference polling to 15s and refreshes immediately on BroadcastChannel pings', async () => {
+    const channels = new Set<FakeBroadcastChannel>()
+    class FakeBroadcastChannel {
+      name: string
+      onmessage: ((event: MessageEvent) => void) | null = null
+      constructor(name: string) {
+        this.name = name
+        channels.add(this)
+      }
+      postMessage(data: unknown) {
+        for (const peer of channels) {
+          if (peer !== this && peer.name === this.name) {
+            peer.onmessage?.({ data } as MessageEvent)
+          }
+        }
+      }
+      close() {
+        channels.delete(this)
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.useFakeTimers()
+
+    render(<PetApp />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(screen.getByRole('button', { name: 'pet.window.interact' })).toBeInTheDocument()
+    mocks.getPetPreferences.mockClear()
+
+    // No 1.5s polling anymore: 14s should trigger zero preference polls.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(14_000)
+    })
+    expect(mocks.getPetPreferences).not.toHaveBeenCalled()
+
+    // BroadcastChannel ping from Settings triggers an immediate refresh.
+    mocks.preferences.showTaskPanel = false
+    await act(async () => {
+      const sender = new FakeBroadcastChannel('cloudspire-pet-preferences')
+      sender.postMessage({ type: 'pet_preferences_updated', updatedAt: Date.now() })
+      sender.close()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(mocks.getPetPreferences).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+
+    // And the backed-off 15s fallback interval fires at 15s total.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(mocks.getPetPreferences).toHaveBeenCalledTimes(2)
   })
 })

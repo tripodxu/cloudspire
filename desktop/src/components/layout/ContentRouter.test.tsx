@@ -70,12 +70,12 @@ describe('ContentRouter tab surfaces', () => {
     useUIStore.setState({ pendingSettingsTab: null, newSessionDraft: null })
   })
 
-  it('renders a new-chat draft with its project seed while retaining existing session tabs', () => {
+  it('renders a new-chat draft with its project seed while retaining existing session tabs', async () => {
     useTabStore.setState({ tabs: [{ sessionId: 'existing', title: 'Existing', type: 'session', status: 'idle' }], activeTabId: null })
     useUIStore.getState().startNewSessionDraft('/workspace/project')
     render(<ContentRouter />)
     const draft = useUIStore.getState().newSessionDraft!
-    expect(screen.getByTestId('empty-session')).toHaveAttribute('data-workdir', '/workspace/project')
+    expect(await screen.findByTestId('empty-session')).toHaveAttribute('data-workdir', '/workspace/project')
     expect(screen.getByTestId('empty-session')).toHaveAttribute('data-draft-revision', String(draft.revision))
     expect(workspaceViewLoaded).not.toHaveBeenCalled()
     expect(useTabStore.getState().tabs[0]?.sessionId).toBe('existing')
@@ -96,14 +96,14 @@ describe('ContentRouter tab surfaces', () => {
     expect(useUIStore.getState().newSessionDraft).toBeNull()
   })
 
-  it('moves an empty draft to a requested project without remounting it', () => {
+  it('moves an empty draft to a requested project without remounting it', async () => {
     useTabStore.setState({ tabs: [{ sessionId: 'existing', title: 'Existing', type: 'session', status: 'idle' }], activeTabId: 'existing' })
     render(<ContentRouter />)
     act(() => {
       useUIStore.getState().startNewSessionDraft('')
       useTabStore.getState().setActiveTab(null)
     })
-    const composer = screen.getByTestId('empty-session')
+    const composer = await screen.findByTestId('empty-session')
     act(() => {
       useUIStore.getState().startNewSessionDraft('/workspace/target')
     })
@@ -111,30 +111,33 @@ describe('ContentRouter tab surfaces', () => {
     expect(composer).toHaveAttribute('data-workdir', '/workspace/target')
   })
 
-  it('retains the initial desktop draft when visiting settings before creating any session', () => {
+  it('retains the initial desktop draft when visiting settings before creating any session', async () => {
     useTabStore.setState({ tabs: [], activeTabId: null })
     render(<ContentRouter />)
-    const draft = screen.getByTestId('empty-session')
+    const draft = await screen.findByTestId('empty-session')
     fireEvent.change(screen.getByLabelText('Draft text'), { target: { value: 'first draft' } })
     act(() => useTabStore.setState({ tabs: [{ sessionId: SETTINGS_TAB_ID, title: 'Settings', type: 'settings', status: 'idle' }], activeTabId: SETTINGS_TAB_ID }))
+    expect(await screen.findByTestId('settings-page')).toBeInTheDocument()
     expect(screen.getByTestId('empty-session')).toBe(draft)
     act(() => useTabStore.getState().setActiveTab(null))
     expect(screen.getByLabelText('Draft text')).toHaveValue('first draft')
   })
 
-  it('keeps the draft mounted and inert through settings and existing tabs', () => {
+  it('keeps the draft mounted and inert through settings and existing tabs', async () => {
     useTabStore.setState({ tabs: [
       { sessionId: 'existing', title: 'Existing', type: 'session', status: 'idle' },
       { sessionId: SETTINGS_TAB_ID, title: 'Settings', type: 'settings', status: 'idle' },
     ], activeTabId: null })
     useUIStore.getState().startNewSessionDraft('/workspace/project')
     render(<ContentRouter />)
-    const draft = screen.getByTestId('empty-session')
+    const draft = await screen.findByTestId('empty-session')
     fireEvent.change(screen.getByLabelText('Draft text'), { target: { value: 'unsent edits' } })
     act(() => useTabStore.getState().setActiveTab(SETTINGS_TAB_ID))
+    expect(await screen.findByTestId('settings-page')).toBeInTheDocument()
     expect(screen.getByTestId('new-session-draft-panel')).toHaveAttribute('inert')
     expect(screen.getByTestId('empty-session')).toBe(draft)
     act(() => useTabStore.getState().setActiveTab('existing'))
+    expect(await screen.findByTestId('active-session')).toBeInTheDocument()
     expect(screen.getByTestId('empty-session')).toBe(draft)
     act(() => useTabStore.getState().setActiveTab(null))
     expect(screen.getByTestId('new-session-draft-panel')).not.toHaveAttribute('inert')
@@ -174,7 +177,7 @@ describe('ContentRouter tab surfaces', () => {
     expect(screen.getByTestId('terminal-host-__terminal__1')).toHaveAttribute('data-runtime-id', '__session_terminal__session-1')
   })
 
-  it('keeps one browser page layer for the life of the window, inside the session panel', () => {
+  it('keeps one browser page layer for the life of the window, inside the session panel', async () => {
     // A workspace browser page dies when its element leaves the DOM and
     // reloads when it moves, so the layer holding them must never be
     // re-created — not on a page switch, a task switch, or with no task open.
@@ -188,6 +191,7 @@ describe('ContentRouter tab surfaces', () => {
     })
     render(<ContentRouter />)
     const layer = screen.getByTestId('workspace-browser-guest-layer')
+    expect(await screen.findByTestId('active-session')).toBeInTheDocument()
     // Same stacking context as the session content: it fades and goes inert
     // with the panel when another page takes the window, and must not establish
     // its own z-0 stacking context that would trap negative-z background
@@ -196,6 +200,7 @@ describe('ContentRouter tab surfaces', () => {
     expect(layer).not.toHaveClass('z-0')
 
     act(() => useTabStore.getState().setActiveTab(MARKET_TAB_ID))
+    expect(await screen.findByTestId('extension-market-page')).toBeInTheDocument()
     expect(screen.getByTestId('session-tab-panel')).toHaveAttribute('inert')
     expect(screen.getByTestId('workspace-browser-guest-layer')).toBe(layer)
 
@@ -259,7 +264,7 @@ describe('ContentRouter tab surfaces', () => {
     expect(screen.queryByTestId('active-session')).not.toBeInTheDocument()
   })
 
-  it('falls back to the empty session for malformed SubAgent tab metadata', () => {
+  it('falls back to the empty session for malformed SubAgent tab metadata', async () => {
     useTabStore.setState({
       tabs: [{
         sessionId: '__subagent__session-1__tool-1',
@@ -272,7 +277,7 @@ describe('ContentRouter tab surfaces', () => {
 
     render(<ContentRouter />)
 
-    expect(screen.getByTestId('empty-session')).toBeInTheDocument()
+    expect(await screen.findByTestId('empty-session')).toBeInTheDocument()
     expect(screen.queryByTestId('subagent-run-page')).not.toBeInTheDocument()
   })
 

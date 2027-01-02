@@ -56,6 +56,32 @@ type CachedActivity = {
 const activityCache = new Map<string, CachedActivity>()
 const activityRequests = new Map<string, Promise<AgentRunActivity>>()
 
+export function trimAgentRunActivityCache(sessionId?: string) {
+  if (sessionId) {
+    const prefix = `${sessionId}\u0000`
+    for (const key of [...activityCache.keys()]) {
+      if (key.startsWith(prefix)) activityCache.delete(key)
+    }
+    return
+  }
+  const now = Date.now()
+  for (const [key, entry] of [...activityCache.entries()]) {
+    if (now - entry.cachedAt > ACTIVITY_CACHE_TTL_MS) activityCache.delete(key)
+  }
+  while (activityCache.size > 2) {
+    const oldest = activityCache.keys().next().value
+    if (oldest === undefined) break
+    activityCache.delete(oldest)
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('cloudspire:trim-memory-cache', (event) => {
+    const detail = (event as CustomEvent<{ sessionId?: string }>).detail
+    trimAgentRunActivityCache(detail?.sessionId)
+  })
+}
+
 function activityKey(sessionId: string, toolUseId: string, taskId?: string | null) {
   return `${sessionId}\u0000${toolUseId}\u0000${taskId ?? ''}`
 }
