@@ -696,13 +696,16 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
       return database.read(operation => {
         // Message IDs can repeat across files and recovery may have appended
         // a later copy within this file. The projection keeps the last UUID.
+        // Unary `+ordinal` prevents SQLite from walking the primary key
+        // (transcript_path, ordinal) backwards for LIMIT 1 instead of seeking
+        // session_entries_message_idx (message_id, transcript_path) in O(log N).
         const row = operation.get<SourceRow & SessionEntryRow>(`
           SELECT source.*, ${ENTRY_COLUMNS}
           FROM session_entries
           JOIN source_files AS source ON source.path = transcript_path
           WHERE message_id = ? AND transcript_path = ?
             AND source.state = 'ready' AND source.indexed_bytes = source.size_bytes
-          ORDER BY ordinal DESC LIMIT 1
+          ORDER BY +ordinal DESC LIMIT 1
         `, messageId, transcriptPath)
         return row ? { source: sourceFromRow(row), entries: [locatorFromRow(row)] } : null
       })

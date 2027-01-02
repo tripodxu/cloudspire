@@ -727,4 +727,51 @@ describe('targeted session entry reads', () => {
       database.close()
     }
   })
+
+  it('seeks session_entries_message_idx for findSessionEntryByMessageId and returns the latest duplicate ordinal', async () => {
+    const root = await createTempDir('message-id-idx')
+    const lines = [
+      line(user('first copy', 'dup-msg')),
+      ...Array.from({ length: 40 }, (_, i) => line(user(`filler ${i}`, `filler-${i}`))),
+      line(user('latest copy', 'dup-msg')),
+    ].join('')
+    const candidate = await createCandidate({
+      root,
+      projectPath: '-tmp-project',
+      sessionId: '55555555-5555-4555-8555-555555555555',
+      content: lines,
+    })
+    const database = openLocalIndexDatabase({ path: join(root, 'index-v1.sqlite') })
+    try {
+      const index = createSessionIndex(database)
+      await createSessionProjector({ database, index, scope: root }).projectSource(candidate)
+
+      const plans: string[][] = []
+      const inspected = createSessionIndex({
+        ...database,
+        read: operation => database.read(reader => operation({
+          ...reader,
+          get: (sql, ...bindings) => {
+            if (sql.includes('WHERE message_id = ?')) {
+              plans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
+            }
+            return reader.get(sql, ...bindings)
+          },
+        })),
+      })
+
+      const hit = inspected.findSessionEntryByMessageId(candidate.path, 'dup-msg')
+      expect(hit?.entries).toHaveLength(1)
+      expect(hit?.entries[0]?.ordinal).toBe(41)
+      expect(hit?.entries[0]?.jsonlLine).toBe(42)
+      expect(inspected.findSessionEntryByMessageId(candidate.path, 'no-such-msg')).toBeNull()
+      expect(plans).toHaveLength(2)
+      for (const plan of plans) {
+        expect(plan.some(step => step.includes('USING INDEX session_entries_message_idx'))).toBe(true)
+        expect(plan.some(step => step.includes('sqlite_autoindex_session_entries_1'))).toBe(false)
+      }
+    } finally {
+      database.close()
+    }
+  })
 })

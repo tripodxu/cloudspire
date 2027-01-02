@@ -95,6 +95,34 @@ describe('search content migrations', () => {
         .toEqual([{ doc: 41 }])
       expect(database.query("SELECT id FROM search_documents INDEXED BY search_documents_tail_idx WHERE normalized_body = '气象'").all())
         .toEqual([{ id: 42 }])
+      expect(database.query("SELECT path FROM search_sources INDEXED BY search_sources_state_modified_idx WHERE state = 'ready'").all())
+        .toEqual([{ path: 'a' }])
+    } finally {
+      database.close(true)
+    }
+  })
+
+  it('upgrades populated v2 projections to v3 with the ordered state-modified index', async () => {
+    const database = new Database(await databasePath())
+    try {
+      migrateSearchContentDatabase(database)
+      database.exec(`
+        DROP INDEX IF EXISTS search_sources_state_modified_idx;
+        PRAGMA user_version = 2;
+        INSERT INTO search_sources VALUES (
+          'b', 'p', 'owner-b', 'b', 20, 100, 20, NULL, 'v2', 100, 1, 1, 'ready', NULL, 20
+        );
+        INSERT INTO search_documents VALUES
+          (51, 'b', 1, 0, 50, 0, 'user', NULL, NULL, '站点实况', '站点实况');
+        INSERT INTO search_backfill_state VALUES ('p', 'ready', 9, 1, 1, 0, NULL, 20);
+      `)
+      migrateSearchContentDatabase(database)
+      assertSearchContentSchemaHealthy(database)
+      expect(database.query('PRAGMA user_version').get()).toEqual({ user_version: SEARCH_CONTENT_SCHEMA_VERSION })
+      expect(database.query("SELECT path FROM search_sources INDEXED BY search_sources_state_modified_idx WHERE state = 'ready'").all())
+        .toEqual([{ path: 'b' }])
+      expect(database.query("SELECT state, generation FROM search_backfill_state WHERE scope = 'p'").get())
+        .toEqual({ state: 'ready', generation: 9 })
     } finally {
       database.close(true)
     }

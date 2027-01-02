@@ -400,12 +400,15 @@ describe('search content index', () => {
       add('recent', 'recent', 16)
       add('empty', 'unmatched', 20, '晴天')
       index.setReadiness({ state: 'ready', discovered: 8, indexed: 8 })
-      const plans: string[][] = []
+      const locatorPlans: string[][] = []
+      const ownerPlans: string[][] = []
       const inspected = createSearchContentIndex({ ...database,
         read: operation => database.read(reader => operation({ ...reader,
           all: (sql, ...bindings) => {
-            if (sql.includes('ranked_matches')) {
-              plans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
+            if (sql.includes('FROM json_each(?) AS target')) {
+              locatorPlans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
+            } else if (sql.includes('ORDER BY source.modified_at_ms DESC, source.owner_transcript_path ASC, source.path ASC')) {
+              ownerPlans.push(reader.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...bindings).map(row => row.detail))
             }
             return reader.all(sql, ...bindings)
           },
@@ -422,13 +425,71 @@ describe('search content index', () => {
       expect(inspected.query('风A', { limit: 2 })?.sessions.map(row => row.ownerSessionId))
         .toEqual(['recent', 'outside'])
       expect(inspected.query('风A', { modifiedAfterMs: 17, limit: 2 })?.sessions).toEqual([])
-      expect(plans).toHaveLength(2)
-      expect(plans[1]!.some(step => step.includes('search_sources_owner_idx'))).toBe(true)
-      for (const plan of plans) {
+      expect(locatorPlans).toHaveLength(2)
+      expect(locatorPlans[1]!.some(step => step.includes('search_sources_owner_idx'))).toBe(true)
+      for (const plan of locatorPlans) {
         expect(plan.some(step => step.startsWith('SEARCH source USING INDEX search_sources_'))).toBe(true)
         expect(plan.some(step => step.includes('SEARCH document USING INDEX') && step.includes('source_path=?'))).toBe(true)
         expect(plan.some(step => step.startsWith('SCAN document'))).toBe(false)
       }
+      expect(ownerPlans.length).toBeGreaterThanOrEqual(3)
+      for (const plan of ownerPlans) {
+        expect(plan.some(step => step.includes('search_sources_state_modified_idx') || step.includes('search_sources_project_modified_idx'))).toBe(true)
+        expect(plan.some(step => step.includes('TEMP B-TREE FOR ORDER BY'))).toBe(false)
+      }
+    } finally {
+      database.close()
+    }
+  })
+
+  it('paginates keyset owner scans across timestamp ties, non-matching sources, and single-char queries', async () => {
+    const { database, index } = await setup()
+    try {
+      const makeDoc = (body: string) => [{
+        jsonlLine: 1, byteStart: 0, byteLength: Buffer.byteLength(body), segmentIndex: 0,
+        role: 'user' as const, messageId: null, timestamp: null,
+        body, normalizedBody: normalizeSearchContent(body),
+      }]
+      // 12 non-matching newer sources force multiple keyset batches when limit=2
+      for (let i = 0; i < 12; i++) {
+        index.replaceSource(source({
+          path: `/p/miss-${i}.jsonl`,
+          ownerSessionId: `miss-${i}`,
+          ownerTranscriptPath: `/p/miss-${i}.jsonl`,
+          modifiedAtMs: 500 + (i % 3),
+        }), makeDoc('无命中文档'))
+      }
+      // 4 matching owners sharing identical timestamps (ties broken by owner_transcript_path ASC)
+      // plus a newer non-matching subagent on owner-c so its matching max modifiedAtMs stays 100
+      index.replaceSource(source({
+        path: '/p/owner-c/sub-miss.jsonl',
+        ownerSessionId: 'owner-c',
+        ownerTranscriptPath: '/p/owner-c.jsonl',
+        modifiedAtMs: 999,
+      }), makeDoc('无关子代理'))
+      for (const id of ['owner-d', 'owner-b', 'owner-c', 'owner-a']) {
+        index.replaceSource(source({
+          path: `/p/${id}.jsonl`,
+          ownerSessionId: id,
+          ownerTranscriptPath: `/p/${id}.jsonl`,
+          modifiedAtMs: 100,
+        }), makeDoc(`站点实况 ${id}`))
+      }
+      index.setReadiness({ state: 'ready', discovered: 17, indexed: 17 })
+
+      const sug = index.querySessionSuggestions('站', 2)
+      expect(sug?.truncated).toBe(true)
+      expect(sug?.sessions.map(s => [s.ownerSessionId, s.modifiedAtMs])).toEqual([
+        ['owner-a', 100],
+        ['owner-b', 100],
+      ])
+      const res = index.query('站', { limit: 3, matchesPerSession: 2 })
+      expect(res?.truncated).toBe(true)
+      expect(res?.sessions.map(s => [s.ownerSessionId, s.modifiedAtMs, s.matchCount])).toEqual([
+        ['owner-a', 100, 1],
+        ['owner-b', 100, 1],
+        ['owner-c', 100, 1],
+      ])
     } finally {
       database.close()
     }

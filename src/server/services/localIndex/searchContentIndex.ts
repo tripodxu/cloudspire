@@ -362,26 +362,68 @@ type OwnerRow = {
   modified_at_ms: number
 }
 
+type OrderedSourceRow = OwnerRow & {
+  path: string
+}
+
+type DenseMatchLocatorRow = {
+  id: number
+  source_path: string
+  owner_transcript_path: string
+  modified_at_ms: number
+  jsonl_line: number
+  segment_index: number
+}
+
+type DensePayloadRow = Omit<MatchRow, 'owner_rank' | 'owner_match_count'> & {
+  id: number
+}
+
+function compareUtf8(a: string, b: string): number {
+  if (a === b) return 0
+  for (let i = 0, n = Math.min(a.length, b.length); i < n; i++) {
+    const ca = a.charCodeAt(i)
+    const cb = b.charCodeAt(i)
+    if (ca !== cb) {
+      if (ca >= 0xd800 || cb >= 0xd800) {
+        return Buffer.compare(Buffer.from(a), Buffer.from(b))
+      }
+      return ca < cb ? -1 : 1
+    }
+  }
+  return a.length < b.length ? -1 : 1
+}
+
+function compareDenseLocators(a: DenseMatchLocatorRow, b: DenseMatchLocatorRow): number {
+  if (a.modified_at_ms !== b.modified_at_ms) return b.modified_at_ms - a.modified_at_ms
+  const pathOrder = compareUtf8(a.source_path, b.source_path)
+  if (pathOrder !== 0) return pathOrder
+  if (a.jsonl_line !== b.jsonl_line) return a.jsonl_line - b.jsonl_line
+  return a.segment_index - b.segment_index
+}
+
 function matchConditions(selection: QuerySelection, options: SearchContentQueryOptions) {
   const filters = ["source.state = 'ready'"]
-  const bindings: SearchContentBinding[] = []
+  const sourceBindings: SearchContentBinding[] = []
   if (options.project !== undefined) {
     filters.push('source.project_path = ?')
-    bindings.push(options.project)
+    sourceBindings.push(options.project)
   }
   if (options.modifiedAfterMs !== undefined) {
     filters.push('source.modified_at_ms >= ?')
-    bindings.push(options.modifiedAfterMs)
+    sourceBindings.push(options.modifiedAfterMs)
   }
   if (options.modifiedBeforeMs !== undefined) {
     filters.push('source.modified_at_ms <= ?')
-    bindings.push(options.modifiedBeforeMs)
+    sourceBindings.push(options.modifiedBeforeMs)
   }
-  bindings.push(options.caseSensitive ? selection.literal : selection.normalized)
+  const documentBinding: SearchContentBinding = options.caseSensitive ? selection.literal : selection.normalized
   return {
     source: filters.join(' AND '),
     document: options.caseSensitive ? 'instr(document.body, ?) > 0' : 'instr(document.normalized_body, ?) > 0',
-    bindings,
+    sourceBindings,
+    documentBinding,
+    bindings: [...sourceBindings, documentBinding],
   }
 }
 
@@ -413,18 +455,18 @@ export function createSearchContentIndex(
         const select = (indexed: QuerySelection['indexed'], denseSourceCount = 0) =>
           execute({ indexed, normalized, literal, denseSourceCount }, queryOptions)
         if (!pair) {
-          if (Array.from(normalized).length < 3) return select(null)
+          if (Array.from(normalized).length < 3) return select(null, ready.indexed)
           return select({
             from: 'search_documents_fts JOIN search_documents AS document ON document.id = search_documents_fts.rowid',
             filter: 'search_documents_fts MATCH ?',
             bindings: [ftsPhrase(normalized)],
           })
         }
-        if (!database.readSnapshot) return select(null)
+        if (!database.readSnapshot) return select(null, ready.indexed)
         hasVocabulary ??= database.read(reader => !!reader.get(
           "SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = 'search_document_terms'",
         ))
-        if (!hasVocabulary) return select(null)
+        if (!hasVocabulary) return select(null, ready.indexed)
         if (denseHint?.term === normalized && denseHint.generation === ready.generation &&
             denseHint.updatedAt === ready.updated_at_ms) return select(null, ready.indexed)
 
@@ -434,7 +476,7 @@ export function createSearchContentIndex(
         const hits = database.read(reader => reader.get<{ total: number; ids: string }>(
           SHORT_POSTINGS, normalized, normalized + '\u{10ffff}', normalized, cap + 1,
         ))
-        if (!hits) return select(null)
+        if (!hits) return select(null, ready.indexed)
         if (!hits.total) return { sessions: [], truncated: false }
         if (hits.total > cap) {
           denseHint = { term: normalized, generation: ready.generation, updatedAt: ready.updated_at_ms }
@@ -446,7 +488,7 @@ export function createSearchContentIndex(
           bindings: [hits.ids],
         })
       }
-      return pair && database.readSnapshot ? database.readSnapshot(run) : run()
+      return database.readSnapshot ? database.readSnapshot(run) : run()
     }
   }
 
@@ -455,23 +497,115 @@ export function createSearchContentIndex(
     conditions: ReturnType<typeof matchConditions>,
     limit: number,
   ): OwnerRow[] {
-    const selection = indexed
-      ? `FROM ${indexed.from}
-         JOIN search_sources AS source ON source.path = document.source_path
-         WHERE ${indexed.filter} AND ${conditions.source} AND ${conditions.document}`
-      : `FROM search_sources AS source
-         WHERE ${conditions.source} AND EXISTS (
-           SELECT 1 FROM search_documents AS document
-           WHERE document.source_path = source.path AND ${conditions.document}
-         )`
-    return database.read(reader => reader.all<OwnerRow>(`
-      SELECT source.owner_session_id, source.owner_transcript_path,
-        source.project_path, MAX(source.modified_at_ms) AS modified_at_ms
-      ${selection}
-      GROUP BY source.owner_transcript_path
-      ORDER BY modified_at_ms DESC, source.owner_transcript_path
+    if (indexed) {
+      return database.read(reader => reader.all<OwnerRow>(`
+        SELECT source.owner_session_id, source.owner_transcript_path,
+          source.project_path, MAX(source.modified_at_ms) AS modified_at_ms
+        FROM ${indexed.from}
+        JOIN search_sources AS source ON source.path = document.source_path
+        WHERE ${indexed.filter} AND ${conditions.source} AND ${conditions.document}
+        GROUP BY source.owner_transcript_path
+        ORDER BY modified_at_ms DESC, source.owner_transcript_path
+        LIMIT ?
+      `, ...indexed.bindings, ...conditions.bindings, limit + 1))
+    }
+
+    // Walk search_sources in exact (modified_at_ms DESC, owner_transcript_path ASC,
+    // path ASC) order via index and stop as soon as we have collected limit + 1
+    // distinct matching owners. The first matching source seen for an owner
+    // necessarily attains that owner's maximum matching modified_at_ms, making
+    // dense and 1-char queries O(limit) instead of scanning every session.
+    const targetCount = limit + 1
+    const owners: OwnerRow[] = []
+    const seen = new Set<string>()
+    let cursor: { modifiedAtMs: number; ownerTranscriptPath: string; path: string } | null = null
+    let batchSize = targetCount
+    const firstPageSql = `
+      SELECT source.path, source.owner_session_id, source.owner_transcript_path,
+        source.project_path, source.modified_at_ms
+      FROM search_sources AS source
+      WHERE ${conditions.source}
+      ORDER BY source.modified_at_ms DESC, source.owner_transcript_path ASC, source.path ASC
       LIMIT ?
-    `, ...(indexed?.bindings ?? []), ...conditions.bindings, limit + 1))
+    `
+    const nextPageSql = `
+      SELECT source.path, source.owner_session_id, source.owner_transcript_path,
+        source.project_path, source.modified_at_ms
+      FROM search_sources AS source
+      WHERE ${conditions.source}
+        AND source.modified_at_ms <= ?
+        AND (
+          source.modified_at_ms < ?
+          OR (source.modified_at_ms = ? AND source.owner_transcript_path > ?)
+          OR (source.modified_at_ms = ? AND source.owner_transcript_path = ? AND source.path > ?)
+        )
+      ORDER BY source.modified_at_ms DESC, source.owner_transcript_path ASC, source.path ASC
+      LIMIT ?
+    `
+    const probeSql = `
+      SELECT candidate.value AS path
+      FROM json_each(?) AS candidate
+      WHERE EXISTS (
+        SELECT 1 FROM search_documents AS document
+        WHERE document.source_path = candidate.value AND ${conditions.document}
+      )
+    `
+    while (owners.length < targetCount) {
+      const rows = cursor
+        ? database.read(reader => reader.all<OrderedSourceRow>(
+            nextPageSql,
+            ...conditions.sourceBindings,
+            cursor!.modifiedAtMs,
+            cursor!.modifiedAtMs,
+            cursor!.modifiedAtMs,
+            cursor!.ownerTranscriptPath,
+            cursor!.modifiedAtMs,
+            cursor!.ownerTranscriptPath,
+            cursor!.path,
+            batchSize,
+          ))
+        : database.read(reader => reader.all<OrderedSourceRow>(
+            firstPageSql,
+            ...conditions.sourceBindings,
+            batchSize,
+          ))
+      if (rows.length === 0) break
+      const last = rows[rows.length - 1]!
+      cursor = {
+        modifiedAtMs: last.modified_at_ms,
+        ownerTranscriptPath: last.owner_transcript_path,
+        path: last.path,
+      }
+      const candidatePaths: string[] = []
+      for (const row of rows) {
+        if (!seen.has(row.owner_transcript_path)) candidatePaths.push(row.path)
+      }
+      if (candidatePaths.length > 0) {
+        const hits = database.read(reader => reader.all<{ path: string }>(
+          probeSql,
+          JSON.stringify(candidatePaths),
+          conditions.documentBinding,
+        ))
+        if (hits.length > 0) {
+          const hitSet = new Set(hits.map(hit => hit.path))
+          for (const row of rows) {
+            if (seen.has(row.owner_transcript_path)) continue
+            if (!hitSet.has(row.path)) continue
+            seen.add(row.owner_transcript_path)
+            owners.push({
+              owner_session_id: row.owner_session_id,
+              owner_transcript_path: row.owner_transcript_path,
+              project_path: row.project_path,
+              modified_at_ms: row.modified_at_ms,
+            })
+            if (owners.length >= targetCount) break
+          }
+        }
+      }
+      if (rows.length < batchSize) break
+      batchSize = Math.min(512, batchSize * 2)
+    }
+    return owners
   }
 
   return {
@@ -598,18 +732,136 @@ export function createSearchContentIndex(
       // visible owners and the extra owner used to determine truncation.
       const owners = denseSourceCount > limit + 1 ? findOwners(selection, conditions, limit) : null
       if (owners?.length === 0) return { sessions: [], truncated: false }
-      const bindings: SearchContentBinding[] = owners
-        ? [JSON.stringify(owners.map(row => row.owner_transcript_path))]
-        : indexed?.bindings ?? []
+      if (owners) {
+        // Drive directly from the <= limit + 1 owner paths via search_sources_owner_idx
+        // and search_documents_source_line_idx. Collect narrow locators, retain top-K
+        // per owner without SQLite temp B-tree materialization, then fetch bodies by PK.
+        const locators = database.read(reader => reader.all<DenseMatchLocatorRow>(`
+          SELECT
+            document.id,
+            document.source_path,
+            source.owner_transcript_path,
+            source.modified_at_ms,
+            document.jsonl_line,
+            document.segment_index
+          FROM json_each(?) AS target
+          CROSS JOIN search_sources AS source INDEXED BY search_sources_owner_idx
+            ON source.owner_transcript_path = target.value
+          CROSS JOIN search_documents AS document
+            ON document.source_path = source.path
+          WHERE ${conditions.source} AND ${conditions.document}
+        `, JSON.stringify(owners.map(row => row.owner_transcript_path)), ...conditions.bindings))
+
+        const perOwner = new Map<string, { count: number; top: DenseMatchLocatorRow[] }>()
+        for (const row of locators) {
+          let bucket = perOwner.get(row.owner_transcript_path)
+          if (!bucket) {
+            bucket = { count: 0, top: [] }
+            perOwner.set(row.owner_transcript_path, bucket)
+          }
+          bucket.count += 1
+          const top = bucket.top
+          if (top.length < matchesPerSession || compareDenseLocators(row, top[top.length - 1]!) < 0) {
+            let insertAt = top.length
+            while (insertAt > 0 && compareDenseLocators(row, top[insertAt - 1]!) < 0) insertAt -= 1
+            if (insertAt < matchesPerSession) {
+              top.splice(insertAt, 0, row)
+              if (top.length > matchesPerSession) top.pop()
+            }
+          }
+        }
+
+        const pickedIds: number[] = []
+        for (const owner of owners) {
+          const bucket = perOwner.get(owner.owner_transcript_path)
+          if (!bucket) continue
+          for (const item of bucket.top) pickedIds.push(item.id)
+        }
+        if (pickedIds.length === 0) return { sessions: [], truncated: false }
+
+        const payloads = database.read(reader => reader.all<DensePayloadRow>(`
+          SELECT
+            document.id,
+            document.source_path,
+            source.owner_session_id,
+            source.owner_transcript_path,
+            source.project_path,
+            source.modified_at_ms,
+            source.size_bytes AS source_size_bytes,
+            source.mtime_ms AS source_mtime_ms,
+            source.file_identity AS source_file_identity,
+            source.fingerprint AS source_fingerprint,
+            source.indexed_bytes AS source_indexed_bytes,
+            source.parser_version AS source_parser_version,
+            document.jsonl_line,
+            document.byte_start,
+            document.byte_length,
+            document.segment_index,
+            document.role,
+            document.message_id,
+            document.timestamp,
+            document.body
+          FROM (SELECT value AS id FROM json_each(?)) AS picked
+          JOIN search_documents AS document ON document.id = picked.id
+          JOIN search_sources AS source ON source.path = document.source_path
+        `, JSON.stringify(pickedIds)))
+
+        const payloadById = new Map<number, DensePayloadRow>()
+        for (const row of payloads) payloadById.set(row.id, row)
+
+        const sessions: SearchContentSessionMatches[] = []
+        for (const owner of owners) {
+          const bucket = perOwner.get(owner.owner_transcript_path)
+          if (!bucket || bucket.top.length === 0) continue
+          const matches: SearchContentMatch[] = []
+          let header: DensePayloadRow | undefined
+          for (const item of bucket.top) {
+            const row = payloadById.get(item.id)
+            if (!row) continue
+            header ??= row
+            matches.push({
+              sourcePath: row.source_path,
+              ownerSessionId: row.owner_session_id,
+              ownerTranscriptPath: row.owner_transcript_path,
+              projectPath: row.project_path,
+              modifiedAtMs: row.modified_at_ms,
+              byteStart: row.byte_start,
+              byteLength: row.byte_length,
+              sourceSizeBytes: row.source_size_bytes,
+              sourceMtimeMs: row.source_mtime_ms,
+              sourceFileIdentity: row.source_file_identity,
+              sourceFingerprint: row.source_fingerprint,
+              sourceIndexedBytes: row.source_indexed_bytes,
+              sourceParserVersion: row.source_parser_version,
+              lineNumber: row.jsonl_line,
+              segmentIndex: row.segment_index,
+              role: row.role,
+              messageId: row.message_id,
+              timestamp: row.timestamp,
+              body: row.body,
+            })
+          }
+          if (!header) continue
+          sessions.push({
+            ownerSessionId: header.owner_session_id,
+            ownerTranscriptPath: header.owner_transcript_path,
+            projectPath: header.project_path,
+            modifiedAtMs: header.modified_at_ms,
+            matchCount: bucket.count,
+            matches,
+          })
+        }
+        return {
+          sessions: sessions.slice(0, limit),
+          truncated: sessions.length > limit,
+        }
+      }
+
+      const bindings: SearchContentBinding[] = indexed?.bindings ? [...indexed.bindings] : []
       bindings.push(...conditions.bindings, limit + 1, matchesPerSession)
-      const fromClause = owners
-        ? `search_sources AS source
-           CROSS JOIN search_documents AS document ON document.source_path = source.path`
-        : `${indexed?.from ?? 'search_documents AS document'}
+      const fromClause = `${indexed?.from ?? 'search_documents AS document'}
            JOIN search_sources AS source ON source.path = document.source_path`
-      const predicate = owners
-        ? 'source.owner_transcript_path IN (SELECT value FROM json_each(?)) AND '
-        : indexed ? indexed.filter + ' AND ' : ''
+      const predicate = indexed ? indexed.filter + ' AND ' : ''
       // Rank narrow locators before looking up payloads. A broad match can
       // otherwise spill every body and source fingerprint to temporary storage
       // multiple times, even for a page showing only a handful of segments.

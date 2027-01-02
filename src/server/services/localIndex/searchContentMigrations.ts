@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 
-export const SEARCH_CONTENT_SCHEMA_VERSION = 2
+export const SEARCH_CONTENT_SCHEMA_VERSION = 3
 export const SEARCH_CONTENT_SCHEMA_UNSUPPORTED =
   'SEARCH_CONTENT_SCHEMA_UNSUPPORTED' as const
 export const SEARCH_CONTENT_SCHEMA_CORRUPT = 'SQLITE_CORRUPT' as const
@@ -10,6 +10,7 @@ const REQUIRED_SCHEMA_OBJECTS = [
   ['table', 'search_documents'],
   ['table', 'search_documents_fts'],
   ['index', 'search_documents_tail_idx'],
+  ['index', 'search_sources_state_modified_idx'],
   ['table', 'search_backfill_state'],
   ['trigger', 'search_documents_after_insert'],
   ['trigger', 'search_documents_after_delete'],
@@ -121,6 +122,11 @@ const SCHEMA_V2 = `
 CREATE INDEX search_documents_tail_idx ON search_documents (${SEARCH_DOCUMENT_TAIL});
 `
 
+const SCHEMA_V3 = `
+CREATE INDEX IF NOT EXISTS search_sources_state_modified_idx
+  ON search_sources(state, modified_at_ms DESC, owner_transcript_path, path);
+`
+
 // fts5vocab is an optional read-only view over the existing FTS postings.
 // Keep it local to this connection so a different SQLite build can still
 // open and update the same projection without loading the extension.
@@ -180,6 +186,7 @@ export function migrateSearchContentDatabase(database: Database): void {
   database.transaction(() => {
     if (currentVersion < 1) database.exec(SCHEMA_V1)
     if (currentVersion < 2) database.exec(SCHEMA_V2)
+    if (currentVersion < 3) database.exec(SCHEMA_V3)
     attachSearchVocabulary(database)
     database.exec(`PRAGMA user_version = ${SEARCH_CONTENT_SCHEMA_VERSION}`)
   })()
