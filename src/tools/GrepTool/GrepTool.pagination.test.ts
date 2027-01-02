@@ -10,6 +10,22 @@ const context = {
   getAppState: () => ({ toolPermissionContext: getEmptyToolPermissionContext() }),
 } as unknown as ToolUseContext
 
+test('a single-file rg count without a filename contributes to the page summary', async () => {
+  const rg = spyOn(search, 'ripGrep').mockResolvedValue(['17'])
+  try {
+    const input = { pattern: 'rain', path: 'weather.txt', output_mode: 'count' as const }
+    const result = await GrepTool.call(input, context)
+    expect(result.data).toMatchObject({ content: '17', numMatches: 17, numFiles: 1 })
+    const next = await GrepTool.call({ ...input, offset: 1 }, context)
+    expect(next.data).toMatchObject({ content: '', numMatches: 0, numFiles: 0 })
+    rg.mockResolvedValue(['file:name:3', '4x', '0', 'missing:', '12.5', 'x:7oops'])
+    const mixed = await GrepTool.call(input, context)
+    expect(mixed.data).toMatchObject({ numMatches: 3, numFiles: 1 })
+  } finally {
+    rg.mockRestore()
+  }
+})
+
 test('content and count distinguish a complete page from a truncated one after empty lines', async () => {
   const lines = 'a:1\r\n\r\nb:2\nc:3\nd:4\n'
   const rg = spyOn(search, 'ripGrep').mockImplementation(async (_args, _path, _signal, page) =>

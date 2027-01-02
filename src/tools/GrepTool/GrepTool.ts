@@ -479,7 +479,7 @@ export const GrepTool = buildTool({
     }
 
     if (output_mode === 'count') {
-      // For count mode, pass through raw ripgrep output (filename:count format)
+      // rg emits either path:count or a bare count when targeting one file.
       // Apply head_limit first to avoid relativizing entries that will be discarded.
       const { items: limitedResults, appliedLimit } = applyHeadLimit(
         results,
@@ -487,32 +487,19 @@ export const GrepTool = buildTool({
         offset,
       )
 
-      // Convert absolute paths to relative paths to save tokens
-      const finalCountLines = limitedResults.map(line => {
-        // Lines have format: /absolute/path:count
-        const colonIndex = line.lastIndexOf(':')
-        if (colonIndex > 0) {
-          const filePath = line.substring(0, colonIndex)
-          const count = line.substring(colonIndex)
-          return toRelativePath(filePath) + count
-        }
-        return line
-      })
-
-      // Parse count output to extract total matches and file count
       let totalMatches = 0
       let fileCount = 0
-      for (const line of finalCountLines) {
-        const colonIndex = line.lastIndexOf(':')
-        if (colonIndex > 0) {
-          const countStr = line.substring(colonIndex + 1)
-          const count = parseInt(countStr, 10)
-          if (!isNaN(count)) {
-            totalMatches += count
-            fileCount += 1
-          }
+      const finalCountLines = limitedResults.map(line => {
+        // Split at the last colon so drive letters and colons in paths survive.
+        const colon = line.lastIndexOf(':')
+        const digits = line.slice(colon + 1)
+        const count = Number(digits)
+        if (colon !== 0 && /^\d+$/.test(digits) && Number.isSafeInteger(count) && count > 0) {
+          totalMatches += count
+          fileCount += 1
         }
-      }
+        return colon > 0 ? toRelativePath(line.slice(0, colon)) + line.slice(colon) : line
+      })
 
       const output = {
         mode: 'count' as const,
