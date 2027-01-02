@@ -399,6 +399,54 @@ for (const [scope, original, wrong, right] of [
   })
 }
 
+test('a station code and its reading stay together through review, display and report read-back', () => {
+  const s = comparison('At station 001, observed rainfall was 13 mm.', 'Station 1 recorded rainfall of 7 mm.', '')
+  const right = '站号 001 的实测降水为 13 mm，站号 1 的实测降水为 7 mm。'
+  const swapped = '站号 1 的实测降水为 13 mm，站号 001 的实测降水为 7 mm。'
+  expect(s.review(swapped)).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.review(right)).toMatchObject({ status: 'reviewed' })
+  const show = s.display()
+  expect(show(right)).toBe(right)
+  expect(show(swapped).match(/量值口径未核验/gu)).toHaveLength(2)
+  expect(s.report('Field (2022) reported 13 mm of rainfall at station 1.')).toMatchObject({
+    status: 'revise', issues: [{ code: 'citation' }],
+  })
+})
+
+test('an explicit station assignment requires an exact code in the cited result or its linked method', () => {
+  const s = comparison('The measured wind speed was 12 m/s.', 'The wind speed was 12 m/s.',
+    'Wind speed was measured at station ID Ab-071.', undefined, '')
+  for (const claim of [
+    'Station ID AB-071 recorded wind speed of 12 m/s.',
+    '《' + s.check.paper.title + '》报告站号 Ab-071 的风速为 12 m/s。',
+    'Station ID Ab-071 recorded wind speed of 12 m/s at station ID QQ-071.',
+  ]) expect(s.review(claim), claim).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(s.review('测站编号 Ab-071 的风速为 12 m/s。')).toMatchObject({ status: 'reviewed',
+    assessments: [{ statements: { checks: [{ kind: 'measurement', links: [0] }] } }] })
+  expect(s.review('Wind speed was 12 m/s.').status).toBe('reviewed')
+})
+
+test('station codes also constrain duration and point support without turning prose into a station', () => {
+  const duration = comparison('The storm duration at station 510 was 6 hours.', undefined, '')
+  expect(duration.review('站点 505 的风暴持续 6 小时。')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(duration.review('站点 510 的风暴持续 6 小时。').status).toBe('reviewed')
+  const speed = comparison('Station 510 recorded a wind speed of 12 m/s.', undefined, '')
+  expect(speed.review('区域平均风速为 12 m/s。')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  expect(speed.review('Station 510 recorded a wind speed of 12 m/s.').status).toBe('reviewed')
+  const airport = comparison('At station code KSEA, wind speed was 12 m/s.', undefined, '')
+  expect(airport.review('Station ID = KSEA recorded a wind speed of 12 m/s.').status).toBe('reviewed')
+  expect(airport.review('Station ID = KSEA recorded a wind speed of 12 m/s at station 003.').status).toBe('revise')
+  const prose = comparison('The wind speed was 12 m/s.', undefined, '')
+  expect(prose.review('A station identifier was available for the wind speed of 12 m/s.').status).toBe('reviewed')
+})
+
+test('a measurement next to a generic site label cannot become an identifier', () => {
+  const s = comparison('The wind speed at the station was 12 m/s.', undefined, '')
+  for (const claim of ['At the station 12 m/s was recorded.', 'At the site, wind speed was 12 m/s.', '该站风速为 12 m/s。']) {
+    expect(s.review(claim).status, claim).toBe('reviewed')
+  }
+})
+
 test('an unspecified duplicate value does not resolve contradictory provenance', () => {
   const s = comparison('The model estimated 1.8 mm of rainfall.', 'The rainfall was 1.8 mm.', '')
   expect(s.review('The observed rainfall was 1.8 mm.')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })

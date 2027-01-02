@@ -148,10 +148,33 @@ function vertical(text: string, values: ReturnType<typeof quantities>) {
   return levels.length === 1 ? levels[0] ?? undefined : undefined
 }
 
+// A station is a literal identifier, not a number. Only accept labels
+// with an explicit code marker or a digit-bearing token. Plain site names
+// need a station catalogue, and "at the station 12 m/s" is a reading.
+const stationLabel = /(?:\b(?:station|gauge|site)\b|气象站|观测站|测站|站点|站號|站号)[\t ]*(?:(id\b|code\b|number\b|编号|編號|代码|代碼|号|號|#)[\t ]*)?(?:[:：#=][\t ]*)?([a-z0-9]+(?:[-_][a-z0-9]+)*)(?![a-z0-9_/-]|\.\d)/giu
+
+function stationCode(text: string, values: ReturnType<typeof quantities>) {
+  let selected: string | undefined
+  for (const match of text.matchAll(stationLabel)) {
+    const code = match[2]!
+    if (code.length > 64 || /^\d+[-_]\d/u.test(code)) continue
+    const explicit = match[1] || /站[号號]/u.test(match[0])
+    if (!/\d/u.test(code) && !(explicit && /^[A-Z]+(?:[-_][A-Z]+)*$/u.test(code))) continue
+    if (!explicit && /^(?:19|20)\d{2}$/u.test(code)) continue
+    const start = match.index + match[0].length - code.length
+    if (values.some(value => value.start === start)) continue
+    if (selected !== undefined && selected !== code) return null
+    selected = code
+  }
+  return selected
+}
+
 function describe(text: string, values = quantities(text)) {
   const single = event.test(text)
   const statistic = unique(statistics, text)
-  return { variable: unique(variables, text), population: unique(populations, text), single,
+  const station = stationCode(text, values)
+  return { variable: unique(variables, text), population: station ? 'point' as const : unique(populations, text), single,
+    station,
     origin: unique(origins, text), product: unique(products, text), model: unique(modelRoles, text),
     support: unique(supports, text), period: period(text), level: vertical(text, values),
     statistic: statistic ?? (sum.test(text) && !single ? 'sum' as const : undefined) }
@@ -283,7 +306,7 @@ function clauses(text: string) {
     const part = text.slice(start, m.index)
     // "Minimum and maximum" is not a pair of separate findings.
     if (m[0].toLowerCase() === 'and' && !quantities(part).length) continue
-    if (/[,，]/u.test(m[0]) && period(part) && !quantities(part).length) continue
+    if (/[,，]/u.test(m[0]) && (period(part) || stationCode(part, [])) && !quantities(part).length) continue
     parts.push({ start, part })
     start = m.index + m[0].length
   }
@@ -311,6 +334,7 @@ function facts(text: string, definition = '') {
     return values.map(value => ({ ...value, start: start + value.start, end: start + value.end, role, duration,
       aggregation, interval: span?.time,
       variable: local.variable ?? scope?.variable, population: local.population ?? scope?.population,
+      station: local.station === undefined ? scope?.station : local.station,
       origin: local.origin ?? scope?.origin, product: local.product ?? scope?.product, model: local.model ?? scope?.model,
       support: local.support ?? scope?.support, period: local.period ?? scope?.period, level: local.level ?? scope?.level,
       statistic: value.unit === 'minutes' ? timeStatistic : local.statistic ?? scope?.statistic }))
@@ -430,6 +454,7 @@ const scopeKeys = ['variable', 'population', 'origin', 'product', 'model', 'supp
 function mismatch(claim: Fact, original: Fact) {
   if (original.unit !== claim.unit) return 'rate versus amount'
   if (claim.low !== original.low && claim.low !== original.high) return 'sign'
+  if (claim.station === null || (claim.station && claim.station !== original.station)) return 'station code'
   const time = claim.unit === 'minutes'
   if (time && claim.role && original.role && claim.role !== original.role) return 'time role'
   if (!time) {
