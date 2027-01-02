@@ -200,6 +200,53 @@ describe('transcript entry locators', () => {
 })
 
 describe('session entry projection', () => {
+  it('seeks sparse aligned locations by primary key and preserves physical order and type filters', async () => {
+    const root = await createTempDir('aligned-lines')
+    const candidate = await createCandidate({
+      root,
+      projectPath: '-tmp-project',
+      sessionId: '44444444-4444-4444-8444-444444444444',
+      content: Array.from({ length: 100 }, (_, i) =>
+        line(user(`测试${i}`, `id-${i}`), i % 2 ? '\n' : '\r\n'),
+      ).join(''),
+    })
+    const database = openLocalIndexDatabase({ path: join(root, 'index-v1.sqlite') })
+    try {
+      const index = createSessionIndex(database)
+      await createSessionProjector({ database, index, scope: root }).projectSource(candidate)
+      const page = index.getSessionEntryLocators(candidate.path)!
+      const plans: string[][] = []
+      const inspected = createSessionIndex({
+        ...database,
+        read: operation => database.read(reader => operation({
+          ...reader,
+          all: (sql, ...bindings) => {
+            plans.push(reader.all<{ detail: string }>(
+              `EXPLAIN QUERY PLAN ${sql}`, ...bindings,
+            ).map(row => row.detail))
+            return reader.all(sql, ...bindings)
+          },
+        })),
+      })
+      for (const requested of [[100], [91, 2, 9, 3], [1, 100]]) {
+        const wanted = new Set(requested)
+        expect(inspected.getSessionEntryLocators(candidate.path, undefined, wanted)).toEqual({
+          source: page.source, entries: page.entries.filter(entry => wanted.has(entry.jsonlLine)),
+        })
+      }
+      expect(plans).toHaveLength(3)
+      for (const plan of plans) {
+        expect(plan.some(step => /SEARCH session_entries .*ordinal=\?/.test(step))).toBe(true)
+      }
+      expect(inspected.getSessionEntryLocators(candidate.path, ['assistant'], new Set([1, 3]))?.entries)
+        .toEqual([])
+      expect(inspected.getSessionEntryLocators(candidate.path, ['user'], new Set([0, 2, 101]))?.entries)
+        .toEqual([page.entries[1]!])
+    } finally {
+      database.close()
+    }
+  })
+
   it('selects physical lines across malformed rows without changing order, type filters or source state', async () => {
     const root = await createTempDir('selected-lines')
     const candidate = await createCandidate({

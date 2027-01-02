@@ -399,6 +399,9 @@ function backfillFromRow(row: BackfillRow): PersistedBackfillState {
   }
 }
 
+const ENTRY_COLUMNS = `ordinal, jsonl_line, byte_start, byte_length, entry_type,
+  message_id, role, timestamp, parent_tool_use_id`
+
 function locatorFromRow(row: SessionEntryRow): TranscriptEntryLocator {
   return {
     ordinal: row.ordinal,
@@ -709,16 +712,40 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
           filters += ` AND entry_type IN (${normalizedTypes.map(() => '?').join(', ')})`
           bindings.push(...normalizedTypes)
         }
-        // Keep one prepared query shape for any number of physical rg hits.
-        // SQLite can discard unrelated rows before constructing JS objects.
         if (jsonlLines) {
+          // JSONL lines start at 1, projected ordinals at 0. Seek the existing
+          // composite primary key and require the physical line on every hit.
+          // Skipped, malformed or missing lines invalidate this shortcut.
+          const lines = [...jsonlLines]
+          const single = lines.length === 1
+          const encoded = single ? undefined : JSON.stringify(lines)
+          // Skipped-line counts never decrease. One tail seek avoids probing
+          // a whole batch by ordinal when a gap would force a full retry.
+          const alignedTail = single || operation.get<{ aligned: number }>(`
+            SELECT jsonl_line = ordinal + 1 AS aligned
+            FROM session_entries WHERE transcript_path = ?
+            ORDER BY ordinal DESC LIMIT 1
+          `, transcriptPath)?.aligned
+          if (alignedTail) {
+            const aligned = operation.all<SessionEntryRow>(`
+              SELECT ${ENTRY_COLUMNS} FROM session_entries
+              WHERE transcript_path = ?
+                AND ordinal ${single ? '= ? - 1' : 'IN (SELECT value - 1 FROM json_each(?))'}
+                AND jsonl_line = ordinal + 1
+              ORDER BY ordinal ASC
+            `, transcriptPath, encoded ?? lines[0]!)
+            if (aligned.length === lines.length) {
+              const selected = normalizedTypes
+                ? aligned.filter(row => normalizedTypes.includes(row.entry_type))
+                : aligned
+              return { source: sourceFromRow(source), entries: selected.map(locatorFromRow) }
+            }
+          }
           filters += ' AND jsonl_line IN (SELECT value FROM json_each(?))'
-          bindings.push(JSON.stringify([...jsonlLines]))
+          bindings.push(encoded ?? JSON.stringify(lines))
         }
         const rows = operation.all<SessionEntryRow>(`
-          SELECT ordinal, jsonl_line, byte_start, byte_length, entry_type,
-            message_id, role, timestamp, parent_tool_use_id
-          FROM session_entries
+          SELECT ${ENTRY_COLUMNS} FROM session_entries
           WHERE transcript_path = ?${filters}
           ORDER BY ordinal ASC
         `, ...bindings)
