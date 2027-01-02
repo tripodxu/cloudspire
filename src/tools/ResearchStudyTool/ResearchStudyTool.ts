@@ -4,7 +4,7 @@ import { flattenActionUnionSchema } from '../ScheduledTaskTool/schema.js'
 import { programTrialSteps } from './experiments.js'
 import { resultCheck } from './fileStep.js'
 import { STUDY_TOOL_NAME } from './receipts.js'
-import { baseStudyInput, openingStudyInput, runStudyAction, studyInvocation } from './study.js'
+import { baseStudyInput, openingStudyInput, studyInvocation } from './studySchemas.js'
 
 const planning = `Fill fields yourself. Reserve review and answer turns, plus write and readback for requested files. A plan grants no permission.
 Use the requested language or the user's language for question, alternative, test, hypothesis, counterexample, claim and limitation. 中文提问默认用中文。 Preserve original titles, exact quotes, identifiers, code, units, keys and enums.
@@ -65,6 +65,7 @@ export const ResearchStudyTool = buildTool({
     if (input.action === 'stage' && !nativeWriter(context.options.tools)) {
       return { data: { action: input.action, status: 'unavailable', saved: false, next: 'Use the currently available delivery tools.' } }
     }
+    const { runStudyAction } = require('./study.js') as typeof import('./study.js')
     return { data: runStudyAction(studyInvocation.parse(input), context.messages, context.agentId) }
   },
   mapToolResultToToolResultBlockParam(data, toolUseID) {

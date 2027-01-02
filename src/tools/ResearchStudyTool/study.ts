@@ -1,12 +1,12 @@
-import { z } from 'zod/v4'
+import type { z } from 'zod/v4'
 import { reviewCitationAdvice } from '../../shared/researchProse.js'
 import { analysisGoal, requestsAnalysis } from '../../shared/analysisRequest.js'
 import { fingerprint } from '../../services/research/context/history.js'
-import { columnSpec, scoreTable, sharedTableSample, type TableSample } from './columns.js'
+import { scoreTable, sharedTableSample, type TableSample } from './columns.js'
 import { checkRawScores, mixedErrorMeasures, pairReviewRelativeTolerance } from './pairReview.js'
-import { timeAxisSpec, TimeCoverageError } from './timeAxis.js'
+import { TimeCoverageError } from './timeAxis.js'
 import { joinForecasts } from './forecastJoin.js'
-import { compareMeasurements, measurementConflict, measurementSpec, type MeasuredTable } from './measurements.js'
+import { compareMeasurements, measurementConflict, type MeasuredTable } from './measurements.js'
 import { forecastTableTiming, gridWindow, measurementKeyIssue } from './measurementKeys.js'
 import { collectStudyReceipts, currentPrompt, STUDY_TOOL_NAME, type StudyRow } from './receipts.js'
 import { locateReview } from './reviewLocations.js'
@@ -15,60 +15,24 @@ import { checkReportCitations } from './publications.js'
 import { sampleRows } from './rowReferences.js'
 import { paperSampleKeys, paperStatements } from './paperScope.js'
 import { analysisScopeIssue } from './analysisScope.js'
-import { currentDrafts, section, stageSection } from './sections.js'
+import { currentDrafts, stageSection } from './sections.js'
 import { inspectCalculation, inspectPage, seriesSupport, tableSupport, type Reopened } from './inspection.js'
 import { comparisons } from './series.js'
-import { measuredSeries, seriesSignature, timeEvidence, timelineInput, type TimelineInput } from './seriesEvidence.js'
+import { measuredSeries, seriesSignature, timeEvidence, type TimelineInput } from './seriesEvidence.js'
 import { selectSeriesRows } from './seriesSelection.js'
 import { compareSeries } from './seriesReplication.js'
-import { discoverySummary, plannedSearch, searchProgress, validSearches } from './discovery.js'
+import { discoverySummary, searchProgress, validSearches } from './discovery.js'
 import { programTrialSteps, recordTrial, trial, trialCase, unresolvedMismatch, type Trials } from './experiments.js'
-import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, eventSpec, scoreEventTable, type EventCase } from './weather.js'
-import { bindReportScope, fullReview, note, objective, outdatedReports, review, reviewFiles, reviewInvocation, reviewRepair,
+import { eventAdvice, eventAlignment, eventCase, eventColumns, eventReview, scoreEventTable, type EventCase } from './weather.js'
+import { bindReportScope, fullReview, outdatedReports, review, reviewFiles, reviewRepair,
   type ReviewHistory, type ReviewLink } from './review.js'
-import { auditLink, calculationReads, evidenceLink, forecastSources, originalTables, paperFinding, receiptId, shareTable,
+import { auditLink, calculationReads, originalTables, paperFinding, receiptId, shareTable,
   studySources, usable, usableForCheck, type StudySource, type StudySources } from './sources.js'
 
-const criterion = z.strictObject({
-  metric: evidenceLink.shape.metric.unwrap().describe('Same outcome path in both results, e.g. change.delta or paired.mae.'),
-  op: z.enum(['gt', 'gte', 'lt', 'lte']),
-  value: z.number(),
-}).describe('Analysis only. Predict before testing. Use the same outcome and cutoff for both cases. Omit for exploration or event skill.')
-const plan = z.strictObject({
-  action: z.literal('plan'), purpose: z.enum(['literature', 'analysis', 'design'])
-    .describe('literature: check papers or compute from reported figures. analysis: test data or experiment. design: propose a protocol.'),
-  deliverable: z.enum(['program', 'document', 'data', 'figure']).optional()
-    .describe('Primary file requested by the user. Omit for chat or read-only work.'),
-  objectives: z.array(z.strictObject({
-    id: objective, question: note, test: note, alternative: note,
-    searches: z.array(plannedSearch).min(1).max(4).optional()
-      .describe('Literature only, with public search permission. Plan up to 8 distinct queries total. No private terms. Planning does not run them.'),
-    criterion: criterion.optional(),
-    event: eventSpec.optional().describe('Analysis only. Declare event skill on a shared window, one station or cell per row.'),
-    matchFields: z.boolean().optional().describe('True when comparing physical measurements or forecasts'),
-  })).min(1).max(8),
-})
-const compare = z.strictObject({
-  action: z.literal('compare'), objective, comparison: measurementSpec, source: receiptId.optional(),
-  alsoFor: z.array(objective).min(1).max(7).optional().describe('Other objectives comparing exactly the same table. Requires its source read ID.'),
-})
-const analyze = z.strictObject({
-  action: z.literal('analyze'), objective, source: receiptId, columns: columnSpec,
-  time: timeAxisSpec.optional(), comparison: measurementSpec.optional(),
-  forecastSources: forecastSources.optional(),
-})
-const opening = [
-  plan, z.strictObject({
-    action: z.literal('inspect'), offset: z.int().min(0).max(256).optional(), source: receiptId.optional(),
-    detail: z.enum(['summary', 'standard', 'full']).optional()
-      .describe('Up to 8/32/32 receipts and priority/10/20 leads. Follow nextOffset. source=calculation id reopens one summary by default. Omit offset.'),
-  }).refine(input => !input.source || input.offset === undefined, 'Choose a calculation or a list offset.'),
-] as const
-export const openingStudyInput = z.discriminatedUnion('action', opening)
-const steps = [...opening, compare, analyze, timelineInput, trial] as const
-export const baseStudyInput = z.discriminatedUnion('action', [...steps, review])
-export const studyInput = z.discriminatedUnion('action', [...steps, review, section])
-export const studyInvocation = z.discriminatedUnion('action', [...steps, reviewInvocation, section])
+import { studyInput, type analyze, type compare, type criterion, type plan } from './studySchemas.js'
+
+export { baseStudyInput, openingStudyInput, studyInput, studyInvocation } from './studySchemas.js'
+
 type StudyAction = z.infer<typeof studyInput>
 type Plan = z.infer<typeof plan>
 type Assessment = z.infer<typeof review>['assessments'][number]
