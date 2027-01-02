@@ -570,6 +570,47 @@ describe('full quality workflow', () => {
 })
 
 describe('docs deployment workflow', () => {
+  test('always checks and uploads the site, and only disables automatic publication for an unconfigured repository', () => {
+    const workflow = readFileSync('.github/workflows/deploy-docs.yml', 'utf8')
+    const { jobs } = parse(workflow)
+    const build: WorkflowJob = jobs.build
+    const steps = build.steps!
+    expect(steps.some(step => step.run === 'npm --prefix site run check')).toBe(true)
+    const artifact = steps.findIndex(step => step.uses?.startsWith('actions/upload-pages-artifact@'))
+    const target = steps.findIndex(step => step.id === 'target')
+    expect(artifact).toBeGreaterThan(steps.findIndex(step => step.run === 'npm --prefix site run check'))
+    expect(target).toBeGreaterThan(artifact)
+    expect(jobs.build.outputs.enabled).toContain('steps.target.outputs.enabled')
+    expect(jobs.deploy.needs).toBe('build')
+    expect(jobs.deploy.if).toContain("github.event_name == 'workflow_dispatch' || needs.build.outputs.enabled == 'true'")
+    expect(jobs.deploy.permissions).toMatchObject({ pages: 'write', 'id-token': 'write' })
+    expect(steps.some(step => step.uses?.startsWith('actions/configure-pages@'))).toBe(false)
+    expect(jobs.deploy.steps.some((step: { uses?: string }) => step.uses?.startsWith('actions/deploy-pages@'))).toBe(true)
+    expect(workflow).not.toContain('continue-on-error')
+    const dir = mkdtempSync(join(tmpdir(), 'docs-target-'))
+    try {
+      const probe = (value: string, code = 0) => {
+        const output = join(dir, 'output')
+        writeFileSync(output, '')
+        const env = createSandboxedTestEnvironment(join(dir, 'home'), {
+          PATH: workflowPath(), GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+          GITHUB_REPOSITORY: 'owner/project', TEST_PAGES: value, TEST_RESULT: String(code),
+        })
+        const cli = 'gh() { echo "$TEST_PAGES"; return "$TEST_RESULT"; }'
+        const result = spawnSync(workflowBash, ['-e', '-c', cli + '\n' + steps[target]!.run], { cwd: dir, env, encoding: 'utf8' })
+        return { code: result.status, output: readFileSync(output, 'utf8').trim() }
+      }
+      expect(probe('true')).toEqual({ code: 0, output: 'enabled=true' })
+      expect(probe('false')).toEqual({ code: 0, output: 'enabled=false' })
+      for (const failure of [probe('null'), probe(''), probe('false', 1)]) {
+        expect(failure.code).not.toBe(0)
+        expect(failure.output).toBe('')
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('builds and uploads the isolated React site', () => {
     const workflow = readFileSync('.github/workflows/deploy-docs.yml', 'utf8')
 

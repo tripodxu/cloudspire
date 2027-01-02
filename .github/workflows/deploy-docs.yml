@@ -12,8 +12,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -22,21 +20,20 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.target.outputs.enabled }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: site/package-lock.json
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v4
 
       - name: Install site dependencies
         run: npm --prefix site ci
@@ -44,18 +41,49 @@ jobs:
       - name: Build React site
         run: npm --prefix site run build
 
+      - name: Verify links, types and site behavior
+        run: npm --prefix site run check
+
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           path: site/dist
 
+      # A clone can validate its complete site before it has a Pages destination.
+      # A missing field or failed API request is never treated as "disabled".
+      - name: Inspect Pages destination
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_pages)
+          case "$enabled" in
+            true) ;;
+            false)
+              echo "::notice::GitHub Pages is not configured. The verified site is available as an artifact."
+              echo "Pages is disabled in this repository. Site checked and uploaded. No automatic publication." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *) echo "::error::Unknown GitHub Pages state"; exit 1 ;;
+          esac
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+
   deploy:
+    # An explicit deployment still attempts the configured destination and
+    # reports its real errors. Never enable public hosting from this workflow.
+    if: ${{ github.event_name == 'workflow_dispatch' || needs.build.outputs.enabled == 'true' }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
