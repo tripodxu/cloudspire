@@ -29,11 +29,12 @@ export type BundledSkillDefinition = {
   /**
    * Additional reference files to extract to disk on first invocation.
    * Keys are relative paths (forward slashes, no `..`), values are content.
+   * A factory keeps large embedded payloads out of startup and discovery.
    * When set, the skill prompt is prefixed with a "Base directory for this
    * skill: <dir>" line so the model can Read/Grep these files on demand —
    * same contract as disk-based skills.
    */
-  files?: Record<string, string>
+  files?: Record<string, string> | (() => Record<string, string>)
   getPromptForCommand: (
     args: string,
     context: ToolUseContext,
@@ -56,7 +57,7 @@ export function registerBundledSkill(definition: BundledSkillDefinition): void {
   let skillRoot: string | undefined
   let getPromptForCommand = definition.getPromptForCommand
 
-  if (files && Object.keys(files).length > 0) {
+  if (files && (typeof files === 'function' || Object.keys(files).length > 0)) {
     skillRoot = getBundledSkillExtractDir(definition.name)
     // Closure-local memoization: extract once per process.
     // Memoize the promise (not the result) so concurrent callers await
@@ -130,11 +131,13 @@ export function getBundledSkillExtractDir(skillName: string): string {
  */
 async function extractBundledSkillFiles(
   skillName: string,
-  files: Record<string, string>,
+  files: NonNullable<BundledSkillDefinition['files']>,
 ): Promise<string | null> {
   const dir = getBundledSkillExtractDir(skillName)
   try {
-    await writeSkillFiles(dir, files)
+    const entries = typeof files === 'function' ? files() : files
+    if (Object.keys(entries).length === 0) return null
+    await writeSkillFiles(dir, entries)
     return dir
   } catch (e) {
     logForDebugging(
