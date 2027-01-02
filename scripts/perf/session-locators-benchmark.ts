@@ -18,8 +18,11 @@ async function loadBaseline(root: string): Promise<typeof import('../../src/serv
   const source = execFileSync('git', ['--no-replace-objects', 'show', baseline + ':' + sourcePath], { encoding: 'utf8' })
   const local = dirname(resolve(sourcePath))
   const legacy = join(root, 'legacy.ts')
-  const rewritten = source.replaceAll("from './", "from '" + pathToFileURL(local).href + '/')
-    .replace("from 'zod/v4'", "from '" + pathToFileURL(Bun.resolveSync('zod/v4', local)).href + "'")
+  const rewritten = source.replace(/(\bfrom\s+['"])(\.\/[^'"]+|zod\/v4)(?=['"])/g,
+    (_match, prefix: string, specifier: string) => {
+      const target = specifier.startsWith('.') ? resolve(local, specifier) : Bun.resolveSync(specifier, local)
+      return prefix + pathToFileURL(target).href
+    })
   await writeFile(legacy, rewritten)
   return import(pathToFileURL(legacy).href)
 }
@@ -92,7 +95,8 @@ async function run(root: string) {
     const fixtureMs = performance.now() - start
     const result = paths.flatMap((path, i) => [1, 8, 500].map(n => compare(indexes, path, i === 1, n)))
     return {
-      baseline, bun: Bun.version, entriesPerTranscript: count, fixtureMs, storage: db.getStorageStats?.(),
+      baseline, revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      bun: Bun.version, entriesPerTranscript: count, fixtureMs, storage: db.getStorageStats?.(),
       measurement: 'SQLite locators only, same connection, one warmup, nine interleaved pairs, no result cache',
       result,
     }
