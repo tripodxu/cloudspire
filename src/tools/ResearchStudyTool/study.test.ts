@@ -2152,6 +2152,88 @@ test('multiple objectives can explicitly share alignment for exactly one origina
   expect(s.run({ action: 'inspect' })).toMatchObject({ pendingComparisons: ['c'] })
 })
 
+test('correcting an explicitly shared comparison retires only its dependent scores and reports', () => {
+  const s = session()
+  const objectives = ['rain', 'support', 'wind'].map(id => ({ ...plan.objectives[0], id, matchFields: true }))
+  s.run({ ...plan, objectives, deliverable: 'document' })
+  const source = s.readTable('station', 'ref,model,obs,gust\n1,2,5,8\n3,6,6,9')
+  const rain = { ...field, variable: 'rainfall_rate', unit: 'mm/h' }
+  const common = { action: 'compare', source, objective: 'rain', alsoFor: ['support'], comparison: { left: rain, right: rain } }
+  const evaluate = (objective: string, extra = {}) => s.run({
+    action: 'analyze', source, objective, columns: { reference: 'ref', estimate: 'model' }, ...extra,
+  })
+  s.run(common)
+  const primary = evaluate('rain'), secondary = evaluate('support')
+  // The same source can independently contain another physical quantity.
+  const wind = { ...field, variable: 'wind_gust' }
+  const independent = evaluate('wind', { comparison: { left: wind, right: wind }, columns: { reference: 'obs', estimate: 'gust' } })
+  for (const score of [primary, secondary, independent]) expect(score.status).toBe('computed')
+  const save = (name: string) => {
+    const file_path = '/reports/' + name + '.md'
+    const content = 'Summary of ' + name
+    const write = s.tool('Write', { file_path, content }, 'Created a file').id
+    return { write, read: s.readScript(file_path, content), objectives: [name] }
+  }
+  const related = save('support'), other = save('wind')
+  const check = (rain = primary, support = secondary, deliveries = [related, other]) =>
+    s.run({ action: 'review', deliveries, assessments: [rain, support, independent].map((score, i) => ({
+      id: objectives[i]!.id, claim: 'One comparison.', verdict: 'inconclusive',
+      limitation: 'Missing a second sample.', basis: { id: score.id, metric: 'paired.mae' },
+    })) })
+  expect(check()).toMatchObject({ status: 'partial', readBack: 2 })
+  s.run(common)
+  expect(s.inspect()).not.toHaveProperty('recheck')
+  const revised = { ...rain, end: '2024-03-03T12:00Z' }
+  const comparison = { left: revised, right: revised }
+  s.run({ ...common, alsoFor: undefined, comparison })
+  expect(s.inspect()).toMatchObject({
+    pendingComparisons: ['support'], recheck: { objectives: ['rain', 'support'], reports: [related.write] },
+  })
+  expect(evaluate('support')).toMatchObject({ status: 'revise', issues: [{ code: 'alignment' }] })
+  const replacement = evaluate('rain')
+  expect(replacement.id).not.toBe(primary.id)
+  const restored = evaluate('support', { comparison })
+  expect(check(replacement, restored)).toMatchObject({ status: 'revise', issues: [{ code: 'delivery' }] })
+  expect(check(replacement, restored, [other])).toMatchObject({ status: 'partial', readBack: 1 })
+})
+
+test('a changed external alignment cannot resurrect a score or a report written before first review', () => {
+  const s = session()
+  s.run({ ...plan, deliverable: 'document' })
+  const source = s.readTable('wind', text)
+  const analysis = { action: 'analyze', objective: 'a', source, columns: { reference: 'ref', estimate: 'model' } }
+  s.run({ ...compare(), source })
+  const initial = s.run(analysis)
+  const file_path = '/report.md', content = 'The original window was checked'
+  const write = s.tool('Write', { file_path, content }, 'Created a file').id
+  const read = s.readScript(file_path, content)
+  const changed = { ...field, end: '2024-03-03T12:00Z' }
+  s.run({ ...compare(), source, comparison: { left: changed, right: changed } })
+  const next = s.run(analysis)
+  expect(next.status).toBe('computed')
+  expect(next.id).not.toBe(initial.id)
+  const current = s.inspect()
+  expect(current.receipts).toContainEqual(expect.objectContaining({ id: initial.id, usable: false }))
+  expect(current).toMatchObject({ recheck: { reports: [write] } })
+  const row = review({ verdict: 'inconclusive', limitation: 'Only one comparison.', basis: { id: next.id, metric: 'paired.mae' } })
+  expect(s.run({ ...row, deliveries: [{ write, read }] })).toMatchObject({ status: 'revise', issues: [{ code: 'delivery' }] })
+  expect(s.run({ ...row, deliveries: [] })).toMatchObject({ status: 'partial', readBack: 0 })
+})
+
+test('a clock correction retires the draft produced between two observations of the same series', () => {
+  const s = session()
+  s.run({ ...plan, deliverable: 'document' })
+  const source = s.readTable('flux', 'clock,flux\n2024-03-01T00:00Z,3\n2024-03-01T02:00Z,4')
+  const measure = (stepMinutes: number) => s.run({ action: 'series', objective: 'a', source,
+    series: { time: 'clock', value: 'flux', stamp: 'instant', stepMinutes } })
+  expect(measure(120)).toMatchObject({ status: 'computed', statistics: { missingSteps: 0 } })
+  const file_path = '/clock.md', content = 'No gaps in the recorded series'
+  const write = s.tool('Write', { file_path, content }, 'Created a file').id
+  s.readScript(file_path, content)
+  expect(measure(60)).toMatchObject({ status: 'computed', statistics: { missingSteps: 1 } })
+  expect(s.inspect()).toMatchObject({ recheck: { reports: [write] } })
+})
+
 test('ordinary physical scores check selected valid and issue keys against distinct UTC roles', () => {
   const end = '2024-01-02T00:00Z', issuedAt = '2024-01-01T18:00Z'
   function score(key: string, rows: string[], extra = {}, keys = ['station', key]) {

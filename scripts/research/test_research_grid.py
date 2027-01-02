@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -705,6 +706,18 @@ class GridTest(unittest.TestCase):
             self.write("area", [[1, 1], [9, area]])
             with self.assertRaisesRegex(compute.Rejected, "cell-area"):
                 self.run_worker()
+
+    def test_queued_grid_job_notices_a_replaced_field_even_with_original_size_and_time(self):
+        paths = ["plan.json", str(self.recipe), str(self.receipt)]
+        before = compute.submission_binding(self.plan, paths)
+        original = self.root / self.spec["candidate"]["path"]
+        info = original.stat()
+        replacement = self.root / "replacement.nc"
+        replacement.write_bytes(original.read_bytes())
+        os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+        os.replace(replacement, original)
+        self.assertEqual(original.stat().st_mtime_ns, info.st_mtime_ns)
+        self.assertNotEqual(before, compute.submission_binding(self.plan, paths))
 
     def test_subset_is_explicit_and_original_files_are_bound(self):
         self.write("candidate", [[290, 290], [294, 294]], series=True)

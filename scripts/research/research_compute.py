@@ -152,12 +152,50 @@ def grid_result(sample, digest, deadline, replay):
     return result, brief
 
 
+def site_user():
+    geteuid = getattr(os, "geteuid", None)
+    return int(geteuid()) if callable(geteuid) else None
+
+
+def worker_digest():
+    worker_path = Path(__file__).resolve()
+    with source(str(worker_path)) as stream:
+        digest = hashlib.sha256(stream.read())
+    grid_path = worker_path.with_name("research_grid.py")
+    if grid_path.is_file():
+        with source(str(grid_path)) as stream:
+            digest.update(stream.read())
+    return digest.hexdigest()
+
+
+def legacy_submission_binding(plan, paths):
+    local_path(paths[1])
+    info = os.stat(paths[1], follow_symlinks=False)
+    check(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= SAFE_INT, "sample")
+    binding = [plan, paths, info.st_size, info.st_mtime_ns]
+    if plan["method"] == "regional-errors" and paths[1].lower().endswith(".grid.json"):
+        grid = grid_worker()
+        try:
+            recipe = document(paths[1], 65_536)
+            binding.extend([recipe, grid.signature(grid.inputs(paths[1], recipe), legacy=True)])
+        except grid.InvalidGrid as error:
+            raise Rejected(str(error)) from error
+    return hashlib.sha256(canonical(binding)).hexdigest()
+
+
 def submission_binding(plan, paths):
     # The login node checks metadata only. Hash the input on the allocated worker.
     local_path(paths[1])
     info = os.stat(paths[1], follow_symlinks=False)
     check(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= SAFE_INT, "sample")
-    binding = [plan, paths, info.st_size, info.st_mtime_ns]
+    binding = [
+        "cloudspire-binding-v2",
+        plan,
+        paths,
+        [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns],
+        site_user(),
+        worker_digest(),
+    ]
     if plan["method"] == "regional-errors" and paths[1].lower().endswith(".grid.json"):
         grid = grid_worker()
         try:

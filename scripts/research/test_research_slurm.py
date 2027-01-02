@@ -240,6 +240,56 @@ class SlurmTest(unittest.TestCase):
         self.accounting = "42|NAME|CANCELLED by 123|0:15|10"
         self.invoke("--status", status="cancelled")
 
+    def test_equal_size_and_restored_mtime_do_not_hide_an_input_replacement(self):
+        self.invoke("--submit", status="submitted")
+        before = self.sample.stat()
+        replacement = self.sample.with_suffix(".replacement")
+        data = self.sample.read_bytes()
+        replacement.write_bytes(data.replace(b"1", b"2", 1))
+        self.assertNotEqual(replacement.read_bytes(), data)
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(replacement, self.sample)
+        self.assertEqual(self.sample.stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(self.sample.stat().st_size, before.st_size)
+        self.assert_stale_submission()
+
+    def assert_stale_submission(self):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(slurm.compute.main(shlex.split(self.script.splitlines()[-1])[5:]), 1)
+        self.assertIn("ticket-changed", error.getvalue())
+        self.assertFalse(self.result.exists())
+        self.assertEqual(self.invoke("--submit", status="unknown")["reason"], "ticket-changed")
+        self.assertEqual(self.invoke("--status", status="unknown")["reason"], "ticket-changed")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_changed_worker_or_site_user_requires_a_new_reservation(self):
+        worker = self.plan.parent / "research_compute.py"
+        worker.write_bytes(Path(slurm.compute.__file__).read_bytes())
+        (self.plan.parent / "research_slurm.py").write_bytes(Path(slurm.__file__).read_bytes())
+        with patch.object(slurm.compute, "__file__", str(worker)):
+            self.invoke("--submit", status="submitted")
+            with patch.object(os, "geteuid", create=True, return_value=999999):
+                self.assert_stale_submission()
+            worker.write_bytes(worker.read_bytes() + b"\n# revised worker\n")
+            self.assert_stale_submission()
+
+    def test_pre_upgrade_job_markers_support_accounting_but_not_submission_or_verification(self):
+        plan = json.loads(self.plan.read_bytes())
+        paths = [str(self.plan), str(self.sample), str(self.result)]
+        info = self.sample.stat()
+        key = slurm.hashlib.sha256(slurm.compute.canonical([plan["treeId"], plan["ticketId"]])).hexdigest()
+        legacy = slurm.hashlib.sha256(slurm.compute.canonical([plan, paths, info.st_size, info.st_mtime_ns])).hexdigest()
+        self.name = "cs-" + legacy[:24]
+        self.plan.with_name(".cloudspire-" + key + ".request").write_text(legacy, encoding="ascii")
+        self.plan.with_name(".cloudspire-" + key + ".job").write_text("42;lab", encoding="ascii")
+        self.accounting = "42|NAME|RUNNING|0:0|5"
+        self.assertEqual(self.invoke("--status", status="submitted")["jobId"], "42")
+        self.invoke("--submit", status="unknown")
+        self.accounting = "42|NAME|COMPLETED|0:0|15"
+        with patch.object(slurm.compute, "execute", side_effect=AssertionError("unexpected replay")):
+            self.assertEqual(self.invoke("--status", "--verify", status="unknown")["reason"], "legacy-binding")
+        self.assertTrue(all(command[0] == "sacct" for command in self.calls))
+
     def test_changed_ticket_cannot_reuse_submission(self):
         self.invoke("--submit", status="submitted")
         data = json.loads(self.plan.read_bytes())

@@ -52,6 +52,7 @@ type State = {
     oppositeErrorRanks?: boolean
     measurement?: MeasuredTable
     bound: boolean, expired?: boolean, clocks?: Map<string, string>, anchors?: string[], event?: EventCase, binding?: string,
+    sharedWith?: string[]
   }>
   comparisons: Map<string, { input: z.infer<typeof compare>, index: number }>
   verdicts: Map<string, { verdict: Assessment['verdict'], index: number }>
@@ -94,18 +95,34 @@ function alignment(state: State, id: string, partialGrid = false) {
   }
 }
 
-// Keep the latest comparison as the default for a new analysis. A correction
-// only supersedes scores for the affected source. An unbound comparison
-// cannot identify a table, so it invalidates the entire objective.
+// Record the time of the correction, including when a document was written
+// after scoring but has not yet been attached to its first review.
+function retireScore(state: State, score: StudySource, sample: { expired?: boolean }, index: number) {
+  if (sample.expired || !score.objective) return
+  sample.expired = true
+  state.previous.corrections.push({ objective: score.objective, computed: score.index, corrected: index })
+}
+
+// A shared declaration links only the named objectives and that original
+// read. Do not silently apply a new interpretation to other objectives.
 function bindComparison(state: State, id: string, input: z.infer<typeof compare>, index: number) {
   const source = input.source && state.sources.get(input.source)
   const binding = source && fingerprint([source.digest, input.comparison])
+  for (const [key, previous] of state.comparisons) {
+    const prior = previous.input
+    if (source && prior.source === input.source && prior.alsoFor &&
+        (prior.objective === id || prior.alsoFor.includes(id)) &&
+        fingerprint([source.digest, prior.comparison]) !== binding) state.comparisons.delete(key)
+  }
   for (const [key, sample] of state.samples) {
-    // A change of forecast column can share the comparison and control.
-    if (binding && sample.binding === binding) continue
+    if (sample.expired || (binding && sample.binding === binding)) continue
     const score = state.sources.get(key)
-    if (score?.objective === id && (!source || !sample.bound || score.parentDigest === source.digest ||
-        (source.artifact && source.artifact === score.artifact))) sample.expired = true
+    if (!score) continue
+    // An unbound correction applies to its whole objective, never to siblings.
+    const own = score.objective === id && (!source || !sample.bound || score.parentDigest === source.digest ||
+      (source.artifact && source.artifact === score.artifact))
+    const linked = source && sample.sharedWith?.includes(id) && score.tableInputs?.[0] === input.source
+    if (own || linked) retireScore(state, score, sample, index)
   }
   state.comparisons.set(id, { input, index })
 }
@@ -196,9 +213,11 @@ function calculate(input: z.infer<typeof analyze>, state: State, started?: numbe
         (statistics.byArea.orderChanged ? 'The ranking changes with area weighting. Report both scores and explain the sensitivity. ' : '') +
         (partial ? 'Incomplete coverage. Use inconclusive with the byArea coverage and limitations of the shared cells. ' : '')
       : ''
-    // Include separately supplied forecast metadata in the calculation identity.
+    // Separately declared physical definitions are part of the score too.
+    // Identical numeric errors can describe different times or quantities.
     const identity = linked ? [input, source.digest, linked.forecasts.map(row => row.digest), pair, event] :
-      event ? [{ ...input, columns, comparison: pair }, source.digest, event] : [input, source.digest]
+      event ? [{ ...input, columns, comparison: pair }, source.digest, event] :
+      [pair && !input.comparison ? { ...input, comparison: pair } : input, source.digest]
     return { status: 'computed' as const, id: fingerprint(identity).slice(0, 24), sourceHash: source.sourceHash,
       ...(linked && { joined: linked.joined }),
       ...(started !== undefined && linked && { linked }),
@@ -295,7 +314,7 @@ function bindSeries(input: TimelineInput, state: State, original: StudySource, i
         (existing.parentDigest !== original.digest && (!original.artifact || original.artifact !== existing.artifact))) continue
     if (existing.parentDigest === original.digest && !intersects(sample.sourceRows, sourceRows)) continue
     for (const [field, signature] of clocks) {
-      if (sample.clocks.has(field) && sample.clocks.get(field) !== signature) sample.expired = true
+      if (sample.clocks.has(field) && sample.clocks.get(field) !== signature) retireScore(state, existing, sample, index)
     }
   }
   return { text: original.text, series: input.series, bound: false, clocks, anchors, sourceRows }
@@ -415,9 +434,12 @@ function restore(history: History, sources: StudySources, focus?: string) {
         bound: comparison?.source === input.source,
         ...('oppositeErrorRanks' in result && result.oppositeErrorRanks && { oppositeErrorRanks: true }),
         ...(!event && comparison && { measurement: { comparison: comparison.comparison, time: input.time, decisionLeadHours } }),
+        ...(comparison?.source === input.source && {
+          binding: fingerprint([original.digest, comparison.comparison]),
+          ...(comparison.alsoFor && { sharedWith: [comparison.objective, ...comparison.alsoFor] }),
+        }),
         ...(event && comparison && {
           event: eventCase(comparison.comparison, columns, event, original.digest, original.text, decisionLeadHours),
-          binding: fingerprint([original.digest, comparison.comparison]),
         }) })
     }
     // Capture the original definitions at this point in the verified replay.

@@ -120,7 +120,14 @@ def dispatch(args):
         marker(saved, response)
         return dict(status="submitted", jobId=number)
 
-    compute.check(read_marker(pending) == binding, "ticket-changed")
+    recorded = read_marker(pending)
+    is_legacy = False
+    if recorded != binding:
+        if args.status and recorded == compute.legacy_submission_binding(plan, paths):
+            is_legacy = True
+            name = "cs-" + recorded[:24]
+        else:
+            compute.check(False, "ticket-changed")
     bound = os.path.lexists(saved)
     previous = read_marker(saved) if bound else args.job_id
     compute.check(previous, "submission-unconfirmed")
@@ -140,6 +147,8 @@ def dispatch(args):
         # certify the scientific result or authorize a local replay.
         if not args.verify and args.handoff is None:
             return dict(result, status="unknown", reason="verification-required", receiptVerified=False)
+        if is_legacy:
+            return dict(result, status="unknown", reason="legacy-binding", receiptVerified=False)
         if args.handoff is not None:
             compute.local_path(args.handoff)
             compute.check(not os.path.lexists(args.handoff), "existing-handoff")
