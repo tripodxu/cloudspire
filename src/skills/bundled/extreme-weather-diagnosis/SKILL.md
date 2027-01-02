@@ -1,6 +1,6 @@
 ---
 name: extreme-weather-diagnosis
-description: 对台风、极端降水和其他天气过程做可复现诊断、来源核验、观测检查与报告审计。支持同一时刻的 NetCDF 格点评分、预报可比性检查和站点作业复验，不自动训练或运行预报模型。
+description: 台风、极端降水等天气诊断与复现。核查观测来源、报告与预报可比性，为同时刻 NetCDF 格点评分，复验站点作业。不自动训练或运行预报模型。
 compatibility: 数据工具使用 Python 3.10+、numpy、pandas，网格读取另需 xarray 和相应后端，绘图可用 matplotlib，中文 PDF 可用 XeLaTeX 和 ctex。缺依赖时按实际能力交付。
 ---
 

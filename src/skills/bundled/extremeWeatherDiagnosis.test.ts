@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { parseFrontmatter } from '../../utils/frontmatterParser.js'
 import { clearBundledSkills } from '../bundledSkills.js'
 import { getInitializedBundledSkills } from './index.js'
 import { extremeWeatherDiagnosis } from './extremeWeatherInfo.js'
@@ -50,6 +51,13 @@ test('the weather skill ships its complete kit and extracts it once, on first us
       }
     }
     const source = join(import.meta.dir, name)
+    const { frontmatter } = parseFrontmatter(readFileSync(join(root, 'SKILL.md'), 'utf8'))
+    expect(frontmatter.description).toBe(skill.description)
+    // This line is included in every ordinary tool-enabled CLI request.
+    expect(Buffer.byteLength(skill.description)).toBeLessThanOrEqual(192)
+    for (const topic of ['台风', '极端降水', '预报可比性', '同时刻', 'NetCDF', '站点作业', '不自动训练或运行预报模型']) {
+      expect(skill.description).toContain(topic)
+    }
     const files = readdirSync(source, { recursive: true, withFileTypes: true })
       .filter(item => item.isFile() && /\.(md|py)$/.test(item.name))
     expect(files.filter(file => file.name.endsWith('.py'))).toHaveLength(5)
